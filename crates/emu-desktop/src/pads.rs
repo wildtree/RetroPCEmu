@@ -64,6 +64,28 @@ impl Pads {
                         s |= PAD_B0 << i;
                     }
                 }
+                // A pad gilrs has no layout for (home-made and many generic HID pads)
+                // reports its buttons and stick as "unknown": use them in the pad's own
+                // order instead, button 1 = A, 2 = B, 3 = X, 4 = Y, 5 = L, 6 = R,
+                // 7 = Select, 8 = Start; axis 0/1 = stick X/Y (down positive).
+                if p.mapping_source() == gilrs::MappingSource::None {
+                    for (code, data) in p.state().buttons() {
+                        let c = code.into_u32();
+                        if data.is_pressed() && c >> 16 == 0 && (c & 0xFFFF) < 8 {
+                            s |= PAD_B0 << (c & 0xFFFF);
+                        }
+                    }
+                    for (code, data) in p.state().axes() {
+                        let (kind, index, v) = (code.into_u32() >> 16, code.into_u32() & 0xFFFF, data.value());
+                        match (kind, index) {
+                            (1, 0) if v < -STICK => s |= PAD_LEFT,
+                            (1, 0) if v > STICK => s |= PAD_RIGHT,
+                            (1, 1) if v < -STICK => s |= PAD_UP,
+                            (1, 1) if v > STICK => s |= PAD_DOWN,
+                            _ => {}
+                        }
+                    }
+                }
                 PadInfo { id: format!("g{}", usize::from(id)), name: p.name().to_string(), state: s }
             })
             .collect()

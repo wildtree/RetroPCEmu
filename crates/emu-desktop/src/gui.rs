@@ -169,9 +169,10 @@ fn route_pads(mut known: Vec<PadSlot>, now: Vec<crate::pads::PadInfo>, mode: Pad
     for info in now {
         let mut slot = match known.iter().position(|p| p.id == info.id) {
             Some(i) => known.swap_remove(i),
-            None => PadSlot { id: info.id.clone(), name: info.name.clone(), rest: info.state, port: None, sent: 0 },
+            None => PadSlot { id: info.id.clone(), name: info.name.clone(), rest: info.state, port: None, sent: 0, cur: 0 },
         };
         let s = info.state;
+        slot.cur = s;
         if mode == PadMode::Joystick && slot.port.is_none() {
             let used = s & !dirs != 0 || (s != slot.rest && s & dirs != 0);
             if used {
@@ -242,6 +243,15 @@ struct PadSlot {
     port: Option<u32>,
     /// last state sent to the machine
     sent: u32,
+    /// state in the latest poll (shown in the menu)
+    cur: u32,
+}
+
+/// A pad state as text for the menu: directions and pressed buttons.
+fn pad_state_text(s: u32) -> String {
+    const NAMES: [&str; 12] = ["↑", "↓", "←", "→", "A", "B", "X", "Y", "L", "R", "Select", "Start"];
+    let v: Vec<&str> = NAMES.iter().enumerate().filter(|(i, _)| s & (1 << i) != 0).map(|(_, n)| *n).collect();
+    if v.is_empty() { "-".into() } else { v.join(" ") }
 }
 
 /// What host gamepads drive.
@@ -582,6 +592,10 @@ impl Gui {
         let (slots, sends) = route_pads(slots, now, self.pad_mode, self.m.joysticks());
         self.pad_slots = slots;
         for (port, old, new) in sends {
+            // EMU_PAD_LOG=1: print what the pads send (to diagnose a pad that does nothing)
+            if std::env::var_os("EMU_PAD_LOG").is_some() {
+                eprintln!("pad -> {:?} {:?}: {:03X} [{}]", self.pad_mode, port.map(|n| n + 1), new, pad_state_text(new));
+            }
             self.send_pad(port, old, new);
         }
     }
@@ -1152,7 +1166,7 @@ impl Gui {
                                 (PadMode::Joystick, None) => t("(ボタンを押すと割り当て)", "(press a button to assign)").to_string(),
                                 _ => String::new(),
                             };
-                            ui.label(format!("{} {}", p.name, to));
+                            ui.label(format!("{} {}  [{}]", p.name, to, pad_state_text(p.cur)));
                         }
                         ui.separator();
                         if self.m.joysticks() > 0 && ui.radio(self.pad_mode == PadMode::Joystick, t("ジョイスティックとして", "As joystick")).clicked() {
