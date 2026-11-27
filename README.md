@@ -6,12 +6,13 @@
 | マシン | 定義 | 状態 |
 |---|---|---|
 | NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 起動・入力・グラフィック・OPN 発音を確認 |
+| NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込みを確認 |
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
-`emu-chips` に 1 ファイル足しています)。PC-8001mkII と PC-8801FH は同じディスクユニット
+`emu-chips` に 1 ファイル足しています)。PC-8001・PC-8001mkII・PC-8801FH は同じディスクユニット
 (`machines/parts/pc80s31.toml`) と PCG (`machines/parts/pcg.toml`) を `[[module]]` で
 取り込んでいます。
 
@@ -79,6 +80,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | 機種 | ROM ファイル |
 |---|---|
 | PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom |
+| PC-8001 | nbasic.rom (N-BASIC 24KB、ディスク起動には Ver 1.1 以降), kanji1.rom (文字フォントに使用), disk.rom |
 | PC-8001mkII | pc8001mk2.rom, kanji1.rom, disk.rom |
 | MZ-700 | ipl.rom, font.rom |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
@@ -114,7 +116,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
   ジョイスティック 1、2 に割り当てます (ホスト側の番号には依存しません)。
   「設定 > ゲームパッド」に接続中のパッド名と割り当て先、いま押されている方向・ボタンが表示されます
   (環境変数 `EMU_PAD_LOG=1` で、マシンに送った状態を標準エラーに出力)。
-* **PCG**: 「設定 > PCG」で PCG-8100 / PCG-8800 (PC-8001mkII では PCG-8200) を取り付けます。
+* **PCG**: 「設定 > PCG」で PCG-8100 / PCG-8800 (PC-8001mkII では PCG-8200) を取り付けます (PC-8001 は PCG-8100 付きが既定)。
   文字パターンの書き換えと 3 和音の発音に対応。
 
 ### テープ

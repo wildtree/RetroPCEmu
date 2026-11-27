@@ -8,10 +8,11 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | ファイル | 内容 |
 |---|---|
 | `pc8801fh.toml` | NEC PC-8801FH |
+| `pc8001.toml` | NEC PC-8001 (32KB + 6000h〜7FFFh RAM、PC-80S31、PCG-8100) |
 | `pc8001mk2.toml` | NEC PC-8001mkII |
 | `mz700.toml` | Sharp MZ-700 |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
-| `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001mkII と PC-8801FH で共用) |
+| `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml` | キー配列 |
 

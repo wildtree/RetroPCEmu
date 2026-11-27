@@ -139,6 +139,7 @@ fn type_text(m: &mut Machine, text: &str) {
             '\n' => (false, "Enter".to_string()),
             '"' => (true, "Digit2".to_string()),
             '*' => (true, "Quote".to_string()),
+            ',' => (false, "Comma".to_string()),
             _ => panic!("no key for {:?}", c),
         };
         let k = key_code(&key).unwrap();
@@ -586,4 +587,18 @@ fn pc6001mk2_space_typed_as_character_is_a_game_key() {
     m.char_event(space, None, false);
     m.run_for(500 * MS);
     assert!(ram_text(&m).contains("PRESSED"), "STRIG(0) did not see Space typed as a character");
+}
+
+#[test]
+fn pc8001_boots_to_n_basic_with_ram_at_6000() {
+    let Some(mut m) = load("pc8001.toml", "PC-8001") else { return };
+    m.run_for(3 * SEC);
+    let screen = |m: &Machine| -> String {
+        (0xF300u32..0x10000).map(|a| m.peek("main", a).unwrap()).filter(|v| (0x20..0x7F).contains(v)).map(|v| v as char).collect()
+    };
+    assert!(screen(&m).contains("NEC PC-8001 BASIC"), "N-BASIC banner not found");
+    // 6000h-7FFFh is RAM in this definition (the expansion-ROM socket on the real machine)
+    type_text(&mut m, "poke 24576,165\n");
+    m.run_for(SEC);
+    assert_eq!(m.peek("main", 0x6000), Some(0xA5), "6000h is not RAM");
 }
