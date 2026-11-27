@@ -213,6 +213,9 @@ pub struct Gui {
     autosnap: Option<Instant>,
     frames: u32,
     fps_t: Instant,
+    start: Instant,
+    /// last check of the audio output stream
+    audio_check: Instant,
     fps: f32,
     quit: bool,
 }
@@ -391,6 +394,8 @@ impl Gui {
             autosnap: std::env::var("EMU_AUTOSNAP").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
             frames: 0,
             fps_t: Instant::now(),
+            start: Instant::now(),
+            audio_check: Instant::now(),
             fps: 0.0,
             quit: false,
         };
@@ -779,8 +784,41 @@ impl Gui {
 
     // ------------------------------------------------------------ emulation
 
+    /// Reopen the sound output when the device stream failed or stalled (ALSA
+    /// underrun, device switched or unplugged, sleep/resume); retry when none opened.
+    fn supervise_audio(&mut self) {
+        if self.audio_check.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.audio_check = Instant::now();
+        let restart = match &self._out {
+            Some(o) => !o.healthy(),
+            None => cfg!(feature = "audio") && self.start.elapsed().as_secs() % 5 == 0,
+        };
+        if !restart {
+            return;
+        }
+        let had = self._out.is_some();
+        self._out = None; // close the old stream first
+        if let Ok(mut b) = self.audio.lock() {
+            b.clear();
+        }
+        self._out = audio::start(self.audio.clone());
+        if let Some(o) = &self._out {
+            if o.rate != self.audio_rate {
+                self.audio_rate = o.rate;
+                self.m.set_audio_rate(o.rate);
+            }
+            if had {
+                eprintln!("audio output reopened");
+                self.notify(t("音声出力を再接続しました", "Sound output reconnected"));
+            }
+        }
+    }
+
     fn step(&mut self) {
         self.poll_pads();
+        self.supervise_audio();
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(Duration::from_millis(100));
         self.last = now;
@@ -805,10 +843,25 @@ impl Gui {
             }
         }
         let samples = self.m.take_audio();
+        // EMU_AUDIO_DUMP=<file>: append what the machine produced (f32 stereo) and a
+        // per-step log line to <file>.log, to diagnose sound problems without listening
+        if let Some(p) = std::env::var_os("EMU_AUDIO_DUMP") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let _ = f.write_all(&bytes);
+            }
+            let mut lp = std::path::PathBuf::from(&p);
+            lp.set_extension("log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(lp) {
+                let q = self.audio.lock().map(|b| b.len()).unwrap_or(0);
+                let _ = writeln!(f, "{:?} dt={:.1}ms samples={} queue={} speed={:?}", self.start.elapsed(), dt.as_secs_f64() * 1000.0, samples.len(), q, speed);
+            }
+        }
         if self._out.is_none() || speed != Speed::X1 {
             return;
         }
-        let mut b = self.audio.lock().unwrap();
+        let mut b = self.audio.lock().unwrap_or_else(|p| p.into_inner());
         b.extend(samples);
         let max = (self.audio_rate * 0.15) as usize * 2;
         if b.len() > max {

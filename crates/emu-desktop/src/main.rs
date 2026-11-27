@@ -16,7 +16,7 @@ mod paths;
 mod png;
 mod settings;
 
-use emu_modules::emu_core::{self, key_code, Machine, MS, SEC};
+use emu_modules::emu_core::{self, key_code, Machine, MS, SEC, US};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -201,14 +201,17 @@ fn write_wav(path: &Path, rate: u32, s: &[f32]) -> Result<(), String> {
 
 fn headless(mut m: Machine, a: &Args) -> Result<(), String> {
     m.w.trace_io = a.trace_io;
-    m.set_audio_rate(48000.0);
+    // EMU_AUDIO_RATE / EMU_STEP_MS: reproduce a GUI's sound device rate and time slices
+    let rate: f64 = std::env::var("EMU_AUDIO_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(48000.0);
+    m.set_audio_rate(rate);
     let mut audio: Vec<f32> = vec![];
     let start = Instant::now();
     let total = (a.seconds * SEC as f64) as u64;
-    let step = 10 * MS;
+    let step = std::env::var("EMU_STEP_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(10) * MS;
     let mut t = 0;
     let type_at = (3 * SEC).min(total / 2);
     let mut typed = false;
+    let mut jitter: u64 = std::env::var("EMU_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mut held = vec![false; a.holds.len()];
     let mut pad_on = vec![false; a.pads.len()];
     while t < total {
@@ -259,6 +262,14 @@ fn headless(mut m: Machine, a: &Args) -> Result<(), String> {
                 }
             }
         }
+        // EMU_STEP_JITTER=<max ms>: random slice lengths, as a busy GUI would give
+        let step = match std::env::var("EMU_STEP_JITTER").ok().and_then(|v| v.parse::<u64>().ok()) {
+            Some(max) => {
+                jitter = jitter.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((jitter >> 33) % (max * 1000).max(1) + 1) * US
+            }
+            None => step,
+        };
         m.run_for(step);
         t += step;
         let chunk = m.take_audio();
