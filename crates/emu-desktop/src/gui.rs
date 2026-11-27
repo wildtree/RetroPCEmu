@@ -145,6 +145,105 @@ enum Action {
     TapeTurbo(bool),
 }
 
+/// Match a poll of the host pads against the known ones. Returns the updated pads
+/// and the state changes to send as (joystick port, old state, new state).
+///
+/// In joystick mode a pad gets the next free joystick port once it is used: a
+/// button, or a direction that differs from its resting state (the state it was
+/// first seen in). So the pad the player actually uses becomes joystick 1 whatever
+/// its host number, and host devices that only look like pads (sensors, stuck
+/// axes) never take a port.
+fn route_pads(mut known: Vec<PadSlot>, now: Vec<crate::pads::PadInfo>, mode: PadMode, ports: u32) -> (Vec<PadSlot>, Vec<(Option<u32>, u32, u32)>) {
+    use emu_modules::emu_core::host::PAD_B0;
+    let dirs = PAD_B0 - 1;
+    let mut sends = vec![];
+    // pads that went away: release what they held
+    known.retain(|p| {
+        let here = now.iter().any(|n| n.id == p.id);
+        if !here && p.sent != 0 {
+            sends.push((p.port, p.sent, 0));
+        }
+        here
+    });
+    let mut slots: Vec<PadSlot> = vec![];
+    for info in now {
+        let mut slot = match known.iter().position(|p| p.id == info.id) {
+            Some(i) => known.swap_remove(i),
+            None => PadSlot { id: info.id.clone(), name: info.name.clone(), rest: info.state, port: None, sent: 0 },
+        };
+        let s = info.state;
+        if mode == PadMode::Joystick && slot.port.is_none() {
+            let used = s & !dirs != 0 || (s != slot.rest && s & dirs != 0);
+            if used {
+                let taken: Vec<u32> = slots.iter().chain(known.iter()).filter_map(|p| p.port).collect();
+                slot.port = (0..ports).find(|n| !taken.contains(n));
+            }
+        }
+        if (slot.port.is_some() || mode != PadMode::Joystick) && s != slot.sent {
+            sends.push((slot.port, slot.sent, s));
+            slot.sent = s;
+        }
+        slots.push(slot);
+    }
+    (slots, sends)
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use super::*;
+    use crate::pads::PadInfo;
+    use emu_modules::emu_core::host::{PAD_B0, PAD_RIGHT, PAD_UP};
+
+    fn pad(id: &str, state: u32) -> PadInfo {
+        PadInfo { id: id.into(), name: id.into(), state }
+    }
+
+    #[test]
+    fn the_pad_in_use_becomes_joystick_1() {
+        // pad "a" is a sensor resting with a direction held; "b" is the real pad
+        let (s, out) = route_pads(vec![], vec![pad("a", PAD_UP), pad("b", 0)], PadMode::Joystick, 2);
+        assert!(out.is_empty());
+        let (s, out) = route_pads(s, vec![pad("a", PAD_UP), pad("b", PAD_RIGHT)], PadMode::Joystick, 2);
+        assert_eq!(out, vec![(Some(0), 0, PAD_RIGHT)]);
+        // the sensor never takes a port; a button on it would
+        let (s, out) = route_pads(s, vec![pad("a", PAD_UP), pad("b", 0)], PadMode::Joystick, 2);
+        assert_eq!(out, vec![(Some(0), PAD_RIGHT, 0)]);
+        let (_, out) = route_pads(s, vec![pad("a", PAD_UP | PAD_B0), pad("b", 0)], PadMode::Joystick, 2);
+        assert_eq!(out, vec![(Some(1), 0, PAD_UP | PAD_B0)]);
+    }
+
+    #[test]
+    fn unplugging_releases_and_frees_the_port() {
+        let (s, _) = route_pads(vec![], vec![pad("a", 0)], PadMode::Joystick, 1);
+        let (s, out) = route_pads(s, vec![pad("a", PAD_B0)], PadMode::Joystick, 1);
+        assert_eq!(out, vec![(Some(0), 0, PAD_B0)]);
+        let (s, out) = route_pads(s, vec![], PadMode::Joystick, 1);
+        assert_eq!(out, vec![(Some(0), PAD_B0, 0)]);
+        let (s, _) = route_pads(s, vec![pad("c", 0)], PadMode::Joystick, 1);
+        let (_, out) = route_pads(s, vec![pad("c", PAD_UP)], PadMode::Joystick, 1);
+        assert_eq!(out, vec![(Some(0), 0, PAD_UP)]);
+    }
+
+    #[test]
+    fn key_mode_takes_every_pad() {
+        let (s, _) = route_pads(vec![], vec![pad("a", 0), pad("b", 0)], PadMode::Keys(0), 1);
+        let (_, out) = route_pads(s, vec![pad("a", 0), pad("b", PAD_UP)], PadMode::Keys(0), 1);
+        assert_eq!(out, vec![(None, 0, PAD_UP)]);
+    }
+}
+
+/// A connected host pad.
+struct PadSlot {
+    id: String,
+    name: String,
+    /// state when first seen (a stuck axis is not "being used")
+    rest: u32,
+    /// joystick port it drives in joystick mode
+    port: Option<u32>,
+    /// last state sent to the machine
+    sent: u32,
+}
+
 /// What host gamepads drive.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PadMode {
@@ -203,10 +302,9 @@ pub struct Gui {
     /// character input mode (host layout characters → [chars] of the keymap)
     char_input: bool,
     pads: crate::pads::Pads,
-    /// last state sent per host pad
-    pad_prev: Vec<u32>,
+    /// connected host pads, in the order the host lists them
+    pad_slots: Vec<PadSlot>,
     pad_mode: PadMode,
-    pad_count: usize,
     ctrl: bool,
     snapshot: bool,
     /// EMU_AUTOSNAP=<seconds>: save one window snapshot after that long (diagnostics)
@@ -388,9 +486,8 @@ impl Gui {
             alt: false,
             char_input,
             pads: crate::pads::Pads::new(),
-            pad_prev: vec![],
+            pad_slots: vec![],
             pad_mode: PadMode::Off,
-            pad_count: 0,
             ctrl: false,
             snapshot: false,
             autoquit: std::env::var("EMU_AUTOQUIT").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
@@ -440,22 +537,27 @@ impl Gui {
         })
     }
 
-    /// Release whatever the pads are holding (before a mode or machine change).
+    /// Release whatever the pads are holding and forget the joystick ports they had
+    /// (before a mode or machine change).
     fn release_pads(&mut self) {
-        let prev = std::mem::take(&mut self.pad_prev);
-        for (i, s) in prev.into_iter().enumerate() {
-            if s != 0 {
-                self.send_pad(i, s, 0);
+        let slots = std::mem::take(&mut self.pad_slots);
+        for p in &slots {
+            if p.sent != 0 {
+                self.send_pad(p.port, p.sent, 0);
             }
         }
+        // the pads stay known (with their resting state); only the ports are cleared
+        self.pad_slots = slots.into_iter().map(|p| PadSlot { port: None, sent: 0, ..p }).collect();
     }
 
-    fn send_pad(&mut self, pad: usize, old: u32, new: u32) {
+    fn send_pad(&mut self, port: Option<u32>, old: u32, new: u32) {
         use emu_modules::emu_core::host::PAD_BUTTONS;
         match self.pad_mode {
             PadMode::Off => {}
             PadMode::Joystick => {
-                self.m.pad(pad as u32, new);
+                if let Some(port) = port {
+                    self.m.pad(port, new);
+                }
             }
             PadMode::Keys(n) => {
                 let Some(g) = self.m.gamepad_keys().get(n).cloned() else { return };
@@ -475,17 +577,12 @@ impl Gui {
     }
 
     fn poll_pads(&mut self) {
-        let states = self.pads.poll();
-        self.pad_count = states.len();
-        let n = states.len().max(self.pad_prev.len());
-        self.pad_prev.resize(n, 0);
-        for i in 0..n {
-            let s = states.get(i).copied().unwrap_or(0);
-            let old = self.pad_prev[i];
-            if s != old {
-                self.send_pad(i, old, s);
-                self.pad_prev[i] = s;
-            }
+        let now = self.pads.poll();
+        let slots = std::mem::take(&mut self.pad_slots);
+        let (slots, sends) = route_pads(slots, now, self.pad_mode, self.m.joysticks());
+        self.pad_slots = slots;
+        for (port, old, new) in sends {
+            self.send_pad(port, old, new);
         }
     }
 
@@ -1046,13 +1143,18 @@ impl Gui {
                     }
                     ui.separator();
                     ui.menu_button(t("ゲームパッド", "Gamepad"), |ui| {
-                        ui.label(if self.pad_count == 0 {
-                            t("(接続されていません)", "(none connected)").to_string()
-                        } else if JA.load(Ordering::Relaxed) {
-                            format!("({} 台接続中)", self.pad_count)
-                        } else {
-                            format!("({} connected)", self.pad_count)
-                        });
+                        if self.pad_slots.is_empty() {
+                            ui.label(t("(接続されていません)", "(none connected)"));
+                        }
+                        for p in &self.pad_slots {
+                            let to = match (self.pad_mode, p.port) {
+                                (PadMode::Joystick, Some(n)) => format!("{} {}", t("→ ジョイスティック", "→ joystick"), n + 1),
+                                (PadMode::Joystick, None) => t("(ボタンを押すと割り当て)", "(press a button to assign)").to_string(),
+                                _ => String::new(),
+                            };
+                            ui.label(format!("{} {}", p.name, to));
+                        }
+                        ui.separator();
                         if self.m.joysticks() > 0 && ui.radio(self.pad_mode == PadMode::Joystick, t("ジョイスティックとして", "As joystick")).clicked() {
                             acts.push(Action::Gamepad(PadMode::Joystick));
                         }

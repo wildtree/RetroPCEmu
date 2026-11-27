@@ -9,6 +9,15 @@ use emu_modules::emu_core::host::{PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP}
 
 const STICK: f32 = 0.5;
 
+/// One connected host pad.
+pub struct PadInfo {
+    /// stays the same while the pad is connected
+    pub id: String,
+    pub name: String,
+    /// `PAD_*` bits
+    pub state: u32,
+}
+
 pub struct Pads {
     #[cfg(any(windows, target_os = "macos"))]
     gilrs: Option<gilrs::Gilrs>,
@@ -28,13 +37,13 @@ impl Pads {
 
     /// Current state of every connected pad, in connection order.
     #[cfg(any(windows, target_os = "macos"))]
-    pub fn poll(&mut self) -> Vec<u32> {
+    pub fn poll(&mut self) -> Vec<PadInfo> {
         use gilrs::{Axis, Button};
         let Some(g) = self.gilrs.as_mut() else { return vec![] };
         while g.next_event().is_some() {}
         let buttons = [Button::South, Button::East, Button::West, Button::North, Button::LeftTrigger, Button::RightTrigger, Button::Select, Button::Start];
         g.gamepads()
-            .map(|(_, p)| {
+            .map(|(id, p)| {
                 let mut s = 0;
                 let x = p.value(Axis::LeftStickX);
                 let y = p.value(Axis::LeftStickY);
@@ -55,13 +64,13 @@ impl Pads {
                         s |= PAD_B0 << i;
                     }
                 }
-                s
+                PadInfo { id: format!("g{}", usize::from(id)), name: p.name().to_string(), state: s }
             })
             .collect()
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    pub fn poll(&mut self) -> Vec<u32> {
+    pub fn poll(&mut self) -> Vec<PadInfo> {
         self.js.poll()
     }
 }
@@ -76,6 +85,7 @@ mod linux {
     /// One /dev/input/jsN device: raw button/axis values.
     struct Dev {
         file: File,
+        name: String,
         buttons: Vec<bool>,
         axes: Vec<i16>,
     }
@@ -96,13 +106,16 @@ mod linux {
                 let path = format!("/dev/input/js{}", n);
                 // O_NONBLOCK = 0o4000 on Linux
                 if let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(0o4000).open(&path) {
-                    self.devs.push((n, Dev { file, buttons: vec![], axes: vec![] }));
+                    let name = std::fs::read_to_string(format!("/sys/class/input/js{}/device/name", n))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|_| path.clone());
+                    self.devs.push((n, Dev { file, name, buttons: vec![], axes: vec![] }));
                 }
             }
             self.devs.sort_by_key(|d| d.0);
         }
 
-        pub fn poll(&mut self) -> Vec<u32> {
+        pub fn poll(&mut self) -> Vec<PadInfo> {
             // pick up pads plugged in later, without scanning every frame
             if self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
                 self.scan();
@@ -146,7 +159,7 @@ mod linux {
             for i in gone.into_iter().rev() {
                 self.devs.remove(i);
             }
-            self.devs.iter().map(|(_, d)| state(d)).collect()
+            self.devs.iter().map(|(n, d)| PadInfo { id: format!("js{}", n), name: d.name.clone(), state: state(d) }).collect()
         }
     }
 
