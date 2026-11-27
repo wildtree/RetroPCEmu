@@ -285,7 +285,7 @@ layers = [                      # 奥から手前へ
 | `palette` | 色表 | `entries`, `color` |
 | `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
 | `char_display` | キャラクタ画面 | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette` |
-| `upd3301_text` | uPD3301 方式のテキスト画面 | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`; in: `cols80`, `attr_until` |
+| `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`, `gfx_region`, `gfx_planes`; in: `cols80`, `attr_until`, `text_on`, `gfx_on`, `gfx_mask` |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`; out: `vblank`, `hblank` |
 | `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
 

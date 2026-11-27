@@ -520,8 +520,12 @@ impl Device for CharDisplay {
 /// params:  crtc, dmac (devices), dma_addr ("ch2.addr"), text_space, font (region) or
 ///          font_space (address space, so that [[map]] rules can swap glyphs, e.g. for
 ///          a PCG), font_offset, palette (8 colours),
-///          attr_semantics ("until" | "from"; default for attr_until)
-/// inputs:  cols80 (1 = 80 columns, 0 = 40 columns),
+///          attr_semantics ("until" | "from"; default for attr_until),
+///          gfx_region + gfx_planes (optional: monochrome graphics coloured by the text
+///          attributes, as the PC-8801 shows 640x200 B&W graphics: each dot takes the
+///          colour of the character cell it lies in)
+/// inputs:  cols80 (1 = 80 columns, 0 = 40 columns), text_on (default 1),
+///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n),
 ///          attr_until (1: a (position, attribute) pair colours the columns *up to*
 ///          position, as N88-BASIC uses it; 0: *from* position, as N-BASIC uses it)
 pub struct Upd3301Text {
@@ -536,6 +540,11 @@ pub struct Upd3301Text {
     cols80: SigId,
     attr_until: SigId,
     frame: u64,
+    gfx_region: Option<RegionId>,
+    gfx_planes: Vec<usize>,
+    gfx_on: SigId,
+    gfx_mask: SigId,
+    text_on: SigId,
 }
 
 #[derive(Clone, Copy)]
@@ -568,7 +577,41 @@ impl Upd3301Text {
                 bc.input("attr_until", d)
             },
             frame: 0,
+            gfx_region: if bc.str("gfx_region").is_some() { Some(bc.region("gfx_region")?) } else { None },
+            gfx_planes: bc.int_list("gfx_planes").iter().map(|v| *v as usize).collect(),
+            gfx_on: bc.input("gfx_on", 0),
+            gfx_mask: bc.input("gfx_mask", 7),
+            text_on: bc.input("text_on", 1),
         })
+    }
+
+    /// Monochrome graphics byte (8 dots) at row `y`, byte column `bx`: the OR of the
+    /// shown planes.
+    fn gfx_byte(&self, gv: &[u8], mask: u32, y: usize, bx: usize) -> u8 {
+        let mut v = 0;
+        for (i, p) in self.gfx_planes.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                v |= gv.get(p + y * 80 + bx).copied().unwrap_or(0);
+            }
+        }
+        v
+    }
+
+    /// Graphics in white, for when the CRTC shows no text (no attribute colours).
+    fn draw_plain_gfx(&self, ctx: &Ctx, out: &mut Layer) {
+        let Some(r) = self.gfx_region else { return };
+        let gv = ctx.w.mem.region(r);
+        let mask = ctx.signal(self.gfx_mask);
+        for y in 0..200 {
+            for bx in 0..80 {
+                let b = self.gfx_byte(gv, mask, y, bx);
+                for i in 0..8 {
+                    if b & (0x80 >> i) != 0 {
+                        out.pixels[y * 640 + bx * 8 + i] = OPAQUE | 0xFF_FFFF;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -578,7 +621,11 @@ impl Device for Upd3301Text {
         out.resize(640, 200);
         out.clear(0);
         let q = |k: &str| ctx.query(self.crtc, k).unwrap_or(0);
+        let gfx_on = self.gfx_region.is_some() && ctx.signal(self.gfx_on) != 0;
         if q("display") == 0 {
+            if gfx_on {
+                self.draw_plain_gfx(ctx, out);
+            }
             return;
         }
         // the CRTC only gets text while its DMA channel is enabled (8257 mode register;
@@ -586,9 +633,14 @@ impl Device for Upd3301Text {
         let ch = self.dma_key.strip_prefix("ch").and_then(|k| k[..1].parse::<u32>().ok()).unwrap_or(2);
         if let Some(mode) = ctx.query(self.dmac, "mode") {
             if (mode >> ch) & 1 == 0 {
+                if gfx_on {
+                    self.draw_plain_gfx(ctx, out);
+                }
                 return;
             }
         }
+        let text_on = ctx.signal(self.text_on) != 0;
+        let gmask = ctx.signal(self.gfx_mask);
         let width = q("width").clamp(1, 80) as usize;
         let rows = q("rows").clamp(1, 64) as usize;
         let char_lines = q("char_lines").clamp(1, 32) as usize;
@@ -680,7 +732,7 @@ impl Device for Upd3301Text {
                     if y >= 200 {
                         break;
                     }
-                    let mut bits: u8 = if hidden {
+                    let mut bits: u8 = if hidden || !text_on {
                         0
                     } else if at.graph {
                         let blk = (l * 4 / ch200.max(1)).min(3);
@@ -693,8 +745,24 @@ impl Device for Upd3301Text {
                     if (at.under && l == ch200 - 1) || (at.upper && l == 0) {
                         bits = 0xFF;
                     }
-                    if rev {
+                    if rev && text_on {
                         bits = !bits;
+                    }
+                    // monochrome graphics under this cell, in the cell's colour
+                    if gfx_on {
+                        let gv = ctx.w.mem.region(self.gfx_region.unwrap());
+                        let x0 = col * colw;
+                        for bx in 0..colw / 8 {
+                            if x0 / 8 + bx >= 80 {
+                                break;
+                            }
+                            let g = self.gfx_byte(gv, gmask, y, x0 / 8 + bx);
+                            for i in 0..8 {
+                                if g & (0x80 >> i) != 0 {
+                                    out.pixels[y * 640 + x0 + bx * 8 + i] = fg;
+                                }
+                            }
+                        }
                     }
                     for bx in 0..8 {
                         if bits & (0x80 >> bx) != 0 {

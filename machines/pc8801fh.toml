@@ -583,7 +583,11 @@ font_space = "cgfont"      # character ROM, or PCG pattern RAM
 palette = "textpal"
 # N88-BASIC writes attribute pairs meaning "up to this column", N-BASIC (PC-8001
 # compatible mode, N-BASIC ROM selected by port 31h bit 2) means "from this column"
-inputs = { cols80 = "port30[0]", attr_until = "!port31[2]" }
+# 640x200 monochrome graphics (port 31h: graphics on, colour off, 200 lines) are drawn
+# here, each dot in the colour of the text attribute of its character cell
+gfx_region = "gvram"
+gfx_planes = [0x0000, 0x4000, 0x8000]
+inputs = { cols80 = "port30[0]", attr_until = "!port31[2]", text_on = "!port53[0]", gfx_on = "port31[3] && !port31[4] && port31[0]", gfx_mask = "~(port53 >> 1) & 7" }
 
 [[device]]
 name = "gfx_color"   # 640x200, 8 colours, B/R/G planes
@@ -594,7 +598,8 @@ height = 200
 stride = 80
 planes = [0x0000, 0x4000, 0x8000]
 palette = "gpal"
-inputs = { plane_mask = "~(port53 >> 1) & 7" }
+# port 53h's plane-hide bits apply to the monochrome modes only
+inputs = { plane_mask = "7" }
 
 [[device]]
 name = "gfx_mono"    # 640x200 monochrome: planes OR'ed
@@ -638,8 +643,8 @@ aspect = 1.3333
 inputs = { vsync = "vrtc" }
 layers = [
   { device = "gfx_color", enable = "port31[3] && port31[4]" },
-  { device = "gfx_mono", enable = "port31[3] && !port31[4] && port31[0]" },
+  # 640x200 monochrome graphics are drawn by the text layer (attribute colours)
   { device = "gfx_hi_top", enable = "port31[3] && !port31[4] && !port31[0]", y = 0, h = 200 },
   { device = "gfx_hi_bottom", enable = "port31[3] && !port31[4] && !port31[0]", y = 200, h = 200 },
-  { device = "text", enable = "!port53[0]" },
+  { device = "text", enable = "!port53[0] || (port31[3] && !port31[4] && port31[0])" },
 ]
