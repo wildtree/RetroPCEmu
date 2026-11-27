@@ -567,3 +567,23 @@ fn pc6001mk2_talk_plays_builtin_voice_recording() {
     m.run_for(SEC);
     assert!(ram_text(&m).contains(" 42 "), "BASIC did not come back after TALK \"0\"");
 }
+
+#[test]
+fn pc6001mk2_space_typed_as_character_is_a_game_key() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    m.run_for(3 * SEC);
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n");
+    m.run_for(3 * SEC);
+    char_type(&mut m, "10 if strig(0) then print \"PRE\"+\"SSED\":end\n20 goto 10\nrun\n");
+    m.run_for(SEC);
+    assert!(!ram_text(&m).contains("PRESSED"), "STRIG(0) true without a key");
+    // a frontend with character input sends Space as the character ' '
+    let space = emu_core::key_code("Space").unwrap();
+    m.char_event(space, Some(' '), true);
+    m.run_for(500 * MS);
+    m.char_event(space, None, false);
+    m.run_for(500 * MS);
+    assert!(ram_text(&m).contains("PRESSED"), "STRIG(0) did not see Space typed as a character");
+}

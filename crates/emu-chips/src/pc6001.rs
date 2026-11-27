@@ -85,6 +85,9 @@ pub struct P6Sub {
     pc_latch: u8,
     /// host key whose character is repeating, and its code / function-key flag
     repeat: Option<(KeyCode, u8, bool)>,
+    /// host keys typed as characters: their matrix positions are held too, so the
+    /// game-key reply (STICK/STRIG 0: space, cursors) sees them
+    char_held: Vec<KeyCode>,
     // cassette
     tape: Vec<u8>,
     tape_name: String,
@@ -142,6 +145,7 @@ impl P6Sub {
             port_c: 0xFF,
             pc_latch: 0xFF,
             repeat: None,
+            char_held: vec![],
             tape: vec![],
             tape_name: String::new(),
             tape_pos: 0,
@@ -163,6 +167,15 @@ impl P6Sub {
     fn sub_irq(&mut self, vector: u8, ctx: &mut Ctx) {
         self.sub_vector = vector;
         self.raise(IRQ_SUB, ctx);
+    }
+
+    /// Count a host key's matrix positions as pressed or released.
+    fn hold_matrix(&mut self, key: KeyCode, down: bool) {
+        let Some(pos) = self.map.get(key as usize).cloned() else { return };
+        for (r, b) in pos {
+            let i = r as usize * 8 + b as usize;
+            self.count[i] = if down { self.count[i].saturating_add(1) } else { self.count[i].saturating_sub(1) };
+        }
     }
 
     fn held(&self, r: usize, b: usize) -> bool {
@@ -410,6 +423,18 @@ impl Device for P6Sub {
             let code = c as u8;
             self.key(code, false, ctx);
             self.start_repeat(key, code, false, ctx);
+            if !self.char_held.contains(&key) {
+                self.char_held.push(key);
+                self.hold_matrix(key, true);
+            }
+            true
+        } else if let Some(i) = self.char_held.iter().position(|k| *k == key) {
+            self.char_held.swap_remove(i);
+            self.hold_matrix(key, false);
+            if self.repeat.is_some_and(|r| r.0 == key) {
+                self.repeat = None;
+                ctx.cancel(self.id, EV_REPEAT);
+            }
             true
         } else if self.repeat.is_some_and(|r| r.0 == key) && self.map.get(key as usize).is_none_or(|p| p.is_empty() || !p.iter().all(|x| self.held(x.0 as usize, x.1 as usize))) {
             self.repeat = None;
