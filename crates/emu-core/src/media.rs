@@ -1,0 +1,74 @@
+//! Removable media as seen by frontends: floppy drives, cassette decks, ...
+//!
+//! A device exposes slots (`Device::media_slots`); for each slot it describes what fits
+//! (`MediaInfo`), reports its state (`MediaStatus`) and accepts transport/drive commands
+//! (`MediaCmd`). Frontends build their menus purely from this information.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Floppy,
+    Tape,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaInfo {
+    pub kind: MediaKind,
+    /// Human-readable name of the slot ("Drive 1", "Data recorder").
+    pub label: String,
+    /// File extensions accepted (lower case, without dot). The first is the save format.
+    pub extensions: Vec<String>,
+}
+
+impl Default for MediaInfo {
+    fn default() -> Self {
+        MediaInfo { kind: MediaKind::Other, label: String::new(), extensions: vec![] }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TapeState {
+    #[default]
+    Stopped,
+    Playing,
+    Recording,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TapeStatus {
+    pub state: TapeState,
+    /// Transport is actually moving (play/record pressed and the machine's motor is on).
+    pub moving: bool,
+    pub position_s: f64,
+    pub length_s: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MediaStatus {
+    pub loaded: bool,
+    /// File name the media was loaded from.
+    pub name: String,
+    /// Images inside the file (e.g. several disks in one D88); empty when not applicable.
+    pub images: Vec<String>,
+    pub current_image: usize,
+    /// Contents changed since loading (should be written back).
+    pub modified: bool,
+    pub write_protected: bool,
+    /// Increments on every access (drive LED).
+    pub activity: u64,
+    pub tape: Option<TapeStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaCmd {
+    Play,
+    Stop,
+    Rewind,
+    /// Start recording; on an empty slot this creates a blank tape.
+    Record,
+    /// Choose an image inside a multi-image file.
+    SelectImage(usize),
+    WriteProtect(bool),
+    /// Insert a blank (unformatted) medium.
+    NewBlank,
+}

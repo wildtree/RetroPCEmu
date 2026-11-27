@@ -1,0 +1,31 @@
+[package]
+name = "emu-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "emu"
+path = "src/main.rs"
+
+[dependencies]
+emu-modules = { path = "../emu-modules" }
+winit = "0.30"
+egui = "0.32"
+egui-winit = { version = "0.32", default-features = false, features = ["links", "clipboard", "x11", "wayland"] }
+egui_glow = { version = "0.32", features = ["winit"] }
+glow = "0.16"
+glutin = "0.32"
+glutin-winit = "0.5"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+cpal = { version = "0.15", optional = true }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = { version = "0.15", default-features = false }
+# gamepads (Linux reads /dev/input/js* directly, without extra libraries)
+gilrs = "0.11"
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]

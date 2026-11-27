@@ -1,0 +1,315 @@
+# マシン定義ファイル (TOML) リファレンス
+
+マシンは「部品(デバイス)」と「配線」をこのファイルに書くだけで組み立てます。
+Rust のビルドが必要なのは、**新しい種類のチップ**を追加するときだけです。
+ポート配置・バンク切り替え・クロック・割り込み・DIP スイッチ・画面の重ね合わせ・
+パレット・キー配列はすべてデータです。
+
+| ファイル | 内容 |
+|---|---|
+| `pc8801fh.toml` | NEC PC-8801FH |
+| `pc8001mk2.toml` | NEC PC-8001mkII |
+| `mz700.toml` | Sharp MZ-700 |
+| `pc6001mk2.toml` | NEC PC-6001mkII |
+| `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001mkII と PC-8801FH で共用) |
+| `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
+| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml` | キー配列 |
+
+```
+emu pc8801fh                               # 内蔵の定義で GUI 起動 (名前は pc8801fh / PC-8801FH どちらでも)
+emu machines/pc8801fh.toml                 # 定義ファイルを指定して起動
+emu pc8801fh --fd0 game.d88                # ディスク挿入 (ウィンドウへのドロップでも可)
+emu pc8801fh --set clock8m=0               # スイッチを指定して起動
+```
+
+これらのファイルは実行ファイルに内蔵されています。設定フォルダの `machines/`
+(Windows: `%APPDATA%\emu\machines`, Linux: `~/.config/emu/machines`) に同じ名前のファイルを
+置くとそちらが優先され、新しい定義を置けば「ファイル > マシン」に並びます。
+
+## ROM とユーザーデータの置き場所
+
+ROM・ディスク・テープはプログラムとは別の場所に、マシンごとにまとめます。
+
+```
+<データ置き場>/<[machine] name>/ROM    ROM ファイル (ファイル名の大文字小文字は区別しない)
+                               /DISK   ディスクイメージ (ダイアログの初期フォルダ)
+                               /TAPE   テープイメージ
+                               /SLOT   カートリッジなど
+```
+
+| OS | データ置き場 | 設定 |
+|---|---|---|
+| Windows | `ドキュメント\emu` | `%APPDATA%\emu` |
+| Linux | `$XDG_DATA_HOME/emu` (`~/.local/share/emu`) | `$XDG_CONFIG_HOME/emu` (`~/.config/emu`) |
+| macOS | `~/Library/Application Support/emu` | 同左 |
+
+環境変数 `EMU_DATA_DIR` / `EMU_CONFIG_DIR` で変更できます (USB メモリでの持ち運びなど)。
+フォルダは機種を初めて起動したときに作られ、ROM が無いとその場所を案内します。
+ROM はまずここを探し、無ければ定義ファイルの `rom_dir` (定義ファイルからの相対) を探します。
+
+## 基本概念: シグナル
+
+すべての配線は **シグナル** (名前付きの `u32` 値) です。割り込み線、ラッチ、DIP スイッチ、
+8255 のポート出力、式から計算される値が全部同じ仕組みです。シグナルが変化すると、
+それに依存するもの (デバイス入力、派生シグナル、メモリマップ規則、クロック) だけが
+再評価されます。
+
+### 式
+
+| 書き方 | 意味 |
+|---|---|
+| `port31` | シグナルの値 |
+| `port31[2]` | ビット 2 |
+| `port32[1:0]` | ビット 1〜0 |
+| `a ? b : c`, `&& \|\| !` | 条件 |
+| `+ - * / % & \| ^ ~ << >>`, `== != < <= > >=` | C と同じ演算子・優先順位 |
+| `min(a,b)`, `max(a,b)` | 関数 |
+
+文脈ごとの変数:
+
+| 文脈 | 変数 |
+|---|---|
+| `[[io]]` の `value` / `read` | `data`, `port`, `old` (書き込み前の値) |
+| `char_display` の `glyph` / `fg` / `bg` / `reverse` / `hidden` | `code`, `attr`, `col`, `row`, `frame` |
+| `palette` の `color` | `v` (エントリの値) |
+| `bitplane` の `index` | `i` (画素の生の値) |
+
+これらの変数名はシグナル名に使わないでください。
+
+## セクション
+
+### `[machine]`
+```toml
+name = "PC-8801FH"
+rom_dir = "../ROM/PC-8801FH"   # ROM ファイルの場所 (定義ファイルからの相対)
+```
+
+### `[[module]]` — サブアセンブリ (部品の再利用)
+```toml
+[[module]]
+file = "parts/pc80s31.toml"
+prefix = "disk"                       # モジュール内の名前はすべて "disk.xxx" になる
+connect = { host_io = "main_io" }     # モジュール内の名前 → 外側の名前
+```
+モジュールファイルは普通の定義ファイルと同じ書式です。`connect` に書いた名前だけが
+外の世界とつながり、それ以外 (デバイス・シグナル・アドレス空間・クロック・リージョン) は
+`prefix.` 付きになるので、同じモジュールを複数回使っても衝突しません。
+モジュールの内容は本体の後に読み込まれるので、モジュールの `[[map]]` は本体の規則より
+優先されます (拡張ボードが本体のメモリに重なる、という向き)。
+`connect` で本体のスイッチやアドレス空間を渡すこともできます (例: `parts/pcg.toml` の `model`)。
+
+### `include`
+```toml
+include = ["common.toml"]   # 名前空間なしでそのまま取り込む (配列は連結、テーブルはマージ)
+```
+
+### `[scheduler]`
+`quantum_us` — 複数 CPU を交互に実行する最大時間幅 (既定 20µs)。
+
+### `[[switch]]` — ホストから操作できるスイッチ
+```toml
+[[switch]]
+name = "clock8m"
+label = "CPU clock"
+default = 1
+choices = [{ label = "4MHz", value = 0 }, { label = "8MHz", value = 1 }]
+```
+スイッチもシグナルなので、クロック・メモリマップ・ポートの式から参照でき、
+実行中に変えると**即座に**反映されます。
+
+スイッチの追加キー:
+```toml
+label_ja = "BASICモード"     # 日本語表示用 (choices の各要素にも label_ja を書ける)
+reset = true                  # ROM が起動時にしか読まない設定: 変更するとリセットする
+```
+
+### `[[gamepad]]` — ゲームパッドをキーボードとして使う割り当て
+```toml
+[[gamepad]]
+label = "Ten-key + Space"
+label_ja = "テンキー + スペース"
+up = "Numpad8"            # ホストのキー名 (キーマップと同じ W3C 名)
+down = "Numpad2"
+left = "Numpad4"
+right = "Numpad6"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]  # A B X Y L R Select Start
+```
+複数書くと「設定 > ゲームパッド」で選べます。マシンに `joystick` 部品があれば
+「ジョイスティックとして」も選べ、それが既定になります。
+
+### `[[hotkey]]` — ホストのキー割り当て
+```toml
+[[hotkey]]
+key = "F11"            # W3C KeyboardEvent.code 名
+action = "toggle"      # reset / toggle / cycle / set / filter / fullscreen
+switch = "clock8m"     # toggle/cycle/set の対象
+```
+ホットキーに割り当てたキーはエミュレートするマシンには渡りません。
+
+### `[clock.<名前>]` — クロックドメイン
+```toml
+[clock.cpu]
+hz = "clock8m ? 7987200 : 3993600"
+```
+
+### `[[latch]]` / `[[signal]]`
+```toml
+[[latch]]
+name = "port31"
+reset = 0x00
+
+[[signal]]
+name = "int_mask"
+expr = "portE6[2] | (portE6[1] << 1) | 0xF8"
+```
+
+### `[[region]]` — RAM / ROM
+```toml
+[[region]]
+name = "n88ext"
+size = 0x8000
+files = [{ file = "n88_0.rom", offset = 0 }, { file = "n88_1.rom", offset = 0x2000 }]
+optional = false
+fill = 0x00
+```
+
+### `[[space]]` / `[[iospace]]`
+```toml
+[[space]]
+name = "main"
+addr_bits = 16
+page_bits = 8      # バンク切り替えの最小単位 (256 バイト)
+
+[[iospace]]
+name = "main_io"
+mask = 0xFF        # ポートアドレスのデコード幅
+```
+
+### `[[map]]` — メモリマップとバンク切り替え
+後に書いた規則が前の規則を上書きします。`when` が偽の規則は無視されます。
+
+```toml
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "n88ext"                      # 対象 (下表)
+offset = "port32[1:0] * 0x2000"      # 対象内のオフセット (式)
+when = "(port31 & 6) == 0 && !port71[0]"
+```
+
+| 対象の書き方 | 意味 |
+|---|---|
+| `"ram"` | リージョン |
+| `"@alu"` | デバイスのメモリハンドラ |
+| `"io:mmio"` | I/O 空間へ転送 (メモリマップド I/O。オフセットがポート番号) |
+| `"none"` | 何もない (読むと `unmapped` 値) |
+
+`read` / `write` / `rw` で読み書きを別々に指定できます。`write` を省くと書き込みは下の規則へ
+落ちます (PC-88 の「ROM 領域への書き込みは裏の RAM へ」)。
+
+### `[[io]]` — ポートのグルーロジック
+```toml
+[[io]]
+space = "main_io"
+port = [0x54, 0x5B]                     # 単一ポートまたは範囲
+write = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]  # 範囲の n 番目 → n 番目
+value = "port32[5] ? (...) : (...)"     # 書き込む値 (既定 data)
+read = "(gvsel == 3 ? 0 : (1 << gvsel)) | 0xF8"
+
+[[io]]
+space = "main_io"
+port = 0x32
+latch = "port32"                        # write=port32, read=port32 の省略形
+```
+
+### `[[device]]` — 部品
+| キー | 意味 |
+|---|---|
+| `name`, `type` | インスタンス名と部品の種類 |
+| `clock` | クロックドメイン |
+| `io` | `{ space, base, count?, reg?, dir? }` またはその配列 |
+| `inputs` | 入力ピン → シグナル名 / 式 / 定数 |
+| `outputs` | 出力ピン → シグナル名 |
+| `volume` | 音を出す部品の音量 |
+
+## 画面の組み立て
+
+```
+ layer devices (各自のネイティブ解像度)        screen (仮想ビットマップ)         ホスト
+ ┌ bitplane / char_display / upd3301_text ┐ → 重ね合わせ・スケーリング → 引き伸ばし・フィルタ
+ └ palette (エントリはシグナル/式)          ┘   (enable 式で表示切替)        (フロントエンド)
+```
+
+```toml
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333                 # 表示時の縦横比
+blank = "!crtc_display"         # 真の間は黒
+inputs = { vsync = "vrtc" }     # 立ち上がりで 1 フレーム合成 (無ければ fps で周期合成)
+layers = [                      # 奥から手前へ
+  { device = "gfx_color", enable = "port31[3] && port31[4]" },
+  { device = "gfx_hi_top", enable = "...", y = 0, h = 200 },   # 配置先の矩形も指定可
+  { device = "text", enable = "!port53[0]" },
+]
+```
+レイヤーの透明画素 (alpha 0) の下は奥のレイヤーが見えます。
+
+## 部品一覧
+
+| type | 内容 | 主なパラメータ / ピン |
+|---|---|---|
+| `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi` |
+| `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync` |
+| `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
+| `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
+| `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
+| `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
+| `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
+| `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display` |
+| `upd765` | FDC + D88 ドライブ | `drives`, `slot_prefix`, `byte_us`, `gap3`; out: `int` |
+| `upd1990` | カレンダー時計 | `variant` ("1990"/"4990"), `time_source` ("host"/"emulated"), `utc_offset_hours` (既定: ホストのタイムゾーン); in: `cmd`, `din`, `stb`, `clk`; out: `dout` |
+| `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
+| `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
+| `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |
+| `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`; out: `cols` |
+| `joystick` | ホストのゲームパッド | `pad` (何台目か); out: `state` (bit0 上, 1 下, 2 左, 3 右, 4〜 ボタン A B X Y L R Select Start) |
+| `pcg8100` | PCG-8100/8200/8800 の文字パターン RAM | `font`, `cg_space`; in: `chars256`; out: `ctrl` |
+| `p6_sub` | PC-6001 のサブ CPU (キーボード・カセット) と割り込み・タイマー | `keymap`; in: `timer_on`, `timer_div`, `timer_vector`, `timer_mask`, `motor`; out: `int`, `pc` |
+| `p6_video` | PC-6001mkII の画面 (互換モードと mkII モード) | `ram`, `font`; in: `base`, `c0`, `c1` |
+| `kanji_rom` | 漢字 ROM | `region` |
+| `beeper` | ビープ音 | `freq`; in: `enable`, `direct` |
+| `screen` | 仮想ディスプレイ (レイヤー合成) | 上記参照 |
+| `palette` | 色表 | `entries`, `color` |
+| `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
+| `char_display` | キャラクタ画面 | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette` |
+| `upd3301_text` | uPD3301 方式のテキスト画面 | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`; in: `cols80`, `attr_until` |
+| `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`; out: `vblank`, `hblank` |
+| `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
+
+## キーマップ
+`matrix_keyboard` の `keymap` ファイルは、ホストのキー (W3C の `KeyboardEvent.code` 名。
+Windows/Linux/Web 共通) をマトリクス位置 `[行, ビット]` に対応付けます。
+同時に押す場合は `[[行,ビット], [行,ビット]]`。
+
+### 文字入力 (US 配列など) — `[chars]`
+「設定 > キー入力 > 文字」では、ホストのキー配列で打った**文字**をエミュレートする
+キーボードで打ち直します。その対応表がキーマップの `[chars]` です。
+
+```toml
+[chars]
+"@" = "BracketLeft"      # @ は、日本語キーボードで BracketLeft の位置にあるキー
+"=" = "Shift+Minus"      # = は SHIFT + (Minus の位置のキー)
+'\' = "IntlYen"
+```
+右辺は `[keys]` にあるキー名です。`Shift+` を付けると SHIFT を押した状態に、付けないと
+そのキーを押している間は SHIFT を離した状態にします。たとえば US 配列で Shift+2 を押すと
+`@` が届き、PC-8801 には SHIFT なしの @ キーとして伝わります。英字・数字・スペースは
+書かなくても位置のまま送られます。PC-6001 のようにキーボード側が ASCII を送る機種は、
+部品が文字をそのまま受け取るので `[chars]` は要りません。
+
+PC-8801 のカーソルキーは上下左右とも独立 (↓ と ← はマトリクス行 A)。PC-8001 のキーボードには
+↓ と ← が無いので (SHIFT+↑, SHIFT+→ で代用)、`pc8001_keymap.toml` ではホストの ↓ / ← を
+その組み合わせにしています。

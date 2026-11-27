@@ -1,0 +1,1500 @@
+//! Desktop GUI: winit window + OpenGL (glutin/glow) + egui menus.
+//!
+//! Everything shown is generated from what the loaded machine reports: its media slots
+//! (disk drives, tape decks), its switches (BASIC mode, clock, DIP switches) and its
+//! hotkeys. The frontend has no knowledge of any particular machine.
+
+use crate::audio::{self, AudioBuf};
+use crate::filebrowser::{BrowserLabels, BrowserResult, FileBrowser};
+use crate::settings::Settings;
+use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, TapeState};
+use glutin::config::{ConfigTemplateBuilder, GlConfig};
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
+use glutin::display::{GetGlDisplay, GlDisplay};
+use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
+use glutin_winit::{DisplayBuilder, GlWindow};
+use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::raw_window_handle::HasWindowHandle;
+use winit::window::{Fullscreen, Window, WindowId};
+
+// ------------------------------------------------------------------ language
+
+static JA: AtomicBool = AtomicBool::new(false);
+
+/// Japanese text when a Japanese font is available, English otherwise.
+fn t(ja: &'static str, en: &'static str) -> &'static str {
+    if JA.load(Ordering::Relaxed) { ja } else { en }
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut candidates: Vec<PathBuf> = vec![];
+    #[cfg(windows)]
+    for f in ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"] {
+        candidates.push(PathBuf::from(r"C:\Windows\Fonts").join(f));
+    }
+    #[cfg(target_os = "macos")]
+    candidates.push(PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for f in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+            "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+            "/usr/share/fonts/truetype/takao-gothic/TakaoGothic.ttf",
+            "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+        ] {
+            candidates.push(PathBuf::from(f));
+        }
+    }
+    for p in candidates {
+        if let Ok(bytes) = std::fs::read(&p) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
+            // primary for proportional text so Latin and kana share one baseline;
+            // fallback for monospace
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "cjk".into());
+            fonts.families.entry(egui::FontFamily::Monospace).or_default().push("cjk".into());
+            ctx.set_fonts(fonts);
+            JA.store(true, Ordering::Relaxed);
+            return;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ types
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Scale {
+    Smooth,
+    Sharp,
+    Integer,
+}
+
+impl Scale {
+    pub fn parse(s: &str) -> Option<Scale> {
+        match s {
+            "smooth" | "bilinear" => Some(Scale::Smooth),
+            "sharp" | "nearest" => Some(Scale::Sharp),
+            "integer" => Some(Scale::Integer),
+            _ => None,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Scale::Smooth => "smooth",
+            Scale::Sharp => "sharp",
+            Scale::Integer => "integer",
+        }
+    }
+    fn next(self) -> Scale {
+        match self {
+            Scale::Smooth => Scale::Sharp,
+            Scale::Sharp => Scale::Integer,
+            Scale::Integer => Scale::Smooth,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Speed {
+    X1,
+    X2,
+    X4,
+    Max,
+}
+
+enum Purpose {
+    OpenMachine,
+    Insert(String),
+    SaveAs(String),
+}
+
+enum Action {
+    Reset,
+    Quit,
+    OpenMachineDialog,
+    LoadMachine(PathBuf),
+    InsertDialog(String),
+    Insert(String, PathBuf),
+    Eject(String),
+    Save(String),
+    SaveAsDialog(String),
+    SaveAs(String, PathBuf),
+    Media(String, MediaCmd),
+    SetSwitch(String, u32),
+    EditDip(String),
+    Scale(Scale),
+    Fullscreen,
+    WindowSize(u32),
+    Speed(Speed),
+    Pause(bool),
+    CharInput(bool),
+    Gamepad(PadMode),
+    TapeTurbo(bool),
+}
+
+/// What host gamepads drive.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PadMode {
+    Off,
+    Joystick,
+    /// the n-th `[[gamepad]]` key assignment of the definition
+    Keys(usize),
+}
+
+impl PadMode {
+    fn key(self) -> String {
+        match self {
+            PadMode::Off => "off".into(),
+            PadMode::Joystick => "joystick".into(),
+            PadMode::Keys(n) => format!("keys:{}", n),
+        }
+    }
+}
+
+struct Gl {
+    window: Rc<Window>,
+    surface: Surface<WindowSurface>,
+    context: PossiblyCurrentContext,
+    gl: Arc<glow::Context>,
+    egui: egui_glow::EguiGlow,
+}
+
+pub struct Gui {
+    m: Machine,
+    machine_path: PathBuf,
+    gl: Option<Gl>,
+    settings: Settings,
+    audio: AudioBuf,
+    audio_rate: f64,
+    _out: Option<audio::Output>,
+    last: Instant,
+    next_frame: Instant,
+    speed: Speed,
+    paused: bool,
+    scale: Scale,
+    tex: Option<egui::TextureHandle>,
+    tex_seq: u64,
+    tex_filter: Option<Scale>,
+    media_paths: HashMap<String, PathBuf>,
+    backed_up: Vec<PathBuf>,
+    leds: HashMap<String, (u64, Instant)>,
+    browser: FileBrowser,
+    purpose: Option<Purpose>,
+    dip: Option<(String, u32)>,
+    about: bool,
+    confirm_quit: bool,
+    message: Option<(String, Instant)>,
+    actions: Vec<Action>,
+    shift: bool,
+    alt: bool,
+    /// character input mode (host layout characters → [chars] of the keymap)
+    char_input: bool,
+    pads: crate::pads::Pads,
+    /// last state sent per host pad
+    pad_prev: Vec<u32>,
+    pad_mode: PadMode,
+    pad_count: usize,
+    ctrl: bool,
+    snapshot: bool,
+    /// EMU_AUTOSNAP=<seconds>: save one window snapshot after that long (diagnostics)
+    autosnap: Option<Instant>,
+    frames: u32,
+    fps_t: Instant,
+    fps: f32,
+    quit: bool,
+}
+
+/// Open a folder in the system's file manager.
+fn open_folder(d: &Path) {
+    let _ = std::fs::create_dir_all(d);
+    #[cfg(windows)]
+    let cmd = "explorer";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = "xdg-open";
+    let _ = std::process::Command::new(cmd).arg(d).spawn();
+}
+
+/// Error text for a machine that failed to build; missing ROMs get a hint.
+fn load_error_text(machine: &Path, e: &str) -> String {
+    let name = crate::paths::machine_name(machine).unwrap_or_else(|| machine.display().to_string());
+    if e.contains("ROM '") {
+        let dir = crate::paths::data_layout().map(|d| d.rom_dir(&name).display().to_string()).unwrap_or_default();
+        format!(
+            "{}: {}
+{}
+{}",
+            name,
+            t("ROM ファイルがありません。", "ROM image missing."),
+            e,
+            if JA.load(Ordering::Relaxed) { format!("ROM ファイルを {} に置いてください。", dir) } else { format!("Put the ROM images in {}.", dir) }
+        )
+    } else {
+        format!("{}: {}", name, e)
+    }
+}
+
+/// The machine given at startup could not be built: tell the user in a dialog
+/// (the console may not be visible) and open the ROM folder when ROMs are missing.
+pub fn startup_error(machine: &Path, e: &str) {
+    // no egui font yet: decide the language from the system locale
+    let ja = std::env::var("LANG").map(|l| l.starts_with("ja")).unwrap_or(cfg!(windows) && is_japanese_windows());
+    JA.store(ja, Ordering::Relaxed);
+    let text = load_error_text(machine, e);
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        rfd::MessageDialog::new().set_title("emu").set_description(&text).set_level(rfd::MessageLevel::Error).show();
+    }
+    if e.contains("ROM '") {
+        if let (Some(d), Some(name)) = (crate::paths::data_layout(), crate::paths::machine_name(machine)) {
+            open_folder(&d.rom_dir(&name));
+        }
+    }
+    let _ = text;
+}
+
+#[cfg(windows)]
+fn is_japanese_windows() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // primary language id 0x11 = Japanese
+    unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x11 }
+}
+#[cfg(not(windows))]
+fn is_japanese_windows() -> bool {
+    false
+}
+
+/// The host keyboard is a Japanese (JIS) one: then key positions already match the
+/// emulated Japanese keyboards and position input is the natural default.
+fn host_layout_is_japanese() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyboardLayout(thread: u32) -> isize;
+        }
+        // low word = input language; primary language 0x11 = Japanese
+        unsafe { GetKeyboardLayout(0) as usize & 0x3FF == 0x11 }
+    }
+    #[cfg(not(windows))]
+    {
+        // X11/Wayland do not tell us cheaply; use the locale as a hint
+        std::env::var("LANG").is_ok_and(|l| l.starts_with("ja"))
+    }
+}
+
+fn kind_key(k: MediaKind) -> &'static str {
+    match k {
+        MediaKind::Floppy => "floppy",
+        MediaKind::Tape => "tape",
+        MediaKind::Other => "other",
+    }
+}
+
+/// Path without the Windows verbatim prefix (\\?\) that canonicalize() adds.
+fn clean_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy().to_string();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => p,
+    }
+}
+
+fn ja_or<'a>(ja: &'a str, en: &'a str) -> &'a str {
+    if JA.load(Ordering::Relaxed) && !ja.is_empty() { ja } else { en }
+}
+
+/// Display name of a media slot: localized by kind and position.
+fn slot_label(slots: &[emu_modules::emu_core::machine::MediaSlot], slot: &str) -> String {
+    let Some(s) = slots.iter().find(|s| s.name == slot) else { return slot.to_string() };
+    let same: Vec<_> = slots.iter().filter(|x| x.info.kind == s.info.kind).collect();
+    let n = same.iter().position(|x| x.name == slot).unwrap_or(0) + 1;
+    let many = same.len() > 1;
+    match s.info.kind {
+        MediaKind::Floppy => format!("{}{}", t("ドライブ", "Drive "), n),
+        MediaKind::Tape if !many => t("データレコーダ", "Data recorder").to_string(),
+        MediaKind::Tape => format!("{} {}", t("テープ", "Tape"), n),
+        MediaKind::Other => s.info.label.clone(),
+    }
+}
+
+fn fmt_time(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl Gui {
+    pub fn new(m: Machine, machine_path: PathBuf, initial_media: Vec<(String, PathBuf)>, scale: Option<Scale>) -> Gui {
+        let settings = Settings::load();
+        let char_input = match settings.key_input.as_deref() {
+            Some("char") => true,
+            Some("position") => false,
+            _ => !host_layout_is_japanese(),
+        };
+        let audio: AudioBuf = Arc::new(Mutex::new(VecDeque::new()));
+        let out = audio::start(audio.clone());
+        let rate = out.as_ref().map(|o| o.rate).unwrap_or(48000.0);
+        let scale = scale.or_else(|| settings.scale.as_deref().and_then(Scale::parse)).unwrap_or(Scale::Smooth);
+        let machine_path = clean_path(machine_path);
+        let mut g = Gui {
+            m,
+            machine_path,
+            gl: None,
+            settings,
+            audio,
+            audio_rate: rate,
+            _out: out,
+            last: Instant::now(),
+            next_frame: Instant::now(),
+            speed: Speed::X1,
+            paused: false,
+            scale,
+            tex: None,
+            tex_seq: u64::MAX,
+            tex_filter: None,
+            media_paths: HashMap::new(),
+            backed_up: vec![],
+            leds: HashMap::new(),
+            browser: FileBrowser::default(),
+            purpose: None,
+            dip: None,
+            about: false,
+            confirm_quit: false,
+            message: None,
+            actions: vec![],
+            shift: false,
+            alt: false,
+            char_input,
+            pads: crate::pads::Pads::new(),
+            pad_prev: vec![],
+            pad_mode: PadMode::Off,
+            pad_count: 0,
+            ctrl: false,
+            snapshot: false,
+            autosnap: std::env::var("EMU_AUTOSNAP").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
+            frames: 0,
+            fps_t: Instant::now(),
+            fps: 0.0,
+            quit: false,
+        };
+        g.m.set_audio_rate(rate);
+        g.apply_saved_switches();
+        g.pad_mode = g.saved_pad_mode();
+        for (slot, p) in initial_media {
+            g.insert(&slot, &p);
+        }
+        g
+    }
+
+    fn notify(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        eprintln!("{}", s);
+        self.message = Some((s, Instant::now()));
+    }
+
+    // ------------------------------------------------------------ machine / media actions
+
+    /// Gamepad mode for the current machine: saved choice, else joystick when the
+    /// machine has one, else its first key assignment.
+    fn saved_pad_mode(&mut self) -> PadMode {
+        let saved = self.settings.machine(&self.machine_path).gamepad.clone();
+        let nkeys = self.m.gamepad_keys().len();
+        let joy = self.m.joysticks() > 0;
+        let parsed = match saved.as_deref() {
+            Some("off") => Some(PadMode::Off),
+            Some("joystick") if joy => Some(PadMode::Joystick),
+            Some(s) => s.strip_prefix("keys:").and_then(|n| n.parse().ok()).filter(|n| *n < nkeys).map(PadMode::Keys),
+            None => None,
+        };
+        parsed.unwrap_or(if joy {
+            PadMode::Joystick
+        } else if nkeys > 0 {
+            PadMode::Keys(0)
+        } else {
+            PadMode::Off
+        })
+    }
+
+    /// Release whatever the pads are holding (before a mode or machine change).
+    fn release_pads(&mut self) {
+        let prev = std::mem::take(&mut self.pad_prev);
+        for (i, s) in prev.into_iter().enumerate() {
+            if s != 0 {
+                self.send_pad(i, s, 0);
+            }
+        }
+    }
+
+    fn send_pad(&mut self, pad: usize, old: u32, new: u32) {
+        use emu_modules::emu_core::host::PAD_BUTTONS;
+        match self.pad_mode {
+            PadMode::Off => {}
+            PadMode::Joystick => {
+                self.m.pad(pad as u32, new);
+            }
+            PadMode::Keys(n) => {
+                let Some(g) = self.m.gamepad_keys().get(n).cloned() else { return };
+                let mut keys: Vec<&str> = vec![&g.up, &g.down, &g.left, &g.right];
+                keys.extend(g.buttons.iter().map(|s| s.as_str()).chain(std::iter::repeat("")).take(PAD_BUTTONS));
+                for (bit, k) in keys.iter().enumerate() {
+                    let m = 1u32 << bit;
+                    if (old ^ new) & m == 0 || k.is_empty() {
+                        continue;
+                    }
+                    if let Some(code) = key_code(k) {
+                        self.m.key_event(code, new & m != 0);
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_pads(&mut self) {
+        let states = self.pads.poll();
+        self.pad_count = states.len();
+        let n = states.len().max(self.pad_prev.len());
+        self.pad_prev.resize(n, 0);
+        for i in 0..n {
+            let s = states.get(i).copied().unwrap_or(0);
+            let old = self.pad_prev[i];
+            if s != old {
+                self.send_pad(i, old, s);
+                self.pad_prev[i] = s;
+            }
+        }
+    }
+
+    fn apply_saved_switches(&mut self) {
+        let saved = self.settings.machine(&self.machine_path).switches.clone();
+        if saved.is_empty() {
+            return;
+        }
+        for (k, v) in saved {
+            let _ = self.m.set_switch(&k, v);
+        }
+        self.m.reset();
+    }
+
+    fn insert(&mut self, slot: &str, path: &Path) {
+        match std::fs::read(path) {
+            Ok(data) => {
+                // write back whatever was in the slot before
+                self.write_back(slot);
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                match self.m.insert_media(slot, data, &name) {
+                    Ok(()) => {
+                        self.media_paths.insert(slot.to_string(), path.to_path_buf());
+                        let kind = self.m.media_slots().into_iter().find(|s| s.name == slot).map(|s| kind_key(s.info.kind)).unwrap_or("other");
+                        self.settings.machine(&self.machine_path).add_recent(kind, path);
+                        self.notify(format!("{} ← {}", slot, name));
+                    }
+                    Err(e) => self.notify(format!("{}: {}", name, e)),
+                }
+            }
+            Err(e) => self.notify(format!("{}: {}", path.display(), e)),
+        }
+    }
+
+    /// This machine's user data folder (ROM / DISK / TAPE / SLOT).
+    fn data_dir(&self) -> Option<PathBuf> {
+        Some(crate::paths::data_layout()?.machine_dir(&self.m.info.name))
+    }
+
+    /// Path the slot's contents can be written back to without changing format.
+    fn write_back_path(&self, slot: &str) -> Option<PathBuf> {
+        let p = self.media_paths.get(slot)?;
+        let info = self.m.media_slots().into_iter().find(|s| s.name == slot)?.info;
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match info.kind {
+            // the drive saves in the image's own format (D88 or raw)
+            MediaKind::Floppy => Some(p.clone()),
+            _ => (info.extensions.first() == Some(&ext)).then(|| p.clone()),
+        }
+    }
+
+    /// Write modified media back to its file. Returns false if it could not be saved.
+    fn write_back(&mut self, slot: &str) -> bool {
+        let Some(st) = self.m.media_status(slot) else { return true };
+        if !st.loaded || !st.modified {
+            return true;
+        }
+        let Some(path) = self.write_back_path(slot) else {
+            return false;
+        };
+        // keep the original file once per session before overwriting it
+        if !self.backed_up.contains(&path) {
+            let mut bak = path.clone().into_os_string();
+            bak.push(".bak");
+            if std::fs::copy(&path, &bak).is_ok() {
+                self.backed_up.push(path.clone());
+            }
+        }
+        match self.m.save_media(slot).map(|d| std::fs::write(&path, d)) {
+            Some(Ok(())) => {
+                self.notify(format!("{} → {}", slot, path.display()));
+                true
+            }
+            Some(Err(e)) => {
+                self.notify(format!("{}: {}", path.display(), e));
+                false
+            }
+            None => true,
+        }
+    }
+
+    fn unsaved_media(&self) -> Vec<String> {
+        self.m
+            .media_slots()
+            .into_iter()
+            .filter(|s| self.m.media_status(&s.name).is_some_and(|st| st.loaded && st.modified) && self.write_back_path(&s.name).is_none())
+            .map(|s| s.name)
+            .collect()
+    }
+
+    fn load_machine(&mut self, path: PathBuf) {
+        let built = crate::load_machine(&path);
+        match built {
+            Ok(m) => {
+                for s in self.m.media_slots() {
+                    self.write_back(&s.name);
+                }
+                self.release_pads();
+                self.m = m;
+                self.machine_path = if path.is_file() { clean_path(path.canonicalize().unwrap_or(path)) } else { path };
+                self.media_paths.clear();
+                self.leds.clear();
+                self.m.set_audio_rate(self.audio_rate);
+                self.apply_saved_switches();
+                self.pad_mode = self.saved_pad_mode();
+                self.settings.last_machine = Some(self.machine_path.to_string_lossy().to_string());
+                self.settings.save();
+                self.tex_seq = u64::MAX;
+                let name = self.m.info.name.clone();
+                self.notify(name);
+            }
+            Err(e) => self.notify(load_error_text(&path, &e)),
+        }
+    }
+
+    fn pick_file(&mut self, purpose: Purpose, title: &str, exts: Vec<String>, save: bool, default_name: String) {
+        let start = match &purpose {
+            Purpose::OpenMachine => {
+                if self.machine_path.is_file() { self.machine_path.parent().map(|p| p.to_path_buf()) } else { crate::paths::user_machines_dir() }
+            }
+            Purpose::Insert(s) | Purpose::SaveAs(s) => self.media_paths.get(s).and_then(|p| p.parent().map(|p| p.to_path_buf())).or_else(|| {
+                // the machine's DISK / TAPE / SLOT folder
+                let kind = self.m.media_slots().into_iter().find(|x| x.name == *s)?.info.kind;
+                let d = crate::paths::data_layout()?.media_dir(&self.m.info.name, kind);
+                d.is_dir().then_some(d)
+            }),
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let mut d = rfd::FileDialog::new().set_title(title);
+            if !exts.is_empty() {
+                d = d.add_filter(exts.join("/"), &exts);
+            }
+            if let Some(s) = &start {
+                d = d.set_directory(s);
+            }
+            if !default_name.is_empty() {
+                d = d.set_file_name(&default_name);
+            }
+            let r = if save { d.save_file() } else { d.pick_file() };
+            self.last = Instant::now();
+            if let Some(p) = r {
+                self.file_chosen(purpose, p);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            self.browser.start(title, start.as_deref(), &exts, save, &default_name);
+            self.purpose = Some(purpose);
+        }
+    }
+
+    fn file_chosen(&mut self, purpose: Purpose, p: PathBuf) {
+        match purpose {
+            Purpose::OpenMachine => self.actions.push(Action::LoadMachine(p)),
+            Purpose::Insert(s) => self.actions.push(Action::Insert(s, p)),
+            Purpose::SaveAs(s) => self.actions.push(Action::SaveAs(s, p)),
+        }
+    }
+
+    fn slot_info(&self, slot: &str) -> Option<emu_modules::emu_core::MediaInfo> {
+        self.m.media_slots().into_iter().find(|s| s.name == slot).map(|s| s.info)
+    }
+
+    fn do_action(&mut self, a: Action) {
+        match a {
+            Action::Reset => self.m.reset(),
+            Action::Quit => self.request_quit(),
+            Action::OpenMachineDialog => {
+                self.pick_file(Purpose::OpenMachine, t("マシン定義を開く", "Open machine definition"), vec!["toml".into()], false, String::new())
+            }
+            Action::LoadMachine(p) => self.load_machine(p),
+            Action::InsertDialog(slot) => {
+                let info = self.slot_info(&slot).unwrap_or_default();
+                let title = format!("{} — {}", slot_label(&self.m.media_slots(), &slot), t("開く", "Open"));
+                self.pick_file(Purpose::Insert(slot), &title, info.extensions, false, String::new());
+            }
+            Action::Insert(slot, p) => self.insert(&slot, &p),
+            Action::Eject(slot) => {
+                if !self.write_back(&slot) {
+                    self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
+                    return;
+                }
+                self.m.eject_media(&slot);
+                self.media_paths.remove(&slot);
+            }
+            Action::Save(slot) => {
+                if !self.write_back(&slot) {
+                    self.actions.push(Action::SaveAsDialog(slot));
+                }
+            }
+            Action::SaveAsDialog(slot) => {
+                let info = self.slot_info(&slot).unwrap_or_default();
+                let ext = info.extensions.first().cloned().unwrap_or_default();
+                let base = self.media_paths.get(&slot).and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into());
+                let title = format!("{} — {}", slot_label(&self.m.media_slots(), &slot), t("名前を付けて保存", "Save as"));
+                self.pick_file(Purpose::SaveAs(slot), &title, vec![ext.clone()], true, format!("{}.{}", base, ext));
+            }
+            Action::SaveAs(slot, p) => match self.m.save_media(&slot) {
+                Some(d) => match std::fs::write(&p, d) {
+                    Ok(()) => {
+                        self.media_paths.insert(slot.clone(), p.clone());
+                        // a fresh insert clears the "modified" flag and keeps the deck position simple
+                        if let Ok(data) = std::fs::read(&p) {
+                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let keep_tape = self.slot_info(&slot).is_some_and(|i| i.kind == MediaKind::Tape);
+                            if !keep_tape {
+                                let _ = self.m.insert_media(&slot, data, &name);
+                            }
+                        }
+                        let kind = self.slot_info(&slot).map(|i| kind_key(i.kind)).unwrap_or("other");
+                        self.settings.machine(&self.machine_path).add_recent(kind, &p);
+                        self.notify(format!("{} → {}", slot, p.display()));
+                    }
+                    Err(e) => self.notify(format!("{}: {}", p.display(), e)),
+                },
+                None => self.notify(t("保存する内容がありません", "Nothing to save")),
+            },
+            Action::Media(slot, cmd) => {
+                if let Err(e) = self.m.media_command(&slot, cmd) {
+                    self.notify(e);
+                }
+            }
+            Action::SetSwitch(name, v) => {
+                let reset = self.m.switches().iter().find(|s| s.name == name).is_some_and(|s| s.reset);
+                if self.m.set_switch(&name, v).is_ok() {
+                    self.settings.machine(&self.machine_path).switches.insert(name.clone(), v);
+                    if reset {
+                        self.m.reset();
+                    }
+                }
+            }
+            Action::EditDip(name) => {
+                let v = self.m.switch_value(&name).unwrap_or(0);
+                self.dip = Some((name, v));
+            }
+            Action::Scale(s) => {
+                self.scale = s;
+                self.settings.scale = Some(s.name().into());
+            }
+            Action::Fullscreen => {
+                if let Some(gl) = &self.gl {
+                    let w = &gl.window;
+                    w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) });
+                }
+            }
+            Action::WindowSize(k) => {
+                if let (Some(gl), Some(f)) = (&self.gl, self.m.screen(0)) {
+                    let w = f.width as f32;
+                    let h = w / if f.aspect > 0.0 { f.aspect } else { 4.0 / 3.0 };
+                    let k = k as f32 * if w < 400.0 { 2.0 } else { 1.0 };
+                    let _ = gl.window.request_inner_size(winit::dpi::LogicalSize::new(w * k, h * k + 52.0));
+                }
+            }
+            Action::Speed(s) => self.speed = s,
+            Action::Gamepad(mode) => {
+                self.release_pads();
+                self.pad_mode = mode;
+                self.settings.machine(&self.machine_path).gamepad = Some(mode.key());
+                self.settings.save();
+            }
+            Action::TapeTurbo(on) => {
+                self.settings.tape_turbo = Some(on);
+                self.settings.save();
+            }
+            Action::CharInput(c) => {
+                self.char_input = c;
+                self.settings.key_input = Some(if c { "char" } else { "position" }.into());
+                self.settings.save();
+            }
+            Action::Pause(p) => {
+                self.paused = p;
+                self.last = Instant::now();
+            }
+        }
+    }
+
+    fn request_quit(&mut self) {
+        let unsaved = self.unsaved_media();
+        if unsaved.is_empty() || self.confirm_quit {
+            self.quit = true;
+        } else {
+            self.confirm_quit = true;
+        }
+    }
+
+    fn shutdown(&mut self) {
+        for s in self.m.media_slots() {
+            self.write_back(&s.name);
+        }
+        if let Some(gl) = &self.gl {
+            let sz = gl.window.inner_size();
+            let sf = gl.window.scale_factor();
+            self.settings.window = Some([(sz.width as f64 / sf) as u32, (sz.height as f64 / sf) as u32]);
+        }
+        self.settings.last_machine = Some(self.machine_path.to_string_lossy().to_string());
+        self.settings.save();
+    }
+
+    // ------------------------------------------------------------ emulation
+
+    fn step(&mut self) {
+        self.poll_pads();
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).min(Duration::from_millis(100));
+        self.last = now;
+        if self.paused {
+            return;
+        }
+        let ps = dt.as_nanos() as u64 * 1000;
+        // a moving tape: run at full speed until it stops (loading takes seconds, not minutes)
+        let turbo = self.settings.tape_turbo.unwrap_or(true)
+            && self.m.media_slots().iter().any(|s| self.m.media_status(&s.name).and_then(|st| st.tape).is_some_and(|t| t.moving));
+        let speed = if turbo { Speed::Max } else { self.speed };
+        match speed {
+            Speed::X1 => self.m.run_for(ps),
+            Speed::X2 => self.m.run_for(ps * 2),
+            Speed::X4 => self.m.run_for(ps * 4),
+            Speed::Max => {
+                let budget = Instant::now() + Duration::from_millis(14);
+                while Instant::now() < budget {
+                    self.m.run_for(5 * emu_modules::emu_core::MS);
+                }
+                self.last = Instant::now();
+            }
+        }
+        let samples = self.m.take_audio();
+        if self._out.is_none() || speed != Speed::X1 {
+            return;
+        }
+        let mut b = self.audio.lock().unwrap();
+        b.extend(samples);
+        let max = (self.audio_rate * 0.15) as usize * 2;
+        if b.len() > max {
+            let d = b.len() - max;
+            b.drain(..d);
+        }
+    }
+
+    fn hotkey(&mut self, key: &str) -> bool {
+        let Some(h) = self.m.hotkeys().iter().find(|h| h.key == key).cloned() else { return false };
+        match h.action.as_str() {
+            "reset" => self.m.reset(),
+            "toggle" => {
+                if let Some(v) = self.m.switch_value(&h.switch) {
+                    self.actions.push(Action::SetSwitch(h.switch.clone(), if v == 0 { 1 } else { 0 }));
+                }
+            }
+            "cycle" => {
+                if let Some(sw) = self.m.switches().iter().find(|s| s.name == h.switch) {
+                    let cur = self.m.switch_value(&h.switch).unwrap_or(0);
+                    let vals: Vec<u32> = sw.choices.iter().map(|c| c.1).collect();
+                    if !vals.is_empty() {
+                        let i = vals.iter().position(|v| *v == cur).map(|i| (i + 1) % vals.len()).unwrap_or(0);
+                        self.actions.push(Action::SetSwitch(h.switch.clone(), vals[i]));
+                    }
+                }
+            }
+            "set" => self.actions.push(Action::SetSwitch(h.switch.clone(), h.value)),
+            "filter" => self.actions.push(Action::Scale(self.scale.next())),
+            "fullscreen" => self.actions.push(Action::Fullscreen),
+            other => eprintln!("unknown hotkey action '{}'", other),
+        }
+        true
+    }
+
+    fn dropped(&mut self, path: PathBuf) {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "toml" {
+            self.actions.push(Action::LoadMachine(path));
+            return;
+        }
+        let slots: Vec<_> = self.m.media_slots().into_iter().filter(|s| s.info.extensions.contains(&ext)).collect();
+        let pick = if self.shift { slots.get(1).or(slots.first()) } else { slots.first() };
+        match pick {
+            Some(s) => self.actions.push(Action::Insert(s.name.clone(), path)),
+            None => self.notify(format!("{}: {}", t("このマシンでは使えない形式です", "unsupported file type for this machine"), ext)),
+        }
+    }
+
+    // ------------------------------------------------------------ UI
+
+    fn update_texture(&mut self, ctx: &egui::Context) {
+        let Some(f) = self.m.screen(0) else { return };
+        let filter_changed = self.tex_filter != Some(self.scale);
+        if f.seq == self.tex_seq && !filter_changed && self.tex.is_some() {
+            return;
+        }
+        let mut rgba = Vec::with_capacity(f.pixels.len() * 4);
+        for p in &f.pixels {
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &rgba);
+        let opts = if self.scale == Scale::Smooth { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
+        match &mut self.tex {
+            Some(tex) => tex.set(img, opts),
+            None => self.tex = Some(ctx.load_texture("screen", img, opts)),
+        }
+        self.tex_seq = f.seq;
+        self.tex_filter = Some(self.scale);
+    }
+
+    fn ui(&mut self, ctx: &egui::Context) {
+        self.update_texture(ctx);
+        let slots = self.m.media_slots();
+        let status: Vec<(String, MediaStatus)> = slots.iter().map(|s| (s.name.clone(), self.m.media_status(&s.name).unwrap_or_default())).collect();
+        let mut acts: Vec<Action> = vec![];
+
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                // ---- File
+                ui.menu_button(t("ファイル", "File"), |ui| {
+                    ui.menu_button(t("マシン", "Machine"), |ui| {
+                        for (name, p) in crate::paths::list_machines(&self.machine_path) {
+                            let cur = p == self.machine_path || (p.is_file() && p.canonicalize().ok() == self.machine_path.canonicalize().ok());
+                            if ui.radio(cur, name).clicked() {
+                                acts.push(Action::LoadMachine(p));
+                            }
+                        }
+                        ui.separator();
+                        if ui.button(t("定義ファイルを開く…", "Open definition…")).clicked() {
+                            acts.push(Action::OpenMachineDialog);
+                        }
+                    });
+                    if ui.button(t("リセット", "Reset")).clicked() {
+                        acts.push(Action::Reset);
+                    }
+                    if ui
+                        .button(t("ROM・ディスク置き場を開く", "Open ROM / disk folder"))
+                        .on_hover_text(self.data_dir().map(|d| d.display().to_string()).unwrap_or_default())
+                        .clicked()
+                    {
+                        if let Some(d) = self.data_dir() {
+                            open_folder(&d);
+                        }
+                    }
+                    ui.separator();
+                    if ui.button(t("終了", "Quit")).clicked() {
+                        acts.push(Action::Quit);
+                    }
+                });
+                // ---- media menus, one per kind present
+                for (kind, title) in [(MediaKind::Floppy, t("ディスク", "Disk")), (MediaKind::Tape, t("テープ", "Tape")), (MediaKind::Other, t("メディア", "Media"))] {
+                    let these: Vec<_> = slots.iter().filter(|s| s.info.kind == kind).collect();
+                    if these.is_empty() {
+                        continue;
+                    }
+                    ui.menu_button(title, |ui| {
+                        for s in these {
+                            let st = status.iter().find(|x| x.0 == s.name).map(|x| x.1.clone()).unwrap_or_default();
+                            let lbl = slot_label(&slots, &s.name);
+                            let head = if st.loaded {
+                                format!("{}: {}{}", lbl, st.name, if st.modified { " *" } else { "" })
+                            } else {
+                                format!("{}: {}", lbl, t("(空)", "(empty)"))
+                            };
+                            ui.menu_button(head, |ui| self.media_menu(ui, &s.name, kind, &st, &mut acts));
+                        }
+                    });
+                }
+                // ---- Machine settings
+                ui.menu_button(t("設定", "Settings"), |ui| {
+                    let mut any_reset = false;
+                    for sw in self.m.switches() {
+                        let cur = self.m.switch_value(&sw.name).unwrap_or(0);
+                        let base = ja_or(&sw.label_ja, &sw.label).to_string();
+                        let label = if sw.reset {
+                            any_reset = true;
+                            format!("{} ※", base)
+                        } else {
+                            base
+                        };
+                        if sw.choices.is_empty() {
+                            if ui.button(format!("{} = {:#04X}…", label, cur)).clicked() {
+                                acts.push(Action::EditDip(sw.name.clone()));
+                            }
+                        } else {
+                            ui.menu_button(label, |ui| {
+                                for (k, (cl, cv)) in sw.choices.iter().enumerate() {
+                                    let cl = ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), cl);
+                                    if ui.radio(cur == *cv, cl).clicked() {
+                                        acts.push(Action::SetSwitch(sw.name.clone(), *cv));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    if any_reset {
+                        ui.small(t("※ 変更するとリセットされます", "※ changing resets the machine"));
+                    }
+                    ui.separator();
+                    ui.menu_button(t("速度", "Speed"), |ui| {
+                        for (s, l) in [(Speed::X1, t("等速", "Normal")), (Speed::X2, "×2"), (Speed::X4, "×4"), (Speed::Max, t("最大", "Maximum"))] {
+                            if ui.radio(self.speed == s, l).clicked() {
+                                acts.push(Action::Speed(s));
+                            }
+                        }
+                    });
+                    let mut p = self.paused;
+                    if ui.checkbox(&mut p, t("一時停止", "Pause")).changed() {
+                        acts.push(Action::Pause(p));
+                    }
+                    let mut tt = self.settings.tape_turbo.unwrap_or(true);
+                    if ui
+                        .checkbox(&mut tt, t("テープ動作中は最高速で実行", "Full speed while a tape moves"))
+                        .on_hover_text(t("テープの読み書き中だけ速度制限を外します", "Removes the speed limit while the tape is reading or writing"))
+                        .changed()
+                    {
+                        acts.push(Action::TapeTurbo(tt));
+                    }
+                    ui.separator();
+                    ui.menu_button(t("ゲームパッド", "Gamepad"), |ui| {
+                        ui.label(if self.pad_count == 0 {
+                            t("(接続されていません)", "(none connected)").to_string()
+                        } else if JA.load(Ordering::Relaxed) {
+                            format!("({} 台接続中)", self.pad_count)
+                        } else {
+                            format!("({} connected)", self.pad_count)
+                        });
+                        if self.m.joysticks() > 0 && ui.radio(self.pad_mode == PadMode::Joystick, t("ジョイスティックとして", "As joystick")).clicked() {
+                            acts.push(Action::Gamepad(PadMode::Joystick));
+                        }
+                        for (i, g) in self.m.gamepad_keys().iter().enumerate() {
+                            let label = format!("{}: {}", t("キーボード", "Keyboard"), ja_or(&g.label_ja, &g.label));
+                            if ui.radio(self.pad_mode == PadMode::Keys(i), label).clicked() {
+                                acts.push(Action::Gamepad(PadMode::Keys(i)));
+                            }
+                        }
+                        if ui.radio(self.pad_mode == PadMode::Off, t("使わない", "Off")).clicked() {
+                            acts.push(Action::Gamepad(PadMode::Off));
+                        }
+                    });
+                    ui.add_enabled_ui(self.m.has_char_input(), |ui| {
+                        ui.menu_button(t("キー入力", "Keyboard input"), |ui| {
+                            if ui
+                                .radio(self.char_input, t("文字 (ホストのキー配列どおり)", "Characters (host layout)"))
+                                .on_hover_text(t("US 配列などでも、キートップの記号がそのまま入力されます", "Symbols arrive as printed on your keyboard, whatever its layout"))
+                                .clicked()
+                            {
+                                acts.push(Action::CharInput(true));
+                            }
+                            if ui
+                                .radio(!self.char_input, t("位置 (日本語キーボードの配置)", "Key positions (Japanese layout)"))
+                                .on_hover_text(t("キーの位置で対応付けます。ゲーム向き", "Keys map by position; best for games"))
+                                .clicked()
+                            {
+                                acts.push(Action::CharInput(false));
+                            }
+                        });
+                    });
+                });
+                // ---- View
+                ui.menu_button(t("表示", "View"), |ui| {
+                    for (s, l) in [(Scale::Smooth, t("なめらか", "Smooth")), (Scale::Sharp, t("くっきり", "Sharp")), (Scale::Integer, t("整数倍", "Integer"))] {
+                        if ui.radio(self.scale == s, l).clicked() {
+                            acts.push(Action::Scale(s));
+                        }
+                    }
+                    ui.separator();
+                    for k in 1..=3 {
+                        if ui.button(format!("{} ×{}", t("ウィンドウ", "Window"), k)).clicked() {
+                            acts.push(Action::WindowSize(k));
+                        }
+                    }
+                    if ui.button(t("全画面", "Fullscreen")).clicked() {
+                        acts.push(Action::Fullscreen);
+                    }
+                });
+                // ---- Help
+                ui.menu_button(t("ヘルプ", "Help"), |ui| {
+                    if ui.button(t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
+                        self.about = true;
+                    }
+                });
+            });
+        });
+
+        // ---- status bar
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.m.info.name);
+                if let Some((_, hz)) = self.m.cpus().first() {
+                    ui.label(format!("{:.2}MHz", hz / 1e6));
+                }
+                ui.label(format!("{:.0}fps", self.fps));
+                match (self.paused, self.speed) {
+                    (true, _) => {
+                        ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
+                    }
+                    (false, Speed::X1) => {}
+                    (false, s) => {
+                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("{:?}", s));
+                    }
+                }
+                for (slot, st) in &status {
+                    ui.separator();
+                    let now = Instant::now();
+                    let led = self.leds.entry(slot.clone()).or_insert((st.activity, now - Duration::from_secs(1)));
+                    if led.0 != st.activity {
+                        *led = (st.activity, now);
+                    }
+                    let lit = now.duration_since(led.1) < Duration::from_millis(150);
+                    match &st.tape {
+                        Some(tp) => {
+                            let sym = match (tp.state, tp.moving) {
+                                (TapeState::Recording, _) => "●",
+                                (TapeState::Playing, true) => "▶",
+                                (TapeState::Playing, false) => "▷",
+                                _ => "■",
+                            };
+                            let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
+                            ui.colored_label(col, sym);
+                            ui.label(if st.loaded { format!("{} {}/{}", st.name, fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                        }
+                        None => {
+                            ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
+                            ui.label(if st.loaded { st.name.clone() } else { slot_label(&slots, slot) });
+                        }
+                    }
+                }
+                if let Some((msg, at)) = &self.message {
+                    if at.elapsed() < Duration::from_secs(5) {
+                        ui.separator();
+                        ui.label(msg);
+                    }
+                }
+            });
+        });
+
+        // ---- the machine's screen
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
+            let avail = ui.available_rect_before_wrap();
+            if let (Some(tex), Some(f)) = (&self.tex, self.m.screen(0)) {
+                let (fw, fh) = (f.width as f32, f.height as f32);
+                let aspect = if f.aspect > 0.0 { f.aspect } else { fw / fh };
+                let ppp = ctx.pixels_per_point();
+                let size = match self.scale {
+                    Scale::Integer => {
+                        let k = ((avail.width() * ppp / fw).min(avail.height() * ppp / fh)).floor().max(1.0);
+                        egui::vec2(fw * k / ppp, fh * k / ppp)
+                    }
+                    _ => {
+                        let (mut w, mut h) = (avail.width(), avail.width() / aspect);
+                        if h > avail.height() {
+                            h = avail.height();
+                            w = h * aspect;
+                        }
+                        egui::vec2(w, h)
+                    }
+                };
+                let rect = egui::Rect::from_center_size(avail.center(), size);
+                ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+        });
+
+        // ---- dialogs
+        if let Some((name, mut v)) = self.dip.clone() {
+            let label = self.m.switches().iter().find(|s| s.name == name).map(|s| ja_or(&s.label_ja, &s.label).to_string()).unwrap_or_default();
+            let mut open = true;
+            let mut done = false;
+            egui::Window::new(label).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for bit in (0..8).rev() {
+                        let mut on = v & (1 << bit) != 0;
+                        if ui.checkbox(&mut on, format!("{}", bit)).changed() {
+                            v ^= 1 << bit;
+                        }
+                    }
+                });
+                ui.label(format!("= {:#04X}", v));
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        acts.push(Action::SetSwitch(name.clone(), v));
+                        done = true;
+                    }
+                    if ui.button(t("キャンセル", "Cancel")).clicked() {
+                        done = true;
+                    }
+                });
+            });
+            self.dip = if done || !open { None } else { Some((name, v)) };
+        }
+        if self.about {
+            let mut open = true;
+            egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).show(ctx, |ui| {
+                ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
+                ui.label(self.machine_path.to_string_lossy());
+                ui.separator();
+                ui.label(t("このマシンのショートカット:", "Shortcuts of this machine:"));
+                for h in self.m.hotkeys() {
+                    ui.label(format!("{}: {} {}", h.key, h.action, h.switch));
+                }
+                ui.separator();
+                ui.label(t(
+                    "ファイルをウィンドウにドロップするとメディアとして挿入されます (Shift で 2 台目)。",
+                    "Drop a file on the window to insert it (Shift: second drive).",
+                ));
+                if let Some(p) = Settings::path() {
+                    ui.small(format!("{}: {}", t("設定ファイル", "Settings"), p.display()));
+                }
+                if let Some(d) = self.data_dir() {
+                    ui.small(format!("{}: {}", t("ROM・ディスク置き場", "ROM / disk folder"), d.display()));
+                }
+            });
+            self.about = open;
+        }
+        if self.confirm_quit {
+            egui::Window::new(t("終了の確認", "Quit?")).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label(t("保存されていないメディアがあります:", "Unsaved media:"));
+                for s in self.unsaved_media() {
+                    ui.label(format!("  {}", s));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(t("保存せずに終了", "Quit without saving")).clicked() {
+                        acts.push(Action::Quit);
+                    }
+                    if ui.button(t("キャンセル", "Cancel")).clicked() {
+                        self.confirm_quit = false;
+                    }
+                });
+            });
+        }
+        let labels = BrowserLabels { up: t("上へ", "Up"), file_name: t("ファイル名", "File name"), open: t("開く", "Open"), save: t("保存", "Save"), cancel: t("キャンセル", "Cancel") };
+        match self.browser.show(ctx, &labels) {
+            BrowserResult::Chosen(p) => {
+                if let Some(pu) = self.purpose.take() {
+                    self.file_chosen(pu, p);
+                }
+            }
+            BrowserResult::Cancel => self.purpose = None,
+            BrowserResult::None => {}
+        }
+        self.actions.extend(acts);
+    }
+
+    fn media_menu(&self, ui: &mut egui::Ui, slot: &str, kind: MediaKind, st: &MediaStatus, acts: &mut Vec<Action>) {
+        let s = slot.to_string();
+        if ui.button(t("開く…", "Open…")).clicked() {
+            acts.push(Action::InsertDialog(s.clone()));
+        }
+        let recent = self.settings.machines.get(&self.machine_path.to_string_lossy().to_string()).and_then(|m| m.recent.get(kind_key(kind))).cloned().unwrap_or_default();
+        ui.add_enabled_ui(!recent.is_empty(), |ui| {
+            ui.menu_button(t("最近使ったファイル", "Recent"), |ui| {
+                for r in recent {
+                    let name = Path::new(&r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(r.clone());
+                    if ui.button(name).on_hover_text(&r).clicked() {
+                        acts.push(Action::Insert(s.clone(), PathBuf::from(r)));
+                    }
+                }
+            });
+        });
+        match kind {
+            MediaKind::Tape => {
+                if ui.button(t("新しいテープ (録音)", "New tape (record)")).clicked() {
+                    if st.loaded {
+                        acts.push(Action::Eject(s.clone()));
+                    }
+                    acts.push(Action::Media(s.clone(), MediaCmd::Record));
+                }
+                ui.separator();
+                let tp = st.tape.clone().unwrap_or_default();
+                ui.add_enabled_ui(st.loaded, |ui| {
+                    if ui.radio(tp.state == TapeState::Playing, t("▶ 再生", "▶ Play")).clicked() {
+                        acts.push(Action::Media(s.clone(), MediaCmd::Play));
+                    }
+                    if ui.radio(tp.state == TapeState::Stopped, t("■ 停止", "■ Stop")).clicked() {
+                        acts.push(Action::Media(s.clone(), MediaCmd::Stop));
+                    }
+                    if ui.radio(tp.state == TapeState::Recording, t("● 録音", "● Record")).clicked() {
+                        acts.push(Action::Media(s.clone(), MediaCmd::Record));
+                    }
+                    if ui.button(t("⏮ 巻き戻し", "⏮ Rewind")).clicked() {
+                        acts.push(Action::Media(s.clone(), MediaCmd::Rewind));
+                    }
+                });
+            }
+            _ => {
+                if ui.button(t("新しいブランクディスク", "New blank disk")).clicked() {
+                    if st.loaded {
+                        acts.push(Action::Eject(s.clone()));
+                    }
+                    acts.push(Action::Media(s.clone(), MediaCmd::NewBlank));
+                }
+                if st.images.len() > 1 {
+                    ui.separator();
+                    for (i, n) in st.images.iter().enumerate() {
+                        if ui.radio(st.current_image == i, n).clicked() {
+                            acts.push(Action::Media(s.clone(), MediaCmd::SelectImage(i)));
+                        }
+                    }
+                }
+                if st.loaded {
+                    let mut wp = st.write_protected;
+                    if ui.checkbox(&mut wp, t("書き込み禁止", "Write protect")).changed() {
+                        acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(wp)));
+                    }
+                }
+            }
+        }
+        ui.separator();
+        ui.add_enabled_ui(st.loaded, |ui| {
+            if ui.add_enabled(st.modified, egui::Button::new(t("上書き保存", "Save"))).clicked() {
+                acts.push(Action::Save(s.clone()));
+            }
+            if ui.button(t("名前を付けて保存…", "Save as…")).clicked() {
+                acts.push(Action::SaveAsDialog(s.clone()));
+            }
+            if ui.button(t("取り出し", "Eject")).clicked() {
+                acts.push(Action::Eject(s.clone()));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ window / GL
+
+    fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let size = self.settings.window.unwrap_or([960, 760]);
+        let attrs = Window::default_attributes().with_title("emu").with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]));
+        let template = ConfigTemplateBuilder::new().prefer_hardware_accelerated(None);
+        let (window, config) = DisplayBuilder::new()
+            .with_window_attributes(Some(attrs))
+            .build(el, template, |configs| configs.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).unwrap())
+            .map_err(|e| e.to_string())?;
+        let window = Rc::new(window.ok_or("no window")?);
+        let raw = window.window_handle().ok().map(|h| h.as_raw());
+        let display = config.display();
+        let ctx_attrs = ContextAttributesBuilder::new().build(raw);
+        let gles_attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(None)).build(raw);
+        let not_current = unsafe { display.create_context(&config, &ctx_attrs).or_else(|_| display.create_context(&config, &gles_attrs)) }.map_err(|e| e.to_string())?;
+        let surf_attrs = window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?;
+        let surface = unsafe { display.create_window_surface(&config, &surf_attrs) }.map_err(|e| e.to_string())?;
+        let context = not_current.make_current(&surface).map_err(|e| e.to_string())?;
+        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+        let gl = Arc::new(unsafe {
+            glow::Context::from_loader_function(|s| {
+                let s = std::ffi::CString::new(s).unwrap();
+                display.get_proc_address(&s)
+            })
+        });
+        let egui = egui_glow::EguiGlow::new(el, gl.clone(), None, None, true);
+        install_fonts(&egui.egui_ctx);
+        self.gl = Some(Gl { window, surface, context, gl, egui });
+        Ok(())
+    }
+
+    fn redraw(&mut self) {
+        let Some(mut gl) = self.gl.take() else { return };
+        let window = gl.window.clone();
+        gl.egui.run(&window, |ctx| self.ui(ctx));
+        unsafe {
+            use glow::HasContext;
+            gl.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        gl.egui.paint(&window);
+        if self.snapshot {
+            self.snapshot = false;
+            save_window_snapshot(&gl.gl, window.inner_size());
+        }
+        let _ = gl.surface.swap_buffers(&gl.context);
+        let title = format!("{} — emu", self.m.info.name);
+        if window.title() != title {
+            window.set_title(&title);
+        }
+        self.gl = Some(gl);
+        for a in std::mem::take(&mut self.actions) {
+            self.do_action(a);
+        }
+        self.frames += 1;
+        if self.fps_t.elapsed() >= Duration::from_secs(1) {
+            self.fps = self.frames as f32 / self.fps_t.elapsed().as_secs_f32();
+            self.frames = 0;
+            self.fps_t = Instant::now();
+        }
+    }
+}
+
+impl ApplicationHandler for Gui {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gl.is_none() {
+            if let Err(e) = self.create_window(el) {
+                eprintln!("cannot create an OpenGL window: {}", e);
+                el.exit();
+            }
+            self.last = Instant::now();
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        let Some(gl) = &mut self.gl else { return };
+        let window = gl.window.clone();
+        // redraws are paced by about_to_wait (60Hz) so hosts without vsync don't spin
+        let _ = gl.egui.on_window_event(&window, &ev);
+        let egui_typing = gl.egui.egui_ctx.wants_keyboard_input();
+        match ev {
+            WindowEvent::CloseRequested => self.request_quit(),
+            WindowEvent::Resized(sz) => {
+                if let (Some(w), Some(h)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) {
+                    if let Some(gl) = &self.gl {
+                        gl.surface.resize(&gl.context, w, h);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::DroppedFile(p) => self.dropped(p),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let name = format!("{:?}", code);
+                let down = event.state == ElementState::Pressed;
+                if name == "ShiftLeft" || name == "ShiftRight" {
+                    self.shift = down;
+                }
+                if name == "ControlLeft" || name == "ControlRight" {
+                    self.ctrl = down;
+                }
+                if name == "AltLeft" || name == "AltRight" {
+                    self.alt = down;
+                }
+                if down && self.ctrl && name == "F12" {
+                    // window snapshot for bug reports
+                    self.snapshot = true;
+                    window.request_redraw();
+                    return;
+                }
+                if egui_typing || event.repeat {
+                    return;
+                }
+                if down && self.hotkey(&name) {
+                    return;
+                }
+                if self.m.hotkeys().iter().any(|h| h.key == name) {
+                    return;
+                }
+                if let Some(k) = key_code(&name) {
+                    if self.char_input && !self.ctrl && !self.alt {
+                        // the character the host layout produced; on release the
+                        // keyboard remembers what this key typed
+                        let ch = event.text.as_ref().and_then(|s| {
+                            let mut it = s.chars();
+                            match (it.next(), it.next()) {
+                                (Some(c), None) if !c.is_control() => Some(c),
+                                _ => None,
+                            }
+                        });
+                        self.m.char_event(k, if down { ch } else { None }, down);
+                    } else {
+                        self.m.key_event(k, down);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if self.quit {
+            self.shutdown();
+            el.exit();
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.quit {
+            self.shutdown();
+            el.exit();
+            return;
+        }
+        let now = Instant::now();
+        if self.autosnap.is_some_and(|t| now >= t) {
+            self.autosnap = None;
+            self.snapshot = true;
+        }
+        if now >= self.next_frame {
+            self.step();
+            self.next_frame = now + Duration::from_micros(16_000);
+            if let Some(gl) = &self.gl {
+                gl.window.request_redraw();
+            }
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if let Some(gl) = &mut self.gl {
+            gl.egui.destroy();
+        }
+    }
+}
+
+/// Save the current framebuffer (menus included) as a PNG next to the settings file.
+fn save_window_snapshot(gl: &glow::Context, size: winit::dpi::PhysicalSize<u32>) {
+    use glow::HasContext;
+    let (w, h) = (size.width as usize, size.height as usize);
+    let mut buf = vec![0u8; w * h * 4];
+    unsafe {
+        gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
+    }
+    let mut px = vec![0u32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((h - 1 - y) * w + x) * 4;
+            px[y * w + x] = (buf[o] as u32) << 16 | (buf[o + 1] as u32) << 8 | buf[o + 2] as u32;
+        }
+    }
+    let dir = Settings::path().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let name = format!("snapshot-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let path = dir.join(name);
+    let _ = std::fs::create_dir_all(&dir);
+    match std::fs::write(&path, crate::png::encode(w as u32, h as u32, &px)) {
+        Ok(()) => eprintln!("snapshot: {}", path.display()),
+        Err(e) => eprintln!("snapshot failed: {}", e),
+    }
+}
+
+/// Run the GUI until the window is closed.
+pub fn run(gui: Gui, backend: Option<&str>) -> Result<(), String> {
+    let el = crate::make_event_loop(backend)?;
+    let mut gui = gui;
+    el.run_app(&mut gui).map_err(|e| e.to_string())
+}
+
+#[allow(dead_code)]
+fn _assert_event_loop_type(_: EventLoop<()>) {}

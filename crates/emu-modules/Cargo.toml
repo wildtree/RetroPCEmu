@@ -1,0 +1,12 @@
+[package]
+name = "emu-modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+emu-core = { path = "../emu-core" }
+emu-z80 = { path = "../emu-z80" }
+emu-chips = { path = "../emu-chips" }
+emu-pc88 = { path = "../emu-pc88" }
+toml = "0.8"

@@ -1,0 +1,96 @@
+# MZ-700 keyboard matrix (rows 0-9 strobed by 8255 PA0-3, columns on PB, active low).
+# Host keys use W3C codes, laid out for a Japanese 106/109 keyboard.
+# Matrix positions follow MAME's mz700 driver.
+
+[keys]
+# row 0
+Enter = [0, 0]
+NumpadEnter = [0, 0]
+Quote = [0, 1]          # :  *
+Semicolon = [0, 2]      # ;  +
+KanaMode = [0, 4]       # ALPHA
+Backquote = [0, 5]      # ↓ £
+AltLeft = [0, 6]        # GRAPH
+IntlRo = [0, 7]         # _
+
+# row 1
+Backslash = [1, 3]      # ]  (JIS layout)
+BracketRight = [1, 4]   # [
+BracketLeft = [1, 5]    # @
+KeyZ = [1, 6]
+KeyY = [1, 7]
+
+# row 2
+KeyX = [2, 0]
+KeyW = [2, 1]
+KeyV = [2, 2]
+KeyU = [2, 3]
+KeyT = [2, 4]
+KeyS = [2, 5]
+KeyR = [2, 6]
+KeyQ = [2, 7]
+
+# row 3
+KeyP = [3, 0]
+KeyO = [3, 1]
+KeyN = [3, 2]
+KeyM = [3, 3]
+KeyL = [3, 4]
+KeyK = [3, 5]
+KeyJ = [3, 6]
+KeyI = [3, 7]
+
+# row 4
+KeyH = [4, 0]
+KeyG = [4, 1]
+KeyF = [4, 2]
+KeyE = [4, 3]
+KeyD = [4, 4]
+KeyC = [4, 5]
+KeyB = [4, 6]
+KeyA = [4, 7]
+
+# row 5
+Digit8 = [5, 0]
+Digit7 = [5, 1]
+Digit6 = [5, 2]
+Digit5 = [5, 3]
+Digit4 = [5, 4]
+Digit3 = [5, 5]
+Digit2 = [5, 6]
+Digit1 = [5, 7]
+
+# row 6
+Period = [6, 0]
+Comma = [6, 1]
+Digit9 = [6, 2]
+Digit0 = [6, 3]
+Space = [6, 4]
+Minus = [6, 5]
+Equal = [6, 6]          # ^  ~
+IntlYen = [6, 7]        # \  |
+
+# row 7
+Slash = [7, 0]
+End = [7, 1]            # ?
+ArrowLeft = [7, 2]
+ArrowRight = [7, 3]
+ArrowDown = [7, 4]
+ArrowUp = [7, 5]
+Backspace = [7, 6]      # DEL
+Delete = [7, 6]
+Insert = [7, 7]         # INST
+
+# row 8
+ShiftLeft = [8, 0]
+ShiftRight = [8, 0]
+ControlLeft = [8, 6]
+ControlRight = [8, 6]
+Escape = [8, 7]         # BREAK
+
+# row 9
+F5 = [9, 3]
+F4 = [9, 4]
+F3 = [9, 5]
+F2 = [9, 6]
+F1 = [9, 7]

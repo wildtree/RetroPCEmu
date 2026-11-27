@@ -1,0 +1,796 @@
+//! Turns a machine definition (TOML) into a wired `Machine`.
+
+use crate::audio::StreamId;
+use crate::config::*;
+use crate::device::Hotkey;
+use crate::device::*;
+use crate::expr;
+use crate::host::{FileSystem, Frame};
+use crate::io::{IoId, IoRead, IoSpace, IoWrite};
+use crate::machine::Machine;
+use crate::memory::{MapRule, RegionId, Space, SpaceId, Target};
+use crate::registry::Registry;
+use crate::signal::{Listener, SigId, SigKind};
+use crate::time::{Freq, SEC};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// Handed to device factories.
+pub struct BuildCtx<'a> {
+    pub id: DevId,
+    pub name: String,
+    pub table: &'a toml::Table,
+    pub w: &'a mut World,
+    fs: &'a dyn FileSystem,
+    rom_dir: &'a str,
+    machine_name: &'a str,
+    dev_ids: &'a HashMap<String, DevId>,
+    deferred: &'a mut Vec<(SigId, String)>,
+    deferred_exprs: &'a mut Vec<(u32, String, Vec<String>)>,
+    pub(crate) streams: Vec<StreamId>,
+}
+
+impl<'a> BuildCtx<'a> {
+    fn err(&self, msg: impl std::fmt::Display) -> String {
+        format!("device '{}': {}", self.name, msg)
+    }
+
+    fn sub_table(&self, key: &str) -> Option<&toml::Table> {
+        self.table.get(key).and_then(|v| v.as_table())
+    }
+
+    pub fn has_input(&self, port: &str) -> bool {
+        self.sub_table("inputs").is_some_and(|t| t.contains_key(port))
+    }
+
+    fn resolve_input(&mut self, port: &str, default: u32) -> SigId {
+        let v = self.sub_table("inputs").and_then(|t| t.get(port)).cloned();
+        match v {
+            Some(toml::Value::String(s)) if expr::is_identifier(&s) => self.w.signals.get_or_create(s.trim()),
+            Some(toml::Value::String(s)) => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, port));
+                self.deferred.push((id, s));
+                id
+            }
+            Some(toml::Value::Integer(i)) => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, port));
+                self.w.signals.set_reset(id, i as u32);
+                id
+            }
+            Some(toml::Value::Boolean(b)) => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, port));
+                self.w.signals.set_reset(id, b as u32);
+                id
+            }
+            _ => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, port));
+                self.w.signals.set_reset(id, default);
+                id
+            }
+        }
+    }
+
+    /// An input the device polls (no change notification).
+    pub fn input(&mut self, port: &str, default: u32) -> SigId {
+        self.resolve_input(port, default)
+    }
+
+    /// An input that calls `Device::on_signal(index, ...)` when it changes.
+    pub fn input_listen(&mut self, port: &str, default: u32, index: u32) -> SigId {
+        let id = self.resolve_input(port, default);
+        self.w.signals.listen(id, Listener::Device { dev: self.id, input: index });
+        id
+    }
+
+    /// A device-owned expression, compiled once every signal exists. `vars` names the
+    /// context variables the device will pass to `Ctx::eval` (in slot order).
+    pub fn expr(&mut self, src: &str, vars: &[&str]) -> u32 {
+        let idx = self.w.exprs.len() as u32;
+        self.w.exprs.push(crate::expr::Expr::constant(0));
+        self.deferred_exprs.push((idx, src.to_string(), vars.iter().map(|v| v.to_string()).collect()));
+        idx
+    }
+
+    /// A device-owned expression from parameter `key` (string or number), or `default`.
+    pub fn expr_param(&mut self, key: &str, default: &str, vars: &[&str]) -> u32 {
+        let src = match self.table.get(key) {
+            Some(toml::Value::String(s)) => s.clone(),
+            Some(toml::Value::Integer(i)) => i.to_string(),
+            Some(toml::Value::Boolean(b)) => (*b as i64).to_string(),
+            _ => default.to_string(),
+        };
+        self.expr(&src, vars)
+    }
+
+    /// A signal holding the value of an expression (name, number or formula).
+    pub fn signal_expr(&mut self, hint: &str, src: &toml::Value) -> SigId {
+        match src {
+            toml::Value::String(s) if expr::is_identifier(s) => self.w.signals.get_or_create(s.trim()),
+            toml::Value::String(s) => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, hint));
+                self.deferred.push((id, s.clone()));
+                id
+            }
+            v => {
+                let id = self.w.signals.create_anon(&format!("{}.{}", self.name, hint));
+                let n = v.as_integer().or_else(|| v.as_bool().map(|b| b as i64)).unwrap_or(0);
+                self.w.signals.set_reset(id, n as u32);
+                id
+            }
+        }
+    }
+
+    /// Resolve a device name (for parameters that are nested inside tables).
+    pub fn device_named(&self, name: &str) -> Result<DevId, String> {
+        self.dev_ids.get(name).copied().ok_or_else(|| self.err(format!("unknown device '{}'", name)))
+    }
+
+    /// Call `Device::on_signal(index, ..)` when `sig` changes.
+    pub fn listen(&mut self, sig: SigId, index: u32) {
+        self.w.signals.listen(sig, Listener::Device { dev: self.id, input: index });
+    }
+
+    /// An output signal the device drives.
+    pub fn output(&mut self, port: &str) -> SigId {
+        let v = self.sub_table("outputs").and_then(|t| t.get(port)).and_then(|v| v.as_str()).map(|s| s.to_string());
+        let id = match v {
+            Some(s) => self.w.signals.get_or_create(s.trim()),
+            None => self.w.signals.get_or_create(&format!("{}.{}", self.name, port)),
+        };
+        if self.w.signals.kinds[id as usize] == SigKind::Wire {
+            self.w.signals.set_kind(id, SigKind::Output);
+        }
+        id
+    }
+
+    pub fn str(&self, key: &str) -> Option<&str> {
+        self.table.get(key).and_then(|v| v.as_str())
+    }
+    pub fn int(&self, key: &str, default: i64) -> i64 {
+        match self.table.get(key) {
+            Some(toml::Value::Integer(i)) => *i,
+            Some(toml::Value::Float(f)) => *f as i64,
+            Some(toml::Value::Boolean(b)) => *b as i64,
+            _ => default,
+        }
+    }
+    pub fn float(&self, key: &str, default: f64) -> f64 {
+        match self.table.get(key) {
+            Some(toml::Value::Integer(i)) => *i as f64,
+            Some(toml::Value::Float(f)) => *f,
+            _ => default,
+        }
+    }
+    pub fn bool(&self, key: &str, default: bool) -> bool {
+        match self.table.get(key) {
+            Some(toml::Value::Boolean(b)) => *b,
+            Some(toml::Value::Integer(i)) => *i != 0,
+            _ => default,
+        }
+    }
+    pub fn int_list(&self, key: &str) -> Vec<i64> {
+        self.table
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_integer()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn region(&self, key: &str) -> Result<RegionId, String> {
+        let name = self.str(key).ok_or_else(|| self.err(format!("missing '{}'", key)))?;
+        self.w.mem.find(name).ok_or_else(|| self.err(format!("unknown region '{}'", name)))
+    }
+    pub fn region_opt(&self, key: &str) -> Result<Option<RegionId>, String> {
+        if self.table.contains_key(key) { self.region(key).map(Some) } else { Ok(None) }
+    }
+    pub fn space(&self, key: &str) -> Result<SpaceId, String> {
+        let name = self.str(key).ok_or_else(|| self.err(format!("missing '{}'", key)))?;
+        self.w
+            .spaces
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| i as SpaceId)
+            .ok_or_else(|| self.err(format!("unknown space '{}'", name)))
+    }
+    pub fn iospace(&self, key: &str) -> Result<IoId, String> {
+        let name = self.str(key).ok_or_else(|| self.err(format!("missing '{}'", key)))?;
+        self.w
+            .iospaces
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| i as IoId)
+            .ok_or_else(|| self.err(format!("unknown iospace '{}'", name)))
+    }
+    pub fn device(&self, key: &str) -> Result<Option<DevId>, String> {
+        match self.str(key) {
+            None => Ok(None),
+            Some(n) => self.dev_ids.get(n).copied().map(Some).ok_or_else(|| self.err(format!("unknown device '{}'", n))),
+        }
+    }
+    /// The device's clock domain (`clock = "..."`).
+    pub fn clock(&self) -> Result<ClockId, String> {
+        let name = self.str("clock").ok_or_else(|| self.err("missing 'clock'"))?;
+        self.w
+            .clocks
+            .iter()
+            .position(|c| c.name == name)
+            .map(|i| i as ClockId)
+            .ok_or_else(|| self.err(format!("unknown clock '{}'", name)))
+    }
+
+    /// Read a file relative to the machine definition.
+    pub fn load_file(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.fs.read(path).map_err(|e| self.err(e))
+    }
+    /// Read a file relative to the ROM directory.
+    pub fn load_rom(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.fs.read_rom(self.machine_name, self.rom_dir, path).map_err(|e| self.err(e))
+    }
+
+    /// Create an audio stream; `volume = x` in the device table scales it.
+    pub fn add_stream(&mut self, rate: Freq) -> StreamId {
+        let vol = self.float("volume", 1.0) as f32;
+        let id = self.w.audio.add_stream(&self.name, rate, vol, 0);
+        self.streams.push(id);
+        id
+    }
+
+    pub fn add_screen(&mut self, w: u32, h: u32, aspect: f32) -> u32 {
+        let mut f = Frame::default();
+        f.resize(w, h);
+        f.aspect = if aspect > 0.0 { aspect } else { w as f32 / h as f32 };
+        self.w.screens.push(f);
+        (self.w.screens.len() - 1) as u32
+    }
+}
+
+fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table, String> {
+    if depth > 8 {
+        return Err("include nesting too deep".into());
+    }
+    let bytes = fs.read(path)?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path))?;
+    let mut t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
+    let incs: Vec<String> = t
+        .remove("include")
+        .and_then(|v| v.as_array().cloned())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let mods: Vec<toml::Table> = t
+        .remove("module")
+        .and_then(|v| v.as_array().cloned())
+        .map(|a| a.iter().filter_map(|x| x.as_table().cloned()).collect())
+        .unwrap_or_default();
+    let mut root = toml::Table::new();
+    for inc in incs {
+        let sub = load_tree(fs, &inc, depth + 1)?;
+        merge_tables(&mut root, sub);
+    }
+    // the file's own content, then its modules: a module is an add-on whose [[map]]
+    // rules overlay the host's (later rules win)
+    merge_tables(&mut root, t);
+    for m in mods {
+        let file = m.get("file").and_then(|v| v.as_str()).ok_or("module needs 'file'")?;
+        let prefix = m.get("prefix").and_then(|v| v.as_str()).ok_or("module needs 'prefix'")?;
+        let mut connect = HashMap::new();
+        if let Some(c) = m.get("connect").and_then(|v| v.as_table()) {
+            for (k, v) in c {
+                let v = v.as_str().ok_or_else(|| format!("module {}: connect values must be names", prefix))?;
+                connect.insert(k.clone(), v.to_string());
+            }
+        }
+        let mut sub = load_tree(fs, file, depth + 1)?;
+        sub.remove("machine");
+        sub.remove("scheduler");
+        let sub = namespace(sub, prefix, &connect);
+        merge_tables(&mut root, sub);
+    }
+    Ok(root)
+}
+
+/// Context variable names that are never treated as signals when renaming.
+const RESERVED_VARS: &[&str] = &["data", "port", "old", "addr", "code", "attr", "col", "row", "frame", "v", "i", "x", "y"];
+
+/// Put every name of a sub-assembly under `prefix.` except those mapped by `connect`.
+fn namespace(mut t: toml::Table, prefix: &str, connect: &HashMap<String, String>) -> toml::Table {
+    use std::cell::RefCell;
+    use toml::Value;
+    let ren = |n: &str| connect.get(n).cloned().unwrap_or_else(|| format!("{}.{}", prefix, n));
+    let ren_expr = |s: &str| expr::rename_identifiers(s, RESERVED_VARS, &|n| ren(n));
+    // names this module defines or implicitly creates
+    let known: RefCell<std::collections::HashSet<String>> = RefCell::new(connect.keys().cloned().collect());
+    let note_expr = |s: &str| {
+        expr::rename_identifiers(s, RESERVED_VARS, &|n| {
+            known.borrow_mut().insert(n.to_string());
+            n.to_string()
+        });
+    };
+    let arr = |t: &toml::Table, k: &str| -> Vec<toml::Table> {
+        t.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_table().cloned()).collect()).unwrap_or_default()
+    };
+    for sec in ["switch", "latch", "signal", "region", "space", "iospace", "device"] {
+        for e in arr(&t, sec) {
+            if let Some(n) = e.get("name").and_then(|v| v.as_str()) {
+                known.borrow_mut().insert(n.to_string());
+            }
+            if let Some(x) = e.get("expr").and_then(|v| v.as_str()) {
+                note_expr(x);
+            }
+            for io_key in ["inputs", "outputs"] {
+                if let Some(io) = e.get(io_key).and_then(|v| v.as_table()) {
+                    for v in io.values() {
+                        if let Some(x) = v.as_str() {
+                            note_expr(x);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(c) = t.get("clock").and_then(|v| v.as_table()) {
+        for k in c.keys() {
+            known.borrow_mut().insert(k.clone());
+        }
+    }
+    let known = known.into_inner();
+    // generic device parameters: only rename identifiers the module knows about
+    let ren_known = |s: &str| expr::rename_identifiers(s, RESERVED_VARS, &|n| if known.contains(n) { ren(n) } else { n.to_string() });
+    fn walk(v: &mut Value, f: &dyn Fn(&str) -> String) {
+        match v {
+            Value::String(s) => *s = f(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, f)),
+            Value::Table(t) => t.iter_mut().for_each(|(_, x)| walk(x, f)),
+            _ => {}
+        }
+    }
+    fn set_str(e: &mut toml::Table, k: &str, f: &dyn Fn(&str) -> String) {
+        if let Some(Value::String(s)) = e.get_mut(k) {
+            *s = f(s);
+        }
+    }
+    let map_target = |s: &str| -> String {
+        if s == "none" {
+            s.to_string()
+        } else if let Some(d) = s.strip_prefix('@') {
+            format!("@{}", ren(d))
+        } else if let Some(d) = s.strip_prefix("io:") {
+            format!("io:{}", ren(d))
+        } else {
+            ren(s)
+        }
+    };
+    fn each(t: &mut toml::Table, k: &str, f: &dyn Fn(&mut toml::Table)) {
+        if let Some(Value::Array(a)) = t.get_mut(k) {
+            for x in a.iter_mut() {
+                if let Value::Table(e) = x {
+                    f(e);
+                }
+            }
+        }
+    }
+    for sec in ["switch", "latch", "region", "space", "iospace"] {
+        each(&mut t, sec, &|e| set_str(e, "name", &|n| ren(n)));
+    }
+    each(&mut t, "signal", &|e| {
+        set_str(e, "name", &|n| ren(n));
+        set_str(e, "expr", &|x| ren_expr(x));
+    });
+    each(&mut t, "map", &|e| {
+        set_str(e, "space", &|n| ren(n));
+        for k in ["read", "write", "rw"] {
+            set_str(e, k, &map_target);
+        }
+        set_str(e, "offset", &|x| ren_expr(x));
+        set_str(e, "when", &|x| ren_expr(x));
+    });
+    each(&mut t, "io", &|e| {
+        set_str(e, "space", &|n| ren(n));
+        set_str(e, "latch", &|n| ren(n));
+        set_str(e, "read", &|x| ren_expr(x));
+        set_str(e, "value", &|x| ren_expr(x));
+        if let Some(w) = e.get_mut("write") {
+            walk(w, &|n| ren(n));
+        }
+    });
+    each(&mut t, "hotkey", &|e| set_str(e, "switch", &|n| ren(n)));
+    each(&mut t, "device", &|e| {
+        for (k, v) in e.iter_mut() {
+            match k.as_str() {
+                "name" | "clock" => walk(v, &|n| ren(n)),
+                "type" => {}
+                "inputs" => walk(v, &|x| ren_expr(x)),
+                "outputs" => walk(v, &|n| ren(n)),
+                "io" => {
+                    if let Value::Table(io) = v {
+                        set_str(io, "space", &|n| ren(n));
+                    } else if let Value::Array(a) = v {
+                        for x in a.iter_mut() {
+                            if let Value::Table(io) = x {
+                                set_str(io, "space", &|n| ren(n));
+                            }
+                        }
+                    }
+                }
+                _ => walk(v, &|x| ren_known(x)),
+            }
+        }
+    });
+    if let Some(Value::Table(c)) = t.remove("clock") {
+        let mut nc = toml::Table::new();
+        for (k, mut v) in c {
+            if let Value::Table(ct) = &mut v {
+                set_str(ct, "hz", &|x| ren_expr(x));
+            }
+            nc.insert(ren(&k), v);
+        }
+        t.insert("clock".into(), Value::Table(nc));
+    }
+    t
+}
+
+
+fn compile(w: &mut World, src: &str, vars: &[&str]) -> Result<u32, String> {
+    let sigs = &w.signals;
+    let e = expr::compile_vars(src, vars, &mut |n| sigs.find(n))?;
+    w.exprs.push(e);
+    Ok((w.exprs.len() - 1) as u32)
+}
+
+/// Build a machine from a definition file.
+pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine, String> {
+    let tree = load_tree(fs, path, 0)?;
+    let cfg = MachineCfg::deserialize(toml::Value::Table(tree)).map_err(|e| format!("{}: {}", path, e))?;
+    let mut w = World::default();
+    let rom_dir = cfg.machine.rom_dir.clone();
+
+    // switches and latches first: everything else may reference them
+    for s in &cfg.switch {
+        let id = w.signals.get_or_create(&s.name);
+        w.signals.set_kind(id, SigKind::Switch);
+        w.signals.set_reset(id, s.default as u32);
+        w.switches.push(SwitchInfo {
+            name: s.name.clone(),
+            reset: s.reset,
+            label: if s.label.is_empty() { s.name.clone() } else { s.label.clone() },
+            label_ja: s.label_ja.clone(),
+            group: s.group.clone(),
+            sig: id,
+            default: s.default as u32,
+            choices: s.choices.iter().map(|c| (c.label.clone(), c.value as u32)).collect(),
+            choices_ja: s.choices.iter().map(|c| c.label_ja.clone()).collect(),
+        });
+    }
+    for l in &cfg.latch {
+        let id = w.signals.get_or_create(&l.name);
+        w.signals.set_kind(id, SigKind::Latch);
+        w.signals.set_reset(id, l.reset as u32);
+    }
+    // derived signal names exist before devices so inputs can name them
+    for d in &cfg.signal {
+        let id = w.signals.get_or_create(&d.name);
+        w.signals.set_kind(id, SigKind::Derived);
+    }
+
+    // memory
+    for r in &cfg.region {
+        let size = r.size as u32;
+        if size % 256 != 0 {
+            return Err(format!("region '{}': size must be a multiple of 256", r.name));
+        }
+        let id = w.mem.add_region(&r.name, size, r.fill as u8);
+        let mut files: Vec<(String, i64)> = r.files.iter().map(|f| (f.file.clone(), f.offset)).collect();
+        if let Some(f) = &r.file {
+            files.insert(0, (f.clone(), 0));
+        }
+        for (f, off) in files {
+            match fs.read_rom(&cfg.machine.name, &rom_dir, &f) {
+                Ok(data) => {
+                    let dst = w.mem.region_mut(id);
+                    let off = off as usize;
+                    if off >= dst.len() {
+                        return Err(format!("region '{}': offset {:#x} out of range", r.name, off));
+                    }
+                    let n = data.len().min(dst.len() - off);
+                    dst[off..off + n].copy_from_slice(&data[..n]);
+                }
+                Err(e) if r.optional => eprintln!("note: region '{}': {}", r.name, e),
+                Err(e) => return Err(format!("region '{}': {}", r.name, e)),
+            }
+        }
+    }
+    for s in &cfg.space {
+        if s.page_bits == 0 || s.page_bits > s.addr_bits || s.addr_bits > 32 {
+            return Err(format!("space '{}': bad addr_bits/page_bits", s.name));
+        }
+        w.spaces.push(Space::new(&s.name, s.addr_bits, s.page_bits, s.unmapped as u8));
+    }
+    for s in &cfg.iospace {
+        w.iospaces.push(IoSpace::new(&s.name, s.mask as u32, s.unmapped as u8));
+    }
+    for name in cfg.clock.keys() {
+        w.clocks.push(ClockDomain { name: name.clone(), freq: Freq::STOPPED, expr: expr::Expr::constant(0), devices: vec![] });
+    }
+
+    // devices
+    let mut dev_ids = HashMap::new();
+    for (i, t) in cfg.device.iter().enumerate() {
+        let name = t.get("name").and_then(|v| v.as_str()).ok_or_else(|| format!("device #{} has no name", i))?;
+        if dev_ids.insert(name.to_string(), i as DevId).is_some() {
+            return Err(format!("duplicate device name '{}'", name));
+        }
+        w.dev_names.push(name.to_string());
+    }
+    let mut deferred: Vec<(SigId, String)> = vec![];
+    let mut deferred_exprs: Vec<(u32, String, Vec<String>)> = vec![];
+    let mut devs: Vec<DevCell> = vec![];
+    let mut sound_devs = vec![];
+    for (i, t) in cfg.device.iter().enumerate() {
+        let name = w.dev_names[i].clone();
+        let ty = t.get("type").and_then(|v| v.as_str()).ok_or_else(|| format!("device '{}' has no type", name))?;
+        let factory = reg.get(ty).ok_or_else(|| format!("device '{}': unknown type '{}'", name, ty))?;
+        let mut bc = BuildCtx {
+            id: i as DevId,
+            name: name.clone(),
+            table: t,
+            w: &mut w,
+            fs,
+            rom_dir: &rom_dir,
+            machine_name: &cfg.machine.name,
+            dev_ids: &dev_ids,
+            deferred: &mut deferred,
+            deferred_exprs: &mut deferred_exprs,
+            streams: vec![],
+        };
+        let dev = factory(&mut bc)?;
+        if !bc.streams.is_empty() {
+            sound_devs.push(i as DevId);
+        }
+        // clock binding
+        if let Some(cname) = t.get("clock").and_then(|v| v.as_str()) {
+            let c = w.clocks.iter().position(|c| c.name == cname).ok_or_else(|| format!("device '{}': unknown clock '{}'", name, cname))?;
+            w.clocks[c].devices.push(i as DevId);
+            if dev.is_cpu() {
+                w.cpus.push(CpuSlot { dev: i as DevId, clock: c as ClockId, base_time: 0, cycle_base: 0, cycles: 0 });
+            }
+        } else if dev.is_cpu() {
+            return Err(format!("device '{}': CPUs need a clock", name));
+        }
+        // I/O bindings
+        let regs = dev.io_regs();
+        let ios: Vec<toml::Table> = match t.get("io") {
+            Some(toml::Value::Table(x)) => vec![x.clone()],
+            Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_table().cloned()).collect(),
+            _ => vec![],
+        };
+        for io in ios {
+            let sname = io.get("space").and_then(|v| v.as_str()).ok_or_else(|| format!("device '{}': io needs 'space'", name))?;
+            let sp = w.iospaces.iter().position(|s| s.name == sname).ok_or_else(|| format!("device '{}': unknown iospace '{}'", name, sname))?;
+            let base = io.get("base").or_else(|| io.get("port")).and_then(|v| v.as_integer()).ok_or_else(|| format!("device '{}': io needs 'base'", name))?;
+            let reg0 = io.get("reg").and_then(|v| v.as_integer()).unwrap_or(0);
+            let count = io.get("count").and_then(|v| v.as_integer()).unwrap_or(regs as i64 - reg0);
+            let dir = io.get("dir").and_then(|v| v.as_str()).unwrap_or("rw");
+            for k in 0..count {
+                let h = (i as u32, (reg0 + k) as u32);
+                let port = (base + k) as u32;
+                if dir.contains('r') {
+                    w.iospaces[sp].bind_read(port, IoRead::Dev { dev: h.0, reg: h.1 }).map_err(|e| format!("device '{}': {}", name, e))?;
+                }
+                if dir.contains('w') {
+                    w.iospaces[sp].bind_write(port, IoWrite::Dev { dev: h.0, reg: h.1 }).map_err(|e| format!("device '{}': {}", name, e))?;
+                }
+            }
+        }
+        devs.push(RefCell::new(dev));
+    }
+
+    // derived signals (named, then anonymous input expressions)
+    let mut derived_src: Vec<(SigId, String)> =
+        cfg.signal.iter().map(|d| (w.signals.find(&d.name).unwrap(), d.expr.to_src())).collect();
+    derived_src.extend(deferred);
+    for (sig, src) in derived_src {
+        let e = compile(&mut w, &src, &[]).map_err(|e| format!("signal '{}': {}", w.signals.name(sig), e))?;
+        let k = w.derived.len() as u32;
+        w.derived.push(Derived { sig, expr: e });
+        for d in w.exprs[e as usize].deps.clone() {
+            w.signals.listen(d, Listener::Derived(k));
+        }
+    }
+
+    // device-owned expressions
+    for (idx, src, vars) in deferred_exprs {
+        let v: Vec<&str> = vars.iter().map(|s| s.as_str()).collect();
+        let sigs = &w.signals;
+        let e = expr::compile_vars(&src, &v, &mut |n| sigs.find(n)).map_err(|e| format!("device expression: {}", e))?;
+        w.exprs[idx as usize] = e;
+    }
+
+    // map rules
+    for m in &cfg.map {
+        let sp = w.spaces.iter().position(|s| s.name == m.space).ok_or_else(|| format!("map: unknown space '{}'", m.space))?;
+        let target = |w: &World, s: &Option<String>| -> Result<Option<Target>, String> {
+            match s.as_deref() {
+                None => Ok(None),
+                Some("none") => Ok(Some(Target::None)),
+                Some(n) if n.starts_with("io:") => w
+                    .iospaces
+                    .iter()
+                    .position(|s| s.name == n[3..])
+                    .map(|i| Some(Target::Io(i as u32)))
+                    .ok_or_else(|| format!("map: unknown iospace '{}'", &n[3..])),
+                Some(n) if n.starts_with('@') => dev_ids
+                    .get(&n[1..])
+                    .map(|d| Some(Target::Device(*d)))
+                    .ok_or_else(|| format!("map: unknown device '{}'", &n[1..])),
+                Some(n) => w.mem.find(n).map(|r| Some(Target::Region(r))).ok_or_else(|| format!("map: unknown region '{}'", n)),
+            }
+        };
+        let mut read = target(&w, &m.read)?;
+        let mut write = target(&w, &m.write)?;
+        if m.rw.is_some() {
+            let t = target(&w, &m.rw)?;
+            read = read.or(t);
+            write = write.or(t);
+        }
+        let offset = match &m.offset {
+            None => expr::Expr::constant(0),
+            Some(o) => {
+                let i = compile(&mut w, &o.to_src(), &[]).map_err(|e| format!("map {:#x}: {}", m.range[0], e))?;
+                w.exprs[i as usize].clone()
+            }
+        };
+        let when = match &m.when {
+            None => None,
+            Some(s) => {
+                let i = compile(&mut w, s, &[]).map_err(|e| format!("map {:#x}: {}", m.range[0], e))?;
+                Some(w.exprs[i as usize].clone())
+            }
+        };
+        let mut deps = offset.deps.clone();
+        if let Some(e) = &when {
+            deps.extend(e.deps.iter().copied());
+        }
+        let rule = MapRule {
+            start: m.range[0] as u32,
+            end: m.range[1] as u32,
+            read,
+            write,
+            offset,
+            when,
+            wait: m.wait as u8,
+            active: false,
+            off_val: 0,
+        };
+        let ri = w.spaces[sp].add_rule(rule)?;
+        for d in deps {
+            w.signals.listen(d, Listener::MapRule { space: sp as u32, rule: ri });
+        }
+    }
+
+    // I/O port bindings
+    for io in &cfg.io {
+        let sp = w.iospaces.iter().position(|s| s.name == io.space).ok_or_else(|| format!("io: unknown iospace '{}'", io.space))?;
+        let (wr, rd) = match &io.latch {
+            Some(l) => (Some(StrList::One(l.clone())), Some(NumExpr::Str(l.clone()))),
+            None => (io.write.clone(), io.read.clone()),
+        };
+        let ctx = |e: String| format!("io {:?}: {}", io.port, e);
+        if let Some(targets) = wr {
+            let names: Vec<String> = match targets {
+                StrList::One(n) => vec![n],
+                StrList::Many(v) => v,
+            };
+            let mut sigs = vec![];
+            for n in &names {
+                sigs.push(w.signals.find(n).ok_or_else(|| ctx(format!("unknown signal '{}' (declare it as a [[latch]])", n)))?);
+            }
+            let e = compile(&mut w, io.value.as_deref().unwrap_or("data"), expr::IO_VARS).map_err(ctx)?;
+            for (k, p) in io.port.ports().enumerate() {
+                let sig = if sigs.len() == 1 { sigs[0] } else { *sigs.get(k).ok_or_else(|| ctx("fewer write targets than ports".into()))? };
+                w.iospaces[sp].bind_write(p as u32, IoWrite::Assign { sig, expr: e }).map_err(ctx)?;
+            }
+        }
+        if let Some(r) = rd {
+            let e = compile(&mut w, &r.to_src(), expr::IO_VARS).map_err(ctx)?;
+            for p in io.port.ports() {
+                w.iospaces[sp].bind_read(p as u32, IoRead::Expr(e)).map_err(ctx)?;
+            }
+        }
+    }
+
+    // clocks
+    for (i, (name, c)) in cfg.clock.iter().enumerate() {
+        let e = compile(&mut w, &c.hz.to_src(), &[]).map_err(|e| format!("clock '{}': {}", name, e))?;
+        let ex = w.exprs[e as usize].clone();
+        for d in &ex.deps {
+            w.signals.listen(*d, Listener::Clock(i as ClockId));
+        }
+        w.clocks[i].expr = ex;
+    }
+
+    for h in &cfg.hotkey {
+        if !h.switch.is_empty() && !w.switches.iter().any(|x| x.name == h.switch) {
+            return Err(format!("hotkey {}: unknown switch '{}'", h.key, h.switch));
+        }
+        w.hotkeys.push(Hotkey { key: h.key.clone(), action: h.action.clone(), switch: h.switch.clone(), value: h.value as u32 });
+    }
+    for g in &cfg.gamepad {
+        for k in [&g.up, &g.down, &g.left, &g.right].into_iter().chain(g.buttons.iter()) {
+            if !k.is_empty() && crate::host::key_code(k).is_none() {
+                return Err(format!("gamepad '{}': unknown host key '{}'", g.label, k));
+            }
+        }
+        w.gamepad_keys.push(g.clone());
+    }
+
+    // undriven named signals are almost always typos
+    for (i, n) in w.signals.names.iter().enumerate() {
+        if !n.starts_with('~') && !n.contains('.') && w.signals.kinds[i] == SigKind::Wire {
+            eprintln!("warning: signal '{}' is never driven", n);
+        }
+    }
+
+    let quantum = ((cfg.scheduler.quantum_us.max(0.1)) * (SEC as f64 / 1e6)) as u64;
+    let mut m = Machine::from_parts(w, devs, dev_ids, cfg.machine, quantum, sound_devs);
+    m.reset();
+    Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_namespacing() {
+        let src = r#"
+            [[latch]]
+            name = "ctl"
+            [[space]]
+            name = "mem"
+            [[iospace]]
+            name = "io"
+            [[region]]
+            name = "rom"
+            size = 256
+            [[signal]]
+            name = "x"
+            expr = "ctl[0] && host_sig"
+            [[device]]
+            name = "cpu"
+            type = "z80"
+            clock = "clk"
+            space = "mem"
+            iospace = "io"
+            inputs = { int = "fdc_int" }
+            keymap = "keys.toml"
+            [[map]]
+            space = "mem"
+            range = [0, 0xFF]
+            rw = "rom"
+            when = "ctl == 1"
+            [[device]]
+            name = "ppi"
+            type = "i8255"
+            io = { space = "hostio", base = 0xFC }
+            [clock.clk]
+            hz = 4000000
+        "#;
+        let t: toml::Table = toml::from_str(src).unwrap();
+        let mut c = HashMap::new();
+        c.insert("host_sig".to_string(), "main_pb".to_string());
+        c.insert("hostio".to_string(), "main_io".to_string());
+        let r = namespace(t, "disk", &c);
+        let s = toml::to_string(&r).unwrap();
+        assert!(s.contains("name = \"disk.ctl\""), "{}", s);
+        assert!(s.contains("disk.ctl[0] && main_pb"), "{}", s);
+        assert!(s.contains("space = \"main_io\""), "{}", s);
+        assert!(s.contains("int = \"disk.fdc_int\""), "{}", s);
+        assert!(s.contains("space = \"disk.mem\""), "{}", s);
+        assert!(!s.contains("space = \"mem\""), "{}", s);
+        assert!(s.contains("iospace = \"disk.io\""), "{}", s);
+        assert!(s.contains("keymap = \"keys.toml\""), "{}", s);
+        assert!(s.contains("disk.clk"), "{}", s);
+        assert!(s.contains("disk.ctl == 1"), "{}", s);
+        assert!(s.contains("rw = \"disk.rom\""), "{}", s);
+    }
+}

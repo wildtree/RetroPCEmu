@@ -1,0 +1,87 @@
+# NEC PC-80S31 floppy disk unit — a reusable sub-assembly.
+#
+# Built into the PC-8801 series; an external box for the PC-8001 series. Both talk to it
+# through an 8255 at I/O FCh-FFh on the host side, cross-wired to the unit's own 8255.
+#
+# Use it with:
+#   [[module]]
+#   file = "parts/pc80s31.toml"
+#   prefix = "disk"
+#   connect = { host_io = "main_io" }
+#
+# Inside the host every name below appears as "disk.<name>" (e.g. device "disk.fdc",
+# media slots fdd0/fdd1). Only `host_io` is connected to the outside.
+# ROM: disk.rom (2KB) from the host machine's rom_dir.
+
+[[region]]
+name = "rom"
+size = 0x2000
+fill = 0xFF
+file = "disk.rom"
+
+[[region]]
+name = "ram"
+size = 0x4000
+
+[[space]]
+name = "mem"
+
+[[iospace]]
+name = "io"
+
+[clock.cpu]
+hz = 4000000
+
+[[map]]
+space = "mem"
+range = [0x0000, 0x1FFF]
+read = "rom"
+
+[[map]]
+space = "mem"
+range = [0x4000, 0x7FFF]
+rw = "ram"
+
+# 8255 port C: the upper nibble of one side drives the lower nibble of the other
+[[signal]]
+name = "to_host_pc"
+expr = "((unit_pc >> 4) & 0x0F) | ((unit_pc << 4) & 0xF0)"
+
+[[signal]]
+name = "to_unit_pc"
+expr = "((host_pc >> 4) & 0x0F) | ((host_pc << 4) & 0xF0)"
+
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "mem"
+iospace = "io"
+int_vector = 0x00          # INTA reads NOP: the ROM waits for the FDC with EI/HALT
+inputs = { int = "fdc_int" }
+
+[[device]]
+name = "host_ppi"          # sits in the host's I/O space
+type = "i8255"
+io = { space = "host_io", base = 0xFC }
+inputs = { pa = "unit_pb", pb = "unit_pa", pc = "to_host_pc" }
+outputs = { pa = "host_pa", pb = "host_pb", pc = "host_pc" }
+
+[[device]]
+name = "ppi"
+type = "i8255"
+io = { space = "io", base = 0xFC }
+inputs = { pa = "host_pb", pb = "host_pa", pc = "to_unit_pc" }
+outputs = { pa = "unit_pa", pb = "unit_pb", pc = "unit_pc" }
+
+[[device]]
+name = "fdc"
+type = "upd765"
+drives = 2
+slot_prefix = "fdd"
+io = [
+  { space = "io", base = 0xFA, reg = 0, count = 2 },
+  { space = "io", base = 0xF8, reg = 2, count = 1, dir = "r" },   # read F8: terminal count
+  { space = "io", base = 0xF8, reg = 3, count = 1, dir = "w" },   # write F8: motor
+]
+outputs = { int = "fdc_int" }

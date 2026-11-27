@@ -1,0 +1,23 @@
+# build output and local test artefacts
+target/
+out/
+test/
+# stray empty build-cache folder created from a mangled Windows path (safe to delete)
+/C*Users*/
+
+# ROM images are copyrighted and belong to the user: never commit them
+# (put them in the data folder, e.g. Documents\emu\<machine>\ROM)
+/ROM/
+
+# disk and tape images
+*.d88
+*.D88
+*.cmt
+*.t88
+*.p6
+*.P6
+*.cas
+*.mzt
+*.mzf
+*.m12
+*.bak

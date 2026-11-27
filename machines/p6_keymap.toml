@@ -1,0 +1,108 @@
+# PC-6001mkII keyboard matrix (10 rows x 8 bits) as the sub-CPU scans it:
+# host key (W3C KeyboardEvent.code) -> [row, bit], laid out for a Japanese keyboard.
+# The sub-CPU turns a press into an ASCII / kana / function-key code (tables in
+# crates/emu-chips/src/pc6001.rs). With 設定 > キー入力 > 文字, printable host
+# characters are sent as their ASCII codes directly, whatever the host layout.
+
+[keys]
+# row 0: modifiers
+ControlLeft = [0, 1]
+ControlRight = [0, 1]
+ShiftLeft = [0, 2]
+ShiftRight = [0, 2]
+AltLeft = [0, 3]       # GRAPH
+
+# row 1: 1 q a z k i 8 ,
+Digit1 = [1, 0]
+KeyQ = [1, 1]
+KeyA = [1, 2]
+KeyZ = [1, 3]
+KeyK = [1, 4]
+KeyI = [1, 5]
+Digit8 = [1, 6]
+Comma = [1, 7]
+
+# row 2: 2 w s x l o 9 .
+Digit2 = [2, 0]
+KeyW = [2, 1]
+KeyS = [2, 2]
+KeyX = [2, 3]
+KeyL = [2, 4]
+KeyO = [2, 5]
+Digit9 = [2, 6]
+Period = [2, 7]
+
+# row 3: 3 e d c ; p F1 /
+Digit3 = [3, 0]
+KeyE = [3, 1]
+KeyD = [3, 2]
+KeyC = [3, 3]
+Semicolon = [3, 4]
+KeyP = [3, 5]
+F1 = [3, 6]
+Slash = [3, 7]
+
+# row 4: 4 r f v : @ F2 _
+Digit4 = [4, 0]
+KeyR = [4, 1]
+KeyF = [4, 2]
+KeyV = [4, 3]
+Quote = [4, 4]         # :
+BracketLeft = [4, 5]   # @
+F2 = [4, 6]
+IntlRo = [4, 7]        # _
+
+# row 5: 5 t g b ] [ F3 space
+Digit5 = [5, 0]
+KeyT = [5, 1]
+KeyG = [5, 2]
+KeyB = [5, 3]
+Backslash = [5, 4]     # ]  (JIS layout)
+BracketRight = [5, 5]  # [
+F3 = [5, 6]
+Space = [5, 7]
+
+# row 6: 6 y h n - ^ F4 0
+Digit6 = [6, 0]
+KeyY = [6, 1]
+KeyH = [6, 2]
+KeyN = [6, 3]
+Minus = [6, 4]
+Equal = [6, 5]         # ^
+F4 = [6, 6]
+Digit0 = [6, 7]
+
+# row 7: 7 u j m - ¥ F5 -
+Digit7 = [7, 0]
+KeyU = [7, 1]
+KeyJ = [7, 2]
+KeyM = [7, 3]
+IntlYen = [7, 5]
+F5 = [7, 6]
+
+# row 8: RETURN STOP up down right left TAB ESC
+Enter = [8, 0]
+NumpadEnter = [8, 0]
+Pause = [8, 1]         # STOP
+End = [8, 1]
+ArrowUp = [8, 2]
+ArrowDown = [8, 3]
+ArrowRight = [8, 4]
+ArrowLeft = [8, 5]
+Tab = [8, 6]
+Escape = [8, 7]
+
+# row 9: KANA (lock) INS DEL - HOME/CLR
+KanaMode = [9, 0]
+AltRight = [9, 0]
+Insert = [9, 1]
+Backspace = [9, 2]
+Delete = [9, 2]
+Home = [9, 4]
+
+# function keys 6-10 = SHIFT + f.1-f.5
+F6 = [[0, 2], [3, 6]]
+F7 = [[0, 2], [4, 6]]
+F8 = [[0, 2], [5, 6]]
+F9 = [[0, 2], [6, 6]]
+F10 = [[0, 2], [7, 6]]

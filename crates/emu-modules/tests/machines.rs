@@ -1,0 +1,488 @@
+//! End-to-end tests of the PC-8801FH definition. They need the ROM set in
+//! ROM/PC-8801FH and are skipped (with a note) when it is missing.
+
+use emu_modules::emu_core::{self, Machine, StdFs, MS, SEC};
+use std::path::PathBuf;
+
+fn machine() -> Option<Machine> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("ROM/PC-8801FH/n88.rom").exists() {
+        eprintln!("PC-8801FH ROMs not found; skipping");
+        return None;
+    }
+    let fs = StdFs::new(root.join("machines"));
+    Some(emu_core::build("pc8801fh.toml", &fs, &emu_modules::registry()).expect("machine builds"))
+}
+
+fn screen_text(m: &Machine) -> String {
+    let mut s = String::new();
+    for a in 0xF300u32..0x10000 {
+        let v = m.peek("textdma", a).unwrap();
+        s.push(if (0x20..0x7F).contains(&v) { v as char } else { ' ' });
+    }
+    s
+}
+
+#[test]
+fn boots_to_n88_basic() {
+    let Some(mut m) = machine() else { return };
+    m.run_for(3 * SEC);
+    assert!(screen_text(&m).contains("How many files(0-15)?"), "BASIC prompt not found");
+}
+
+#[test]
+fn cpu_clock_switch_takes_effect_without_restart() {
+    let Some(mut m) = machine() else { return };
+    m.run_for(500 * MS);
+    let measure = |m: &mut Machine| {
+        let c0 = m.cpu_cycles("maincpu").unwrap();
+        m.run_for(200 * MS);
+        (m.cpu_cycles("maincpu").unwrap() - c0) as f64 / 0.2
+    };
+    let fast = measure(&mut m);
+    assert!((fast / 7_987_200.0 - 1.0).abs() < 0.01, "8MHz mode ran at {} Hz", fast);
+    assert_eq!(m.io_read("main_io", 0x6E).unwrap() & 0x80, 0x00);
+
+    m.set_switch("clock8m", 0).unwrap();
+    let slow = measure(&mut m);
+    assert!((slow / 3_993_600.0 - 1.0).abs() < 0.01, "4MHz mode ran at {} Hz", slow);
+    assert_eq!(m.io_read("main_io", 0x6E).unwrap() & 0x80, 0x80, "port 6E must report the switch");
+
+    // and back, still without any rebuild/reset
+    m.set_switch("clock8m", 1).unwrap();
+    let fast2 = measure(&mut m);
+    assert!((fast2 / 7_987_200.0 - 1.0).abs() < 0.01);
+    // the machine kept running throughout and still reaches the BASIC prompt
+    m.run_for(3 * SEC);
+    assert!(screen_text(&m).contains("How many files"));
+}
+
+#[test]
+fn declarative_bank_switching() {
+    let Some(mut m) = machine() else { return };
+    m.run_for(10 * MS);
+    let n88 = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ROM/PC-8801FH/n88.rom")).unwrap();
+    let n80 = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ROM/PC-8801FH/n80.rom")).unwrap();
+    let ext1 = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ROM/PC-8801FH/n88_1.rom")).unwrap();
+
+    // port 31: N88 ROM / N-BASIC ROM / all RAM
+    m.io_write("main_io", 0x31, 0x00);
+    assert_eq!(m.peek("main", 0x0100), Some(n88[0x100]));
+    m.io_write("main_io", 0x31, 0x04);
+    assert_eq!(m.peek("main", 0x0100), Some(n80[0x100]));
+    m.io_write("main_io", 0x31, 0x02);
+    let ram = m.peek("main", 0x0100).unwrap();
+    m.io_write("main_io", 0x31, 0x00);
+
+    // extended ROM bank 1 at 6000h: port 71 bit0 = 0 and port 32 bits 0-1 = 1
+    m.io_write("main_io", 0x32, 0x01);
+    m.io_write("main_io", 0x71, 0xFE);
+    assert_eq!(m.peek("main", 0x6010), Some(ext1[0x10]));
+    m.io_write("main_io", 0x71, 0xFF);
+    assert_eq!(m.peek("main", 0x6010), Some(n88[0x6010]));
+
+    // GVRAM plane select (ports 5C-5F) overlays C000-FFFF
+    m.io_write("main_io", 0x32, 0x00);
+    let main_c000 = m.peek("main", 0xC000).unwrap();
+    m.io_write("main_io", 0x5D, 0); // red plane
+    let gv = m.w.mem.find("gvram").unwrap();
+    m.w.mem.region_mut(gv)[0x4000] = 0xA5;
+    assert_eq!(m.peek("main", 0xC000), Some(0xA5));
+    assert_eq!(m.io_read("main_io", 0x5C).unwrap() & 7, 2);
+    m.io_write("main_io", 0x5F, 0); // back to main RAM
+    assert_eq!(m.peek("main", 0xC000), Some(main_c000));
+    let _ = ram;
+}
+
+fn load(file: &str, rom_dir: &str) -> Option<Machine> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("ROM").join(rom_dir).exists() {
+        eprintln!("{} ROMs not found; skipping", rom_dir);
+        return None;
+    }
+    let fs = StdFs::new(root.join("machines"));
+    Some(emu_core::build(file, &fs, &emu_modules::registry()).expect("machine builds"))
+}
+
+#[test]
+fn mz700_boots_to_monitor() {
+    let Some(mut m) = load("mz700.toml", "MZ-700") else { return };
+    m.run_for(2 * SEC);
+    // MZ display codes: A=01h .. Z=1Ah
+    let want: Vec<u8> = "MONITOR".bytes().map(|c| c - b'A' + 1).collect();
+    let vram: Vec<u8> = (0xD000u32..0xD3E8).map(|a| m.peek("main", a).unwrap()).collect();
+    assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "monitor banner not in VRAM");
+    // white on blue
+    assert_eq!(m.peek("main", 0xD800), Some(0x71));
+}
+
+#[test]
+fn pc8001mk2_boots_to_n80_basic() {
+    let Some(mut m) = load("pc8001mk2.toml", "PC-8001mk2") else { return };
+    m.run_for(3 * SEC);
+    let text: String = (0xF300u32..0x10000)
+        .map(|a| m.peek("main", a).unwrap())
+        .filter(|v| (0x20..0x7F).contains(v)) // 40-column mode interleaves 00h bytes
+        .map(|v| v as char)
+        .collect();
+    assert!(text.contains("NEC N-80 BASIC"), "N80-BASIC banner not found");
+}
+
+/// Type ASCII text through host key codes (JIS layout keymaps).
+fn type_text(m: &mut Machine, text: &str) {
+    use emu_core::key_code;
+    for c in text.chars() {
+        let (shift, key) = match c {
+            'a'..='z' | 'A'..='Z' => (false, format!("Key{}", c.to_ascii_uppercase())),
+            '0'..='9' => (false, format!("Digit{}", c)),
+            ' ' => (false, "Space".to_string()),
+            '\n' => (false, "Enter".to_string()),
+            '"' => (true, "Digit2".to_string()),
+            '*' => (true, "Quote".to_string()),
+            _ => panic!("no key for {:?}", c),
+        };
+        let k = key_code(&key).unwrap();
+        let sh = key_code("ShiftLeft").unwrap();
+        if shift {
+            m.key_event(sh, true);
+        }
+        m.key_event(k, true);
+        m.run_for(60 * MS);
+        m.key_event(k, false);
+        if shift {
+            m.key_event(sh, false);
+        }
+        m.run_for(60 * MS);
+    }
+}
+
+fn text_vram(m: &Machine) -> String {
+    (0xF300u32..0x10000)
+        .map(|a| m.peek("main", a).unwrap())
+        .filter(|v| (0x20..0x7F).contains(v))
+        .map(|v| v as char)
+        .collect()
+}
+
+#[test]
+fn pc8001mk2_tape_round_trip() {
+    let Some(mut m) = load("pc8001mk2.toml", "PC-8001mk2") else { return };
+    m.run_for(3 * SEC);
+    m.media_command("tape", emu_core::MediaCmd::Record).unwrap();
+    type_text(&mut m, "10 print 6*7\ncsave \"t\"\n");
+    m.run_for(5 * SEC);
+    let tape = m.save_media("tape").expect("recorded tape");
+    assert!(tape.starts_with(&[0xD3; 10]), "CSAVE header missing: {:02X?}", &tape[..tape.len().min(16)]);
+
+    let Some(mut m) = load("pc8001mk2.toml", "PC-8001mk2") else { return };
+    m.insert_media("tape", tape, "t.cmt").unwrap();
+    m.run_for(3 * SEC);
+    type_text(&mut m, "cload \"t\"\n");
+    m.run_for(6 * SEC);
+    type_text(&mut m, "run\n");
+    m.run_for(SEC);
+    let txt = text_vram(&m);
+    assert!(txt.contains("Found:t"), "CLOAD did not find the file: {}", txt);
+    let after_run = txt.find("Found:t").and_then(|i| txt[i..].find("run").map(|j| &txt[i + j..])).unwrap_or("");
+    assert!(after_run.contains(" 42 "), "program did not run after CLOAD: {}", txt);
+}
+
+#[test]
+fn mz700_loads_mzf_from_tape() {
+    let Some(mut m) = load("mz700.toml", "MZ-700") else { return };
+    // LD DE,msg / CALL MSG / CALL LETNL / JP $ ; msg: "TAPE LOAD OK" CR
+    let mut code = vec![0x11, 0x0C, 0x12, 0xCD, 0x15, 0x00, 0xCD, 0x06, 0x00, 0xC3, 0x09, 0x12];
+    code.extend_from_slice(b"TAPE LOAD OK\r");
+    let mut mzf = vec![0u8; 128];
+    mzf[0] = 1;
+    mzf[1..7].copy_from_slice(b"HELLO\r");
+    mzf[0x12..0x14].copy_from_slice(&(code.len() as u16).to_le_bytes());
+    mzf[0x14..0x16].copy_from_slice(&0x1200u16.to_le_bytes());
+    mzf[0x16..0x18].copy_from_slice(&0x1200u16.to_le_bytes());
+    mzf.extend_from_slice(&code);
+    m.insert_media("tape", mzf, "hello.mzf").unwrap();
+    m.run_for(2 * SEC);
+    type_text(&mut m, "L\n");
+    m.run_for(25 * SEC);
+    // MZ display codes: A=01h.., space=00h
+    let want: Vec<u8> = "LOAD OK".bytes().map(|c| if c == b' ' { 0 } else { c - b'A' + 1 }).collect();
+    let vram: Vec<u8> = (0xD000u32..0xD3E8).map(|a| m.peek("main", a).unwrap()).collect();
+    assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "loaded program did not run");
+}
+
+fn press(m: &mut Machine, key: &str) {
+    let k = emu_core::key_code(key).unwrap();
+    m.key_event(k, true);
+    m.run_for(60 * MS);
+    m.key_event(k, false);
+    m.run_for(60 * MS);
+}
+
+#[test]
+fn pc8801_cursor_left_and_down() {
+    let Some(mut m) = machine() else { return };
+    m.run_for(3 * SEC);
+    type_text(&mut m, "
+");
+    m.run_for(2 * SEC);
+    type_text(&mut m, "abc");
+    press(&mut m, "ArrowLeft");
+    press(&mut m, "ArrowLeft");
+    type_text(&mut m, "x");
+    press(&mut m, "ArrowUp");
+    press(&mut m, "ArrowDown");
+    type_text(&mut m, "q");
+    m.run_for(200 * MS);
+    let t = screen_text(&m);
+    // "abc", left twice, "x" overwrites b; up then down returns to the same column
+    // and "q" overwrites c
+    assert!(t.contains("Ok") && t.contains(" axq "), "cursor keys misbehaved: {}", t.trim());
+}
+
+/// Type through character input as a US-layout host would deliver it: the
+/// physical key (with host Shift held where US needs it) plus the character.
+fn us_type(m: &mut Machine, text: &str) {
+    use emu_core::key_code;
+    let sh = key_code("ShiftLeft").unwrap();
+    for c in text.chars() {
+        let (shift, key) = match c {
+            'a'..='z' => (false, format!("Key{}", c.to_ascii_uppercase())),
+            '0'..='9' => (false, format!("Digit{}", c)),
+            ' ' => (false, "Space".into()),
+            '\n' => (false, "Enter".into()),
+            '"' => (true, "Quote".into()),
+            '@' => (true, "Digit2".into()),
+            ':' => (true, "Semicolon".into()),
+            '*' => (true, "Digit8".into()),
+            '(' => (true, "Digit9".into()),
+            ')' => (true, "Digit0".into()),
+            '=' => (false, "Equal".into()),
+            '+' => (true, "Equal".into()),
+            '_' => (true, "Minus".into()),
+            '[' => (false, "BracketLeft".into()),
+            ']' => (false, "BracketRight".into()),
+            '{' => (true, "BracketLeft".into()),
+            '}' => (true, "BracketRight".into()),
+            '|' => (true, "Backslash".into()),
+            '\\' => (false, "Backslash".into()),
+            '~' => (true, "Backquote".into()),
+            '`' => (false, "Backquote".into()),
+            '^' => (true, "Digit6".into()),
+            '&' => (true, "Digit7".into()),
+            '\'' => (false, "Quote".into()),
+            ';' => (false, "Semicolon".into()),
+            '<' => (true, "Comma".into()),
+            '>' => (true, "Period".into()),
+            '?' => (true, "Slash".into()),
+            '-' => (false, "Minus".into()),
+            _ => panic!("no US key for {:?}", c),
+        };
+        let k = key_code(&key).unwrap();
+        let ch = if c == '\n' { None } else { Some(c) };
+        if shift {
+            m.char_event(sh, None, true);
+        }
+        m.char_event(k, ch, true);
+        m.run_for(60 * MS);
+        m.char_event(k, None, false);
+        if shift {
+            m.char_event(sh, None, false);
+        }
+        m.run_for(60 * MS);
+    }
+}
+
+#[test]
+fn pc8801_us_layout_character_input() {
+    let Some(mut m) = machine() else { return };
+    assert!(m.has_char_input());
+    m.run_for(3 * SEC);
+    type_text(&mut m, "\n");
+    m.run_for(2 * SEC);
+    // (the PC-8801 has no ` key)
+    let sym = r"@:*()=+_[]{}|\~^&';<>?-";
+    us_type(&mut m, &format!("print \"{}\"\n", sym));
+    m.run_for(300 * MS);
+    let t = screen_text(&m);
+    // typed once on the command line, printed once below it
+    assert_eq!(t.matches(sym).count(), 2, "US layout symbols wrong: {}", t.trim());
+}
+
+#[test]
+fn pc8801_joystick_on_opn_ports() {
+    use emu_core::host::{PAD_B0, PAD_LEFT, PAD_UP};
+    let Some(mut m) = machine() else { return };
+    m.run_for(500 * MS);
+    assert_eq!(m.joysticks(), 1);
+    let read = |m: &mut Machine, reg: u8| {
+        m.io_write("main_io", 0x44, reg);
+        m.io_read("main_io", 0x45).unwrap()
+    };
+    assert_eq!(read(&mut m, 0x0E) & 0x0F, 0x0F);
+    assert!(m.pad(0, PAD_UP | PAD_LEFT | PAD_B0));
+    assert_eq!(read(&mut m, 0x0E), 0xFA, "up+left should read active low on port A");
+    assert_eq!(read(&mut m, 0x0F) & 0x03, 0x02, "trigger 1 should read active low");
+    m.pad(0, 0);
+    assert_eq!(read(&mut m, 0x0E) & 0x0F, 0x0F);
+    assert!(!m.pad(1, PAD_UP), "no second joystick port");
+}
+
+/// Store one pattern byte the way the PCG manuals do: data, address low, then the
+/// control port with the write strobe (bit 4) set and cleared.
+fn pcg_store(m: &mut Machine, addr: u16, v: u8, copy: bool) {
+    let hi = (addr >> 8) as u8 & 3 | if copy { 0x20 } else { 0 };
+    m.io_write("main_io", 0x00, v);
+    m.io_write("main_io", 0x01, addr as u8);
+    m.io_write("main_io", 0x02, hi | 0x10);
+    m.io_write("main_io", 0x02, hi);
+}
+
+#[test]
+fn pcg_replaces_character_patterns() {
+    for (file, dir, n) in [("pc8801fh.toml", "PC-8801FH", 2u32), ("pc8001mk2.toml", "PC-8001mk2", 2)] {
+        let Some(mut m) = load(file, dir) else { continue };
+        let rom80 = m.peek("cgrom", 0x400).unwrap();
+        m.set_switch("pcg_model", 1).unwrap();
+        m.reset();
+        m.run_for(100 * MS);
+        assert_eq!(m.peek("cgfont", 0x400), Some(rom80), "{}: PCG RAM starts as a copy of the ROM", file);
+        // code 80h, line 0
+        pcg_store(&mut m, 0x000, 0xA5, false);
+        assert_eq!(m.peek("cgfont", 0x400), Some(0xA5), "{}: pattern not stored", file);
+        assert_eq!(m.peek("cgrom", 0x400), Some(rom80));
+        // copy back from ROM
+        pcg_store(&mut m, 0x000, 0, true);
+        assert_eq!(m.peek("cgfont", 0x400), Some(rom80), "{}: copy from ROM", file);
+        // codes 00h-7Fh only on the 256-character models
+        m.io_write("main_io", 0x03, 0x13);
+        pcg_store(&mut m, 0x041 * 8, 0xFF, false); // 'A', line 0
+        assert_ne!(m.peek("cgfont", 0x208), Some(0xFF), "{}: PCG-8100 has no low codes", file);
+        m.set_switch("pcg_model", n).unwrap();
+        m.io_write("main_io", 0x03, 0x13);
+        pcg_store(&mut m, 0x041 * 8, 0xFF, false);
+        assert_eq!(m.peek("cgfont", 0x208), Some(0xFF), "{}: 256-character model", file);
+        // not fitted: the ROM again
+        m.set_switch("pcg_model", 0).unwrap();
+        assert_eq!(m.peek("cgfont", 0x208), m.peek("cgrom", 0x208));
+    }
+}
+
+/// All of the PC-6001's RAM as text (VRAM can be in any 16K page).
+fn ram_text(m: &Machine) -> String {
+    let r = m.w.mem.find("ram").unwrap();
+    m.w.mem.region(r).iter().map(|&v| if (0x20..0x7F).contains(&v) { v as char } else { ' ' }).collect()
+}
+
+/// Type through character input only (the PC-6001's sub-CPU takes ASCII).
+fn char_type(m: &mut Machine, text: &str) {
+    let enter = emu_core::key_code("Enter").unwrap();
+    let any = emu_core::key_code("KeyA").unwrap();
+    for c in text.chars() {
+        if c == '\n' {
+            m.key_event(enter, true);
+            m.run_for(60 * MS);
+            m.key_event(enter, false);
+        } else {
+            m.char_event(any, Some(c), true);
+            m.run_for(60 * MS);
+            m.char_event(any, None, false);
+        }
+        m.run_for(60 * MS);
+    }
+}
+
+#[test]
+fn pc6001mk2_boots_and_runs_n60m_basic() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    m.run_for(3 * SEC);
+    assert!(ram_text(&m).contains("SELECT BASIC MODE"), "boot menu not found");
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n"); // pages: default
+    m.run_for(3 * SEC);
+    assert!(ram_text(&m).contains("N60m-BASIC"), "N60m-BASIC banner not found");
+    char_type(&mut m, "print 6*7\n");
+    m.run_for(SEC);
+    assert!(ram_text(&m).contains(" 42 "), "PRINT result missing: {}", ram_text(&m).split_whitespace().collect::<Vec<_>>().join(" "));
+}
+
+#[test]
+fn pc6001mk2_tape_round_trip() {
+    let boot = |m: &mut Machine| {
+        m.run_for(3 * SEC);
+        char_type(m, "1");
+        m.run_for(SEC);
+        char_type(m, "\n");
+        m.run_for(2 * SEC);
+    };
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    boot(&mut m);
+    m.media_command("tape", emu_core::MediaCmd::Record).unwrap();
+    char_type(&mut m, "10 print 6*7\ncsave\"ab\"\n");
+    m.run_for(5 * SEC);
+    let tape = m.save_media("tape").expect("recorded tape");
+    assert!(tape.starts_with(&[0xD3; 10]) && &tape[10..12] == b"ab", "CSAVE header missing: {:02X?}", &tape[..tape.len().min(16)]);
+
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    m.insert_media("tape", tape, "ab.p6").unwrap();
+    boot(&mut m);
+    char_type(&mut m, "cload\n");
+    m.run_for(8 * SEC);
+    char_type(&mut m, "run\n");
+    m.run_for(SEC);
+    let t = ram_text(&m);
+    assert!(t.contains("Found:ab"), "CLOAD did not find the file");
+    assert!(t.contains(" 42 "), "program did not run after CLOAD");
+}
+
+#[test]
+fn mz700_saves_to_tape_and_loads_back() {
+    let Some(mut m) = load("mz700.toml", "MZ-700") else { return };
+    // copy a header template to the monitor's buffer (10F0h), then WRINF + WRDAT
+    let code = [
+        0x21, 0x00, 0x13, 0x11, 0xF0, 0x10, 0x01, 0x80, 0x00, 0xED, 0xB0, // LD HL/DE/BC, LDIR
+        0xCD, 0x21, 0x00, 0xCD, 0x24, 0x00, 0xC3, 0x11, 0x12, // CALL WRINF, CALL WRDAT, JP $
+    ];
+    // header: a 16-byte file "SAVED" whose body is a program printing "OK"
+    let mut hdr = vec![0u8; 128];
+    hdr[0] = 1;
+    hdr[1..7].copy_from_slice(b"SAVED\r");
+    // body (loaded at 1300h): LD DE,130Bh / CALL MSG / CALL LETNL / JP $ ; "SAVE OK\r"
+    let body: Vec<u8> = [0x11, 0x0B, 0x13, 0xCD, 0x15, 0x00, 0xCD, 0x06, 0x00, 0xC3, 0x09]
+        .into_iter()
+        .chain([0x13])
+        .chain(*b"SAVE OK\r")
+        .collect();
+    hdr[0x12..0x14].copy_from_slice(&(body.len() as u16).to_le_bytes());
+    hdr[0x14..0x16].copy_from_slice(&0x1380u16.to_le_bytes()); // data source for WRDAT
+    hdr[0x16..0x18].copy_from_slice(&0x1300u16.to_le_bytes());
+    m.run_for(2 * SEC);
+    let ram = m.w.mem.find("ram").unwrap();
+    {
+        let r = m.w.mem.region_mut(ram);
+        r[0x1200..0x1200 + code.len()].copy_from_slice(&code);
+        r[0x1300..0x1380].copy_from_slice(&hdr);
+        r[0x1380..0x1380 + body.len()].copy_from_slice(&body);
+    }
+    m.media_command("tape", emu_core::MediaCmd::Record).unwrap();
+    type_text(&mut m, "J1200\n");
+    m.run_for(20 * SEC);
+    let state = m.debug_state("cmt").unwrap_or_default();
+    m.media_command("tape", emu_core::MediaCmd::Stop).unwrap();
+    let tape = m.save_media("tape").unwrap_or_else(|| panic!("nothing recorded: {}", state));
+    assert_eq!(tape.len(), 128 + body.len(), "recorded MZF has the wrong size");
+    assert_eq!(&tape[128..], &body[..], "recorded body differs");
+
+    // load it into a fresh machine with the monitor's L command; the load address
+    // comes from the header (1380h): run it from there
+    let mut tape = tape;
+    tape[0x14..0x16].copy_from_slice(&0x1300u16.to_le_bytes());
+    let Some(mut m) = load("mz700.toml", "MZ-700") else { return };
+    m.insert_media("tape", tape, "saved.mzf").unwrap();
+    m.run_for(2 * SEC);
+    type_text(&mut m, "L\n");
+    m.run_for(25 * SEC);
+    let want: Vec<u8> = "SAVE OK".bytes().map(|c| if c == b' ' { 0 } else { c - b'A' + 1 }).collect();
+    let vram: Vec<u8> = (0xD000u32..0xD3E8).map(|a| m.peek("main", a).unwrap()).collect();
+    assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "saved program did not run after loading");
+}

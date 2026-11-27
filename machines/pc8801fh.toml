@@ -1,0 +1,645 @@
+# NEC PC-8801FH (1986)
+#
+#   Main:  uPD780 (Z80) 4/8 MHz switchable, 64KB RAM, N88-BASIC V2 + 4 ext ROM banks,
+#          GVRAM 3x16KB with ALU, 4KB high-speed text VRAM, YM2203 (OPN)
+#   Disk:  built-in PC-80S31 unit (parts/pc80s31.toml)
+#
+# Every part below is a generic device; this file only says which parts exist, at which
+# ports/addresses, and how they are wired.
+
+[machine]
+name = "PC-8801FH"
+description = "NEC PC-8801FH: Z80 4/8MHz, YM2203, 2D floppy"
+rom_dir = "../ROM/PC-8801FH"
+
+[scheduler]
+quantum_us = 20
+
+# ======================================================================= sub-assemblies
+
+[[module]]
+file = "parts/pc80s31.toml"
+prefix = "disk"
+connect = { host_io = "main_io" }
+
+# ======================================================================= switches
+
+# PCG (HAL Laboratory programmable character generator), machines/parts/pcg.toml
+[[module]]
+file = "parts/pcg.toml"
+prefix = "pcg"
+connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
+
+[[switch]]
+name = "pcg_model"
+label = "PCG"
+label_ja = "PCG (ハル研究所)"
+group = "Expansion"
+default = 0
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PCG-8100", value = 1 },
+  { label = "PCG-8800", value = 2 },
+]
+
+[[switch]]
+name = "clock8m"
+label = "CPU clock"
+label_ja = "CPUクロック"
+group = "Front panel"
+default = 1
+choices = [{ label = "4MHz", value = 0 }, { label = "8MHz", value = 1 }]
+
+[[switch]]
+name = "basic_mode"
+label = "BASIC mode"
+label_ja = "BASICモード"
+group = "Front panel"
+default = 2
+reset = true
+choices = [
+  { label = "N88 V2", value = 2 },
+  { label = "N88 V1H", value = 1 },
+  { label = "N88 V1S", value = 0 },
+  { label = "N", value = 3 },
+]
+
+[[switch]]
+name = "monitor24k"
+label = "Monitor"
+label_ja = "モニタ"
+group = "Display"
+default = 1
+reset = true
+choices = [{ label = "15kHz (200 lines)", label_ja = "15kHz (標準・200ライン)", value = 0 }, { label = "24kHz (400 lines)", label_ja = "24kHz (高解像度・400ライン)", value = 1 }]
+
+[[switch]]
+name = "dipsw1"
+label = "DIP SW1 (port 30h bits 1-5)"
+label_ja = "ディップスイッチ1 (30h)"
+group = "DIP"
+default = 0x0A
+reset = true
+
+[[switch]]
+name = "dipsw2"
+label = "DIP SW2 (port 31h bits 0-5)"
+label_ja = "ディップスイッチ2 (31h)"
+group = "DIP"
+default = 0x39
+reset = true
+
+[[switch]]
+name = "tape_fast"
+label = "Fast tape loading"
+label_ja = "テープ高速読み込み"
+default = 1
+choices = [{ label = "Off (real time)", label_ja = "しない (実時間)", value = 0 }, { label = "On", label_ja = "する", value = 1 }]
+
+[[hotkey]]
+key = "F11"
+action = "toggle"
+switch = "clock8m"
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard, for software without joystick support (menu 設定 > ゲームパッド).
+# Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Ten-key + Space"
+label_ja = "テンキー + スペース"
+up = "Numpad8"
+down = "Numpad2"
+left = "Numpad4"
+right = "Numpad6"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = "clock8m ? 7987200 : 3993600"
+
+[clock.opn]
+hz = 3993600
+
+# ======================================================================= latches
+
+[[latch]]
+name = "port10"   # printer data / uPD1990 command (bits 0-2) and data in (bit 3)
+[[latch]]
+name = "port30"   # bit0 80/40 columns, bit1 mono/colour text, bit3 CMT motor ...
+[[latch]]
+name = "port31"   # bit0 200 line, bit1 MMODE (64K RAM), bit2 RMODE (N-BASIC), bit3 GRPH, bit4 HCOLOR
+[[latch]]
+name = "port32"   # bit0-1 EROMSL, bit4 TMODE, bit5 PMODE, bit6 GVAM, bit7 SINTM
+[[latch]]
+name = "port34"   # ALU control 1
+[[latch]]
+name = "port35"   # ALU control 2 (bit7 GAM)
+[[latch]]
+name = "port40"   # bit1 RTC STB, bit2 RTC CLK, bit5 BEEP, bit7 SING
+[[latch]]
+name = "port52"   # background colour
+[[latch]]
+name = "port53"   # layer hide: bit0 text, bit1-3 graphics planes
+[[latch]]
+name = "gvsel"    # GVRAM plane select via ports 5C-5F (3 = main RAM)
+reset = 3
+[[latch]]
+name = "port70"   # text window offset
+[[latch]]
+name = "port71"   # extended ROM select (active low)
+reset = 0xFF
+[[latch]]
+name = "portE6"   # interrupt mask: bit0 CLOCK, bit1 VRTC, bit2 RXRDY
+
+# palette registers (ports 54h-5Bh), stored as GRB 3:3:3 (G bits 8-6, R 5-3, B 2-0)
+[[latch]]
+name = "pal0"
+reset = 0x000
+[[latch]]
+name = "pal1"
+reset = 0x007
+[[latch]]
+name = "pal2"
+reset = 0x038
+[[latch]]
+name = "pal3"
+reset = 0x03F
+[[latch]]
+name = "pal4"
+reset = 0x1C0
+[[latch]]
+name = "pal5"
+reset = 0x1C7
+[[latch]]
+name = "pal6"
+reset = 0x1F8
+[[latch]]
+name = "pal7"
+reset = 0x1FF
+
+# ======================================================================= derived signals
+
+[[signal]]
+name = "int_mask"   # priority_intc mask: bit n enables level n
+expr = """
+  portE6[2] | (portE6[1] << 1) | (portE6[0] << 2) | 0x08
+  | ((port32[7] ? 0 : 1) << 4) | 0xE0
+"""
+
+# ======================================================================= memory
+
+[[region]]
+name = "mainram"
+size = 0x10000
+
+[[region]]
+name = "n88rom"
+size = 0x8000
+file = "n88.rom"
+
+[[region]]
+name = "n88ext"
+size = 0x8000
+files = [
+  { file = "n88_0.rom", offset = 0x0000 },
+  { file = "n88_1.rom", offset = 0x2000 },
+  { file = "n88_2.rom", offset = 0x4000 },
+  { file = "n88_3.rom", offset = 0x6000 },
+]
+
+[[region]]
+name = "n80rom"
+size = 0x8000
+file = "n80.rom"
+
+[[region]]
+name = "tvram"     # high-speed text VRAM
+size = 0x1000
+
+[[region]]
+name = "gvram"     # B, R, G planes at 0x0000, 0x4000, 0x8000
+size = 0xC000
+
+[[region]]
+name = "kanji1"    # also holds the 8x8 text font at 0x1000
+size = 0x20000
+file = "kanji1.rom"
+
+[[region]]
+name = "kanji2"
+size = 0x20000
+file = "kanji2.rom"
+optional = true
+
+# character generator: the ROM font, and what the text screen reads (a PCG maps
+# its pattern RAM over the latter)
+[[space]]
+name = "cgrom"
+addr_bits = 11
+
+[[space]]
+name = "cgfont"
+addr_bits = 11
+
+[[map]]
+space = "cgrom"
+range = [0x000, 0x7FF]
+read = "kanji1"
+offset = "0x1000"
+
+[[map]]
+space = "cgfont"
+range = [0x000, 0x7FF]
+read = "kanji1"
+offset = "0x1000"
+
+[[space]]
+name = "main"
+
+[[space]]
+name = "textdma"   # what the DMA controller sees when it fetches text VRAM
+
+[[iospace]]
+name = "main_io"
+
+# ---- main address space. Later rules override earlier ones.
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "mainram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "n88rom"
+when = "(port31 & 6) == 0"
+comment = "N88-BASIC ROM (writes fall through to RAM)"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "n88ext"
+offset = "port32[1:0] * 0x2000"
+when = "(port31 & 6) == 0 && !port71[0]"
+comment = "N88 extended ROM banks 0-3"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "n80rom"
+when = "(port31 & 6) == 4"
+comment = "N-BASIC ROM"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x83FF]
+rw = "mainram"
+offset = "port70 * 256"
+when = "(port31 & 6) == 0"
+comment = "text window"
+
+[[map]]
+space = "main"
+range = [0xF000, 0xFFFF]
+rw = "tvram"
+when = "!port32[4]"
+comment = "high-speed text VRAM"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+rw = "gvram"
+offset = "gvsel * 0x4000"
+when = "!port32[6] && gvsel != 3"
+comment = "GVRAM plane (independent access mode)"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+rw = "@alu"
+when = "port32[6] && port35[7]"
+comment = "GVRAM through the ALU (expanded access mode)"
+
+# ---- text DMA view
+
+[[map]]
+space = "textdma"
+range = [0x0000, 0xFFFF]
+read = "mainram"
+
+[[map]]
+space = "textdma"
+range = [0xF000, 0xFFFF]
+read = "tvram"
+when = "!port32[4]"
+
+# ======================================================================= glue I/O
+
+[[io]]
+space = "main_io"
+port = 0x10
+write = "port10"
+
+[[io]]
+space = "main_io"
+port = 0x30
+write = "port30"
+read = "0xC0 | (dipsw1 & 0x3E) | (basic_mode == 3 ? 0 : 1)"
+
+[[io]]
+space = "main_io"
+port = 0x31
+write = "port31"
+read = "(dipsw2 & 0x3F) | (basic_mode == 0 || basic_mode == 3 ? 0 : 0x40) | (basic_mode == 2 ? 0 : 0x80)"
+
+[[io]]
+space = "main_io"
+port = 0x32
+latch = "port32"
+
+[[io]]
+space = "main_io"
+port = 0x34
+write = "port34"
+
+[[io]]
+space = "main_io"
+port = 0x35
+write = "port35"
+
+[[io]]
+space = "main_io"
+port = 0x40
+write = "port40"
+read = "0xC0 | (vrtc << 5) | (rtc_dout << 4) | (tape_carrier << 2) | (monitor24k ? 0 : 2)"
+
+[[io]]
+space = "main_io"
+port = 0x52
+latch = "port52"
+
+[[io]]
+space = "main_io"
+port = 0x53
+latch = "port53"
+
+[[io]]
+space = "main_io"
+port = [0x54, 0x5B]
+write = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+comment = "analog mode (PMODE): bit6=0 writes B/R, bit6=1 writes G; digital mode: GRB bits"
+value = """
+  port32[5]
+    ? (data[6] ? ((old & 0x3F) | ((data & 7) << 6)) : ((old & 0x1C0) | (data & 0x3F)))
+    : ((data[0] ? 0x007 : 0) | (data[1] ? 0x038 : 0) | (data[2] ? 0x1C0 : 0))
+"""
+
+[[io]]
+space = "main_io"
+port = [0x5C, 0x5F]
+write = "gvsel"
+value = "port & 3"
+read = "(gvsel == 3 ? 0 : (1 << gvsel)) | 0xF8"
+
+[[io]]
+space = "main_io"
+port = 0x6E
+read = "(clock8m ? 0x00 : 0x80) | 0x7F"
+comment = "FH: bit 7 reports the CPU clock switch"
+
+[[io]]
+space = "main_io"
+port = 0x70
+latch = "port70"
+
+[[io]]
+space = "main_io"
+port = 0x71
+latch = "port71"
+
+[[io]]
+space = "main_io"
+port = 0x78
+write = "port70"
+value = "(port70 + 1) & 0xFF"
+comment = "increment text window"
+
+[[io]]
+space = "main_io"
+port = 0xE6
+write = "portE6"
+
+# ======================================================================= devices: CPU and system
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "main_io"
+int_ack = "intc"
+inputs = { int = "main_int" }
+
+[[device]]
+name = "intc"
+type = "priority_intc"
+io = { space = "main_io", base = 0xE4 }
+vector_step = 2
+inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", req4 = "opn_irq", mask = "int_mask" }
+outputs = { int = "main_int" }
+
+[[device]]
+name = "clock600"
+type = "periodic"
+hz = 600
+outputs = { out = "rtc_tick" }
+
+[[device]]
+name = "rtc"
+type = "upd1990"
+variant = "4990"            # FH: uPD4990A (serial command mode, year)
+time_source = "host"        # "host": the PC's clock (local time zone); "emulated": runs with emulated time
+inputs = { cmd = "port10", din = "port10[3]", stb = "port40[1]", clk = "port40[2]" }
+outputs = { dout = "rtc_dout" }
+
+[[device]]
+name = "keyboard"
+type = "matrix_keyboard"
+rows = 15
+keymap = "pc88_keymap.toml"
+io = { space = "main_io", base = 0x00, dir = "r" }
+
+[[device]]
+name = "usart"
+type = "i8251"
+io = { space = "main_io", base = 0x20 }
+inputs = { rxd = "tape_rxd" }
+outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd" }
+
+[[device]]
+name = "cmt"            # data recorder on the 8251 (CMT mode: port 30h bit5 = 0)
+type = "serial_tape"
+label = "Data recorder"
+# hold: the tape waits until the 8251 has taken the previous byte (no data lost
+# between blocks); fast: load at full speed (setting "tape_fast")
+inputs = { motor = "port30[3]", select = "!port30[5]", baud = "port30[4] ? 1200 : 600", txd = "usart_txd", hold = "usart_rxrdy || !usart_rxen", fast = "tape_fast" }
+outputs = { rxd = "tape_rxd", carrier = "tape_carrier" }
+
+[[device]]
+name = "kanji1rom"
+type = "kanji_rom"
+region = "kanji1"
+io = { space = "main_io", base = 0xE8 }
+
+[[device]]
+name = "kanji2rom"
+type = "kanji_rom"
+region = "kanji2"
+io = { space = "main_io", base = 0xEC }
+
+# ======================================================================= devices: sound
+
+[[device]]
+name = "opn"
+type = "ym2203"
+clock = "opn"
+io = { space = "main_io", base = 0x44 }
+outputs = { irq = "opn_irq" }
+# joystick port on the SSG I/O ports (active low): A bits 0-3 = up/down/left/right,
+# B bits 0-1 = triggers 1/2
+inputs = { porta = "~joy & 0x0F | 0xF0", portb = "~(joy >> 4) & 0x03 | 0xFC" }
+volume = 1.0
+
+[[device]]
+name = "joystick"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "beep"
+type = "beeper"
+freq = 2400
+volume = 0.5
+inputs = { enable = "port40[5]", direct = "port40[7]" }
+
+# ======================================================================= devices: video
+
+[[device]]
+name = "crtc"
+type = "upd3301"
+io = { space = "main_io", base = 0x50 }
+inputs = { line_hz = "monitor24k ? 24830 : 15980", lines = "monitor24k ? 448 : 262", vrtc_lines = "monitor24k ? 48 : 62" }
+outputs = { vrtc = "vrtc", display = "crtc_display" }
+
+[[device]]
+name = "dmac"
+type = "i8257"
+io = { space = "main_io", base = 0x60 }
+
+[[device]]
+name = "alu"
+type = "pc88_alu"
+gvram = "gvram"
+inputs = { ctrl1 = "port34", ctrl2 = "port35" }
+
+[[device]]
+name = "textpal"   # text colours are fixed digital RGB
+type = "palette"
+entries = [0x000000, 0x0000FF, 0xFF0000, 0xFF00FF, 0x00FF00, 0x00FFFF, 0xFFFF00, 0xFFFFFF]
+
+[[device]]
+name = "gpal"      # graphics palette from the pal0-7 latches (GRB 3:3:3)
+type = "palette"
+entries = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+color = "((v >> 3 & 7) * 255 / 7) << 16 | ((v >> 6 & 7) * 255 / 7) << 8 | ((v & 7) * 255 / 7)"
+
+[[device]]
+name = "monopal"
+type = "palette"
+entries = [0x000000, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF]
+
+[[device]]
+name = "text"
+type = "upd3301_text"
+crtc = "crtc"
+dmac = "dmac"
+text_space = "textdma"
+font_space = "cgfont"      # character ROM, or PCG pattern RAM
+palette = "textpal"
+# N88-BASIC writes attribute pairs meaning "up to this column", N-BASIC (PC-8001
+# compatible mode, N-BASIC ROM selected by port 31h bit 2) means "from this column"
+inputs = { cols80 = "port30[0]", attr_until = "!port31[2]" }
+
+[[device]]
+name = "gfx_color"   # 640x200, 8 colours, B/R/G planes
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+stride = 80
+planes = [0x0000, 0x4000, 0x8000]
+palette = "gpal"
+inputs = { plane_mask = "~(port53 >> 1) & 7" }
+
+[[device]]
+name = "gfx_mono"    # 640x200 monochrome: planes OR'ed
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+stride = 80
+planes = [0x0000, 0x4000, 0x8000]
+palette = "monopal"
+inputs = { plane_mask = "~(port53 >> 1) & 7" }
+
+[[device]]
+name = "gfx_hi_top"  # 640x400 monochrome: upper half from the B plane
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+planes = [0x0000]
+palette = "monopal"
+inputs = { plane_mask = "~(port53 >> 1) & 1" }
+
+[[device]]
+name = "gfx_hi_bottom"  # ... lower half from the R plane
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+planes = [0x4000]
+palette = "monopal"
+inputs = { plane_mask = "~(port53 >> 2) & 1" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+# no whole-screen blanking: a stopped CRTC hides only the text (software stops it
+# to show graphics alone); the text layer checks the CRTC itself
+inputs = { vsync = "vrtc" }
+layers = [
+  { device = "gfx_color", enable = "port31[3] && port31[4]" },
+  { device = "gfx_mono", enable = "port31[3] && !port31[4] && port31[0]" },
+  { device = "gfx_hi_top", enable = "port31[3] && !port31[4] && !port31[0]", y = 0, h = 200 },
+  { device = "gfx_hi_bottom", enable = "port31[3] && !port31[4] && !port31[0]", y = 200, h = 200 },
+  { device = "text", enable = "!port53[0]" },
+]

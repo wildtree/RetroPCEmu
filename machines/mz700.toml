@@ -1,0 +1,250 @@
+# Sharp MZ-700 (1982)
+#
+#   Z80 3.5MHz, 64KB RAM, 4KB monitor ROM (1Z-009A), 40x25 colour character display,
+#   memory-mapped 8255 (keyboard/cassette/vblank) + 8253 (sound and clock) at E000h,
+#   bank switching by OUT to ports E0h-E6h.
+#
+# Built only from generic parts. Hardware facts follow MAME's mz700 driver.
+
+[machine]
+name = "MZ-700"
+description = "Sharp MZ-700: Z80 3.5MHz, 40x25 colour text, 8253 sound"
+rom_dir = "../ROM/MZ-700"
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "Enter"]
+
+[clock.cpu]
+hz = 3546894          # 17.73447 MHz / 5
+
+[clock.pit0]
+hz = 886724           # 17.73447 MHz / 20 (sound)
+
+[clock.pit1]
+hz = 15611            # horizontal sync (17.73447 MHz / 2 / 568)
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "monitor"
+size = 0x1000
+file = "ipl.rom"
+
+[[region]]
+name = "vram"        # D000-D7FF characters, D800-DFFF colour attributes
+size = 0x1000
+
+[[region]]
+name = "font"        # 512 glyphs x 8 bytes (two character sets)
+size = 0x1000
+file = "font.rom"
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "io"          # Z80 I/O ports (only the bank switch ports are used)
+
+[[iospace]]
+name = "mmio"        # devices seen in memory at E000h-E0FFh
+
+# Bank state, written by OUT (E0h..E6h) with any data:
+#   bit0  0000-0FFF is RAM (else monitor ROM)
+#   bit1  D000-DFFF is RAM (else VRAM)
+#   bit2  E000-FFFF is RAM (else memory-mapped I/O)
+#   bit3  D000-FFFF locked out (E5h)
+[[latch]]
+name = "bank"
+reset = 0
+
+[[io]]
+space = "io"
+port = 0xE0
+write = "bank"
+value = "old | 1"
+
+[[io]]
+space = "io"
+port = 0xE1
+write = "bank"
+value = "old | 6"
+
+[[io]]
+space = "io"
+port = 0xE2
+write = "bank"
+value = "old & ~1"
+
+[[io]]
+space = "io"
+port = 0xE3
+write = "bank"
+value = "old[3] ? old : (old & ~6)"
+
+[[io]]
+space = "io"
+port = 0xE4
+write = "bank"
+value = "0"
+
+[[io]]
+space = "io"
+port = 0xE5
+write = "bank"
+value = "old | 8"
+
+[[io]]
+space = "io"
+port = 0xE6
+write = "bank"
+value = "old & ~8"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x0FFF]
+read = "monitor"
+when = "!bank[0]"
+comment = "monitor ROM (writes still reach RAM)"
+
+[[map]]
+space = "main"
+range = [0xD000, 0xDFFF]
+rw = "vram"
+when = "!bank[1]"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+rw = "none"
+when = "!bank[2] || bank[3]"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xE0FF]
+rw = "io:mmio"
+when = "!bank[2] && !bank[3]"
+comment = "8255 at E000, 8253 at E004, misc at E008"
+
+# ======================================================================= devices
+
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+inputs = { int = "pit_out2 && ppi_pc[2]" }   # 8253 counter 2, gated by 8255 PC2 (INTMSK)
+
+[[device]]
+name = "ppi"
+type = "i8255"
+sync = "none"
+io = { space = "mmio", base = 0x00 }
+# PB: keyboard columns. PC7 vblank, PC6 cursor-blink 556, PC5 cassette in, PC4 motor
+inputs = { pb = "kbd_cols", pc = "(vblank << 7) | (cursor_blink << 6) | (tape_rdata << 5) | (tape_sense << 4)" }
+outputs = { pa = "ppi_pa", pc = "ppi_pc" }
+
+[[device]]
+name = "cmt"            # data recorder: PC5 reads the pulses, PC1 writes them, PC4 senses PLAY/RECORD
+type = "pulse_tape"
+label = "Data recorder"
+inputs = { wdata = "ppi_pc[1]" }
+outputs = { rdata = "tape_rdata", sense = "tape_sense" }
+
+[[device]]
+name = "keyboard"
+type = "matrix_keyboard"
+rows = 10
+keymap = "mz700_keymap.toml"
+inputs = { row = "ppi_pa[3:0]" }
+outputs = { cols = "kbd_cols" }
+
+[[device]]
+name = "pit"
+type = "i8253"
+io = { space = "mmio", base = 0x04 }
+clocks = ["pit0", "pit1", ""]           # counter 2 counts counter 1's output
+audio = 0                               # counter 0 drives the speaker
+volume = 0.6
+inputs = { gate0 = "e008[0]", clk2 = "pit_out1" }
+outputs = { out1 = "pit_out1", out2 = "pit_out2" }
+
+# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick
+[[latch]]
+name = "e008"
+
+[[io]]
+space = "mmio"
+port = 0x08
+write = "e008"
+read = "tempo"
+
+[[device]]
+name = "tempo_osc"
+type = "periodic"
+hz = 34.5
+mode = "toggle"
+outputs = { out = "tempo" }
+
+[[device]]
+name = "cursor_osc"
+type = "periodic"
+hz = 1.5
+mode = "toggle"
+outputs = { out = "cursor_blink" }
+
+# ======================================================================= video
+
+[[device]]
+name = "timing"
+type = "video_timing"
+inputs = { line_hz = 15611, lines = 312, vblank_lines = 112 }
+outputs = { vblank = "vblank" }
+
+[[device]]
+name = "pal"
+type = "palette"     # colour code: bit0 blue, bit1 red, bit2 green
+entries = [0x000000, 0x0000FF, 0xFF0000, 0xFF00FF, 0x00FF00, 0x00FFFF, 0xFFFF00, 0xFFFFFF]
+
+[[device]]
+name = "text"
+type = "char_display"
+cols = 40
+rows = 25
+font = "font"
+chars = "vram"
+attrs = "vram"
+attrs_offset = 0x800
+palette = "pal"
+glyph = "code | (attr[7] << 8)"   # attribute bit 7 selects the second character set
+fg = "(attr >> 4) & 7"
+bg = "attr & 7"
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 320
+height = 200
+aspect = 1.3333
+inputs = { vsync = "vblank" }
+layers = [{ device = "text" }]

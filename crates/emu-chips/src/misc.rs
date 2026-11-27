@@ -1,0 +1,539 @@
+//! Small generic devices: priority interrupt controller, periodic timer, key matrix,
+//! kanji ROM port reader, beeper and a minimal 8251 USART.
+
+use emu_core::audio::StreamId;
+use emu_core::memory::RegionId;
+use emu_core::{key_code, BuildCtx, Ctx, DevId, Device, Freq, KeyCode, SigId, Time, SEC};
+
+// ---------------------------------------------------------------- priority_intc
+
+/// Priority interrupt controller in the style of the i8214 as used by NEC PCs.
+///
+/// inputs:  req0..req7 (rising edge latches a request), mask (bit n enables level n)
+/// outputs: int
+/// io reg 0 (write): level register. bit3 set = all levels, else levels < (v & 7) enabled.
+/// params:  vector_base (0), vector_step (2), clear_masked (true), ack_disables (true)
+pub struct PriorityIntc {
+    _reqs: Vec<SigId>,
+    mask: SigId,
+    out: SigId,
+    pending: u8,
+    level_en: u8,
+    base: u8,
+    step: u8,
+    clear_masked: bool,
+    ack_disables: bool,
+}
+
+impl PriorityIntc {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let mut reqs = vec![];
+        for i in 0..8 {
+            reqs.push(bc.input_listen(&format!("req{}", i), 0, i));
+        }
+        Ok(PriorityIntc {
+            _reqs: reqs,
+            mask: bc.input_listen("mask", 0xFF, 8),
+            out: bc.output("int"),
+            pending: 0,
+            level_en: 0,
+            base: bc.int("vector_base", 0) as u8,
+            step: bc.int("vector_step", 2) as i8 as u8,
+            clear_masked: bc.bool("clear_masked", true),
+            ack_disables: bc.bool("ack_disables", true),
+        })
+    }
+    fn active(&self, ctx: &Ctx) -> u8 {
+        self.pending & self.level_en & ctx.signal(self.mask) as u8
+    }
+    fn update(&self, ctx: &mut Ctx) {
+        let v = (self.active(ctx) != 0) as u32;
+        ctx.set_signal(self.out, v);
+    }
+}
+
+impl Device for PriorityIntc {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.pending = 0;
+        self.level_en = 0;
+        self.update(ctx);
+    }
+    fn io_write(&mut self, _reg: u32, v: u8, ctx: &mut Ctx) {
+        self.level_en = if v & 8 != 0 { 0xFF } else { !(0xFFu8.checked_shl((v & 7) as u32).unwrap_or(0)) };
+        self.update(ctx);
+    }
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input < 8 {
+            if value != 0 {
+                self.pending |= 1 << input;
+            }
+        } else if self.clear_masked {
+            self.pending &= value as u8;
+        }
+        self.update(ctx);
+    }
+    fn int_ack(&mut self, ctx: &mut Ctx) -> u8 {
+        let a = self.active(ctx);
+        if a == 0 {
+            return 0xFF;
+        }
+        let lvl = a.trailing_zeros() as u8;
+        self.pending &= !(1 << lvl);
+        if self.ack_disables {
+            self.level_en = 0;
+        }
+        self.update(ctx);
+        self.base.wrapping_add(lvl.wrapping_mul(self.step))
+    }
+    fn debug_state(&self) -> String {
+        format!("pending={:02X} level_en={:02X}", self.pending, self.level_en)
+    }
+}
+
+// ---------------------------------------------------------------- periodic
+
+/// Emits a pulse (or toggles) on `out` at a fixed rate. params: hz, mode = "pulse"|"toggle"
+pub struct Periodic {
+    id: DevId,
+    out: SigId,
+    period: Time,
+    toggle: bool,
+    level: bool,
+}
+
+impl Periodic {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let hz = bc.float("hz", 0.0);
+        if hz <= 0.0 {
+            return Err(format!("device '{}': periodic needs hz > 0", bc.name));
+        }
+        Ok(Periodic {
+            id: bc.id,
+            out: bc.output("out"),
+            period: (SEC as f64 / hz) as Time,
+            toggle: bc.str("mode") == Some("toggle"),
+            level: false,
+        })
+    }
+}
+
+impl Device for Periodic {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.level = false;
+        ctx.set_signal(self.out, 0);
+        ctx.schedule_in(self.id, 0, self.period);
+    }
+    fn on_event(&mut self, _tag: u32, ctx: &mut Ctx) {
+        if self.toggle {
+            self.level = !self.level;
+            ctx.set_signal(self.out, self.level as u32);
+        } else {
+            ctx.set_signal(self.out, 1);
+            ctx.set_signal(self.out, 0);
+        }
+        ctx.schedule_in(self.id, 0, self.period);
+    }
+}
+
+// ---------------------------------------------------------------- matrix_keyboard
+
+/// Keyboard matrix.
+///
+/// Read either through consecutive I/O ports (one row per port), or, when the `row`
+/// input is connected, by strobing: the selected row appears on the `cols` output
+/// (e.g. wired to a PPI input port).
+///
+/// params: rows (default 16), active_low (true), keymap = "file.toml"
+/// inputs: row (row number to present on `cols`)
+/// outputs: cols
+/// keymap file: `[keys]` table mapping W3C key codes to `[row, bit]` or a list of them.
+/// Optional `[chars]` table for character input with any host layout: character →
+/// "KeyName" or "Shift+KeyName", naming keys of `[keys]`. While such a character's
+/// host key is held, SHIFT (the positions of `ShiftLeft`) is forced on or off as
+/// the entry says, whatever the host's shift keys are doing.
+pub struct MatrixKeyboard {
+    rows: usize,
+    active_low: bool,
+    row_sig: Option<SigId>,
+    cols: SigId,
+    map: Vec<Vec<(u8, u8)>>, // KeyCode -> matrix positions
+    count: Vec<u8>,          // per matrix position: number of host keys holding it
+    chars: std::collections::HashMap<char, (Vec<(u8, u8)>, bool)>,
+    shift: Vec<(u8, u8)>,
+    /// host keys currently typing a character: (key, positions, shift)
+    held: Vec<(KeyCode, Vec<(u8, u8)>, bool)>,
+}
+
+impl MatrixKeyboard {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let rows = bc.int("rows", 16) as usize;
+        let mut map: Vec<Vec<(u8, u8)>> = vec![vec![]; 256];
+        let mut char_map = std::collections::HashMap::new();
+        let mut shift_pos = vec![];
+        if let Some(path) = bc.str("keymap").map(|s| s.to_string()) {
+            let text = String::from_utf8(bc.load_file(&path)?).map_err(|_| "keymap is not UTF-8".to_string())?;
+            let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
+            let keys = t.get("keys").and_then(|v| v.as_table()).ok_or_else(|| format!("{}: missing [keys]", path))?;
+            for (name, v) in keys {
+                let code = key_code(name).ok_or_else(|| format!("{}: unknown host key '{}'", path, name))?;
+                let arr = v.as_array().ok_or_else(|| format!("{}: '{}' must be [row, bit]", path, name))?;
+                let mut pos = vec![];
+                if arr.first().is_some_and(|x| x.is_array()) {
+                    for e in arr {
+                        let e = e.as_array().unwrap();
+                        pos.push((e[0].as_integer().unwrap_or(0) as u8, e[1].as_integer().unwrap_or(0) as u8));
+                    }
+                } else if arr.len() == 2 {
+                    pos.push((arr[0].as_integer().unwrap_or(0) as u8, arr[1].as_integer().unwrap_or(0) as u8));
+                }
+                for (r, b) in &pos {
+                    if *r as usize >= rows || *b > 7 {
+                        return Err(format!("{}: '{}' out of matrix range", path, name));
+                    }
+                }
+                map[code as usize] = pos;
+            }
+            if let Some(chars) = t.get("chars").and_then(|v| v.as_table()) {
+                let shift = key_code("ShiftLeft").map(|c| map[c as usize].clone()).unwrap_or_default();
+                for (ch, v) in chars {
+                    let mut it = ch.chars();
+                    let (Some(c), None) = (it.next(), it.next()) else {
+                        return Err(format!("{}: [chars] key '{}' must be one character", path, ch));
+                    };
+                    let spec = v.as_str().ok_or_else(|| format!("{}: [chars] '{}' must be \"Key\" or \"Shift+Key\"", path, ch))?;
+                    let (sh, name) = match spec.strip_prefix("Shift+") {
+                        Some(n) => (true, n),
+                        None => (false, spec),
+                    };
+                    let code = key_code(name).ok_or_else(|| format!("{}: [chars] '{}': unknown key '{}'", path, ch, name))?;
+                    let pos: Vec<(u8, u8)> = map[code as usize].iter().copied().filter(|p| !shift.contains(p)).collect();
+                    if pos.is_empty() {
+                        return Err(format!("{}: [chars] '{}': key '{}' is not in [keys]", path, ch, name));
+                    }
+                    char_map.insert(c, (pos, sh));
+                }
+                shift_pos = shift;
+                bc.w.char_input = true;
+            }
+        }
+        let row_sig = if bc.has_input("row") { Some(bc.input_listen("row", 0, 0)) } else { None };
+        Ok(MatrixKeyboard {
+            rows,
+            active_low: bc.bool("active_low", true),
+            row_sig,
+            cols: bc.output("cols"),
+            map,
+            count: vec![0; rows * 8],
+            chars: char_map,
+            shift: shift_pos,
+            held: vec![],
+        })
+    }
+
+    fn row_value(&self, r: usize) -> u8 {
+        if r >= self.rows {
+            return if self.active_low { 0xFF } else { 0 };
+        }
+        let mut v = 0u8;
+        for b in 0..8 {
+            if self.count[r * 8 + b] > 0 {
+                v |= 1 << b;
+            }
+        }
+        for (_, pos, _) in &self.held {
+            for &(pr, pb) in pos {
+                if pr as usize == r {
+                    v |= 1 << pb;
+                }
+            }
+        }
+        // the most recent character decides SHIFT
+        if let Some((_, _, sh)) = self.held.last() {
+            for &(pr, pb) in &self.shift {
+                if pr as usize == r {
+                    if *sh { v |= 1 << pb } else { v &= !(1 << pb) }
+                }
+            }
+        }
+        if self.active_low { !v } else { v }
+    }
+
+    fn update_cols(&self, ctx: &mut Ctx) {
+        if let Some(rs) = self.row_sig {
+            let v = self.row_value(ctx.signal(rs) as usize);
+            ctx.set_signal(self.cols, v as u32);
+        }
+    }
+}
+
+impl Device for MatrixKeyboard {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.count.iter_mut().for_each(|c| *c = 0);
+        self.held.clear();
+        self.update_cols(ctx);
+    }
+    fn io_regs(&self) -> u32 {
+        self.rows as u32
+    }
+    fn char_event(&mut self, key: KeyCode, ch: Option<char>, down: bool, ctx: &mut Ctx) -> bool {
+        if down {
+            let Some((pos, sh)) = ch.and_then(|c| self.chars.get(&c)).cloned() else { return false };
+            self.held.retain(|h| h.0 != key);
+            self.held.push((key, pos, sh));
+        } else {
+            let n = self.held.len();
+            self.held.retain(|h| h.0 != key);
+            if self.held.len() == n {
+                return false;
+            }
+        }
+        self.update_cols(ctx);
+        true
+    }
+    fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
+        self.row_value(reg as usize)
+    }
+    fn on_signal(&mut self, _input: u32, _value: u32, ctx: &mut Ctx) {
+        self.update_cols(ctx);
+    }
+    fn key_event(&mut self, key: KeyCode, down: bool, ctx: &mut Ctx) -> bool {
+        let Some(pos) = self.map.get(key as usize) else { return false };
+        if pos.is_empty() {
+            return false;
+        }
+        for &(r, b) in pos {
+            let c = &mut self.count[r as usize * 8 + b as usize];
+            *c = if down { c.saturating_add(1) } else { c.saturating_sub(1) };
+        }
+        self.update_cols(ctx);
+        true
+    }
+}
+
+// ---------------------------------------------------------------- kanji_rom
+
+/// Kanji ROM behind an address latch. reg0: write addr low / read odd byte,
+/// reg1: write addr high / read even byte. params: region, swap (false)
+pub struct KanjiRom {
+    region: RegionId,
+    addr: u16,
+    swap: bool,
+}
+
+impl KanjiRom {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(KanjiRom { region: bc.region("region")?, addr: 0, swap: bc.bool("swap", false) })
+    }
+}
+
+impl Device for KanjiRom {
+    fn io_regs(&self) -> u32 {
+        4
+    }
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        let rom = ctx.w.mem.region(self.region);
+        let base = (self.addr as usize * 2) % rom.len();
+        match (reg, self.swap) {
+            (0, false) | (1, true) => rom[base + 1],
+            (1, false) | (0, true) => rom[base],
+            _ => 0xFF,
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, _ctx: &mut Ctx) {
+        match reg {
+            0 => self.addr = (self.addr & 0xFF00) | v as u16,
+            1 => self.addr = (self.addr & 0x00FF) | ((v as u16) << 8),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- beeper
+
+/// Square-wave beeper. inputs: enable (gates the tone), direct (raw speaker level)
+/// params: freq (2400), rate (48000), volume
+pub struct Beeper {
+    stream: StreamId,
+    en_sig: SigId,
+    dir_sig: SigId,
+    enable: bool,
+    direct: bool,
+    phase: f32,
+    step: f32,
+}
+
+impl Beeper {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let rate = bc.float("rate", 48000.0);
+        let freq = bc.float("freq", 2400.0);
+        Ok(Beeper {
+            stream: bc.add_stream(Freq::from_hz(rate)),
+            en_sig: bc.input_listen("enable", 0, 0),
+            dir_sig: bc.input_listen("direct", 0, 1),
+            enable: false,
+            direct: false,
+            phase: 0.0,
+            step: (freq / rate) as f32,
+        })
+    }
+    fn render(&mut self, until: Time, ctx: &mut Ctx) {
+        let n = ctx.stream_due(self.stream, until);
+        for _ in 0..n {
+            let tone = self.enable && self.phase < 0.5;
+            let v = if tone || self.direct { 0.25 } else { 0.0 };
+            self.phase += self.step;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+            ctx.stream_push(self.stream, v, v);
+        }
+    }
+}
+
+impl Device for Beeper {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.enable = ctx.signal(self.en_sig) != 0;
+        self.direct = ctx.signal(self.dir_sig) != 0;
+    }
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
+        if input == 0 { self.enable = value != 0 } else { self.direct = value != 0 }
+    }
+    fn sound_update(&mut self, until: Time, ctx: &mut Ctx) {
+        self.render(until, ctx);
+    }
+}
+
+// ---------------------------------------------------------------- i8251
+
+/// Intel 8251 USART (asynchronous use).
+///
+/// regs:    0 = data, 1 = mode/command (w) / status (r)
+/// inputs:  rxd (a new byte each time the value changes; low 8 bits = data), dsr (default 1)
+/// outputs: rxrdy, txrdy, txd (changes once per transmitted byte; low 8 bits = data),
+///          rxen (receiver enabled)
+pub struct I8251 {
+    expect_mode: bool,
+    command: u8,
+    rx_data: u8,
+    rx_ready: bool,
+    overrun: bool,
+    tx_seq: u32,
+    rxrdy: SigId,
+    txrdy: SigId,
+    txd: SigId,
+    rxen: SigId,
+    dsr: SigId,
+}
+
+impl I8251 {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let s = I8251 {
+            expect_mode: true,
+            command: 0,
+            rx_data: 0,
+            rx_ready: false,
+            overrun: false,
+            tx_seq: 0,
+            rxrdy: bc.output("rxrdy"),
+            txrdy: bc.output("txrdy"),
+            txd: bc.output("txd"),
+            rxen: bc.output("rxen"),
+            dsr: bc.input("dsr", 1),
+        };
+        bc.input_listen("rxd", 0, 0);
+        Ok(s)
+    }
+    fn update(&self, ctx: &mut Ctx) {
+        ctx.set_signal(self.rxrdy, (self.rx_ready && self.command & 0x04 != 0) as u32);
+        ctx.set_signal(self.txrdy, (self.command & 0x01 != 0) as u32);
+        ctx.set_signal(self.rxen, (self.command & 0x04 != 0) as u32);
+    }
+}
+
+impl Device for I8251 {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.expect_mode = true;
+        self.command = 0;
+        self.rx_ready = false;
+        self.overrun = false;
+        self.update(ctx);
+    }
+    fn io_regs(&self) -> u32 {
+        2
+    }
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        if reg == 0 {
+            self.rx_ready = false;
+            self.update(ctx);
+            self.rx_data
+        } else {
+            0x01 | 0x04
+                | if self.rx_ready { 0x02 } else { 0 }
+                | if self.overrun { 0x10 } else { 0 }
+                | if ctx.signal(self.dsr) != 0 { 0x80 } else { 0 }
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if reg == 0 {
+            self.tx_seq = self.tx_seq.wrapping_add(1);
+            ctx.set_signal(self.txd, (self.tx_seq << 8) | v as u32);
+        } else if self.expect_mode {
+            self.expect_mode = false;
+        } else {
+            if v & 0x40 != 0 {
+                self.expect_mode = true;
+                self.command = 0;
+            } else {
+                self.command = v;
+                if v & 0x10 != 0 {
+                    self.overrun = false;
+                }
+            }
+            self.update(ctx);
+        }
+    }
+    fn on_signal(&mut self, _input: u32, value: u32, ctx: &mut Ctx) {
+        if self.command & 0x04 == 0 {
+            return; // receiver disabled: the byte is lost
+        }
+        if self.rx_ready {
+            self.overrun = true;
+        }
+        self.rx_data = value as u8;
+        self.rx_ready = true;
+        self.update(ctx);
+    }
+}
+
+// ---------------------------------------------------------------- joystick
+
+/// A host gamepad as the machine's joystick. Wire `state` into whatever reads the
+/// joystick (a PSG I/O port, a PPI...) with expressions, e.g. active-low 4 bits:
+/// `porta = "~joy & 0x0F"`.
+///
+/// params:  pad (host gamepad number, 0 = first)
+/// outputs: state: bit 0 up, 1 down, 2 left, 3 right, 4.. buttons A, B, X, Y, L, R,
+///          Select, Start (1 = pressed)
+pub struct Joystick {
+    pad: u32,
+    out: SigId,
+}
+
+impl Joystick {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        bc.w.joysticks += 1;
+        Ok(Joystick { pad: bc.int("pad", 0) as u32, out: bc.output("state") })
+    }
+}
+
+impl Device for Joystick {
+    fn pad_event(&mut self, pad: u32, state: u32, ctx: &mut Ctx) -> bool {
+        if pad != self.pad {
+            return false;
+        }
+        ctx.set_signal(self.out, state);
+        true
+    }
+}

@@ -1,0 +1,50 @@
+# HAL Laboratory programmable character generators, as a sub-assembly:
+#   PCG-8100 (PC-8001, 128 characters 80h-FFh)
+#   PCG-8200 (PC-8001mkII) / PCG-8800 (PC-8801): 256 characters, PCG-8100 compatible
+#
+# Ports (write): 00h pattern data, 01h address low, 02h control (address high, write
+# strobe, copy from ROM, sound key-on), 03h code range (256-character models),
+# 0Ch-0Fh 8253 (three square-wave channels, 3.9936MHz).
+#
+# Use from a machine definition:
+#   [[module]]
+#   file = "parts/pcg.toml"
+#   prefix = "pcg"
+#   connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
+#
+#   host_io  the machine's I/O space
+#   cgrom    2KB address space with the machine's character ROM at 0
+#   cgfont   2KB address space the text screen reads its glyphs from (font_space);
+#            this module maps its pattern RAM over it while a PCG is fitted
+#   model    0 = none, 1 = PCG-8100, 2 = PCG-8200/8800 (a [[switch]] of the machine)
+
+[clock.pit]
+hz = 3993600          # 15.9744MHz / 4
+
+[[region]]
+name = "font"
+size = 0x800
+
+[[device]]
+name = "pcg"
+type = "pcg8100"
+font = "font"
+cg_space = "cgrom"
+io = { space = "host_io", base = 0x00, count = 4, dir = "w" }
+inputs = { chars256 = "model >= 2" }
+outputs = { ctrl = "ctrl" }
+
+[[device]]
+name = "pit"
+type = "i8253"
+clocks = ["pit", "pit", "pit"]
+io = { space = "host_io", base = 0x0C, dir = "w" }
+audio = [0, 1, 2]
+volume = 0.5
+inputs = { sound0 = "model != 0 && ctrl[3]", sound1 = "model != 0 && ctrl[6]", sound2 = "model != 0 && ctrl[7]" }
+
+[[map]]
+space = "cgfont"
+range = [0x000, 0x7FF]
+read = "font"
+when = "model != 0"

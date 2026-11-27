@@ -1,0 +1,203 @@
+//! D88 floppy image format (the de-facto standard for Japanese PCs), plus raw
+//! sector dumps (.2d etc.) converted on load.
+
+#[derive(Clone, Debug)]
+pub struct Sector {
+    pub c: u8,
+    pub h: u8,
+    pub r: u8,
+    pub n: u8,
+    /// 0x00 = MFM (double density), 0x40 = FM (single density)
+    pub density: u8,
+    pub deleted: bool,
+    /// FDC status recorded in the image (0 = OK, 0xB0 = data CRC error, ...)
+    pub status: u8,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    pub sectors: Vec<Sector>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Disk {
+    pub name: String,
+    pub write_protect: bool,
+    pub media: u8,
+    pub tracks: Vec<Track>,
+    pub dirty: bool,
+}
+
+pub const MAX_TRACKS: usize = 164;
+
+fn rd16(b: &[u8], o: usize) -> usize {
+    b[o] as usize | (b[o + 1] as usize) << 8
+}
+fn rd32(b: &[u8], o: usize) -> usize {
+    rd16(b, o) | rd16(b, o + 2) << 16
+}
+
+impl Disk {
+    pub fn blank(media: u8) -> Disk {
+        Disk { name: String::new(), write_protect: false, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false }
+    }
+
+    /// Parse every disk in a (possibly multi-disk) D88 file.
+    pub fn parse_d88(data: &[u8]) -> Result<Vec<Disk>, String> {
+        let mut disks = vec![];
+        let mut pos = 0;
+        while pos + 0x2B0 <= data.len() {
+            let img = &data[pos..];
+            let size = rd32(img, 0x1C);
+            if size < 0x2A0 || size > img.len() {
+                if disks.is_empty() {
+                    return Err("not a D88 image".into());
+                }
+                break;
+            }
+            let img = &img[..size];
+            let name_end = img[..17].iter().position(|&b| b == 0).unwrap_or(17);
+            let name = String::from_utf8_lossy(&img[..name_end]).to_string();
+            let mut disk = Disk::blank(img[0x1B]);
+            disk.name = name;
+            disk.write_protect = img[0x1A] & 0x10 != 0;
+            // the first track offset tells us how big the track table really is
+            let mut ntracks = MAX_TRACKS;
+            for t in 0..MAX_TRACKS {
+                let off = rd32(img, 0x20 + t * 4);
+                if off != 0 && off < 0x20 + MAX_TRACKS * 4 {
+                    ntracks = ntracks.min((off - 0x20) / 4);
+                }
+            }
+            for t in 0..ntracks {
+                let mut off = rd32(img, 0x20 + t * 4);
+                if off == 0 || off >= size {
+                    continue;
+                }
+                let mut track = Track::default();
+                let mut remaining = None;
+                while off + 16 <= size {
+                    let h = &img[off..off + 16];
+                    let nsec = rd16(h, 4);
+                    let left = *remaining.get_or_insert(nsec);
+                    if left == 0 {
+                        break;
+                    }
+                    let len = rd16(h, 0x0E);
+                    if off + 16 + len > size {
+                        break;
+                    }
+                    track.sectors.push(Sector {
+                        c: h[0],
+                        h: h[1],
+                        r: h[2],
+                        n: h[3],
+                        density: h[6],
+                        deleted: h[7] != 0,
+                        status: h[8],
+                        data: img[off + 16..off + 16 + len].to_vec(),
+                    });
+                    off += 16 + len;
+                    remaining = Some(left - 1);
+                }
+                disk.tracks[t] = track;
+            }
+            disks.push(disk);
+            pos += size;
+        }
+        if disks.is_empty() {
+            return Err("not a D88 image".into());
+        }
+        Ok(disks)
+    }
+
+    /// Raw sector dump: guess geometry from the size (PC-88 2D: 40x2x16x256).
+    pub fn parse_raw(data: &[u8]) -> Option<Disk> {
+        let (cyl, heads, secs, size, media) = match data.len() {
+            327_680 => (40, 2, 16, 256, 0x00),
+            655_360 => (80, 2, 16, 256, 0x10),
+            1_261_568 => (77, 2, 8, 1024, 0x20),
+            _ => return None,
+        };
+        let n = match size {
+            128 => 0,
+            256 => 1,
+            512 => 2,
+            _ => 3,
+        };
+        let mut disk = Disk::blank(media);
+        let mut off = 0;
+        for c in 0..cyl {
+            for h in 0..heads {
+                let t = &mut disk.tracks[c * heads + h];
+                for r in 1..=secs {
+                    t.sectors.push(Sector {
+                        c: c as u8,
+                        h: h as u8,
+                        r: r as u8,
+                        n,
+                        density: 0,
+                        deleted: false,
+                        status: 0,
+                        data: data[off..off + size].to_vec(),
+                    });
+                    off += size;
+                }
+            }
+        }
+        Some(disk)
+    }
+
+    pub fn load(data: &[u8]) -> Result<Vec<Disk>, String> {
+        match Disk::parse_d88(data) {
+            Ok(d) => Ok(d),
+            Err(e) => Disk::parse_raw(data).map(|d| vec![d]).ok_or(e),
+        }
+    }
+
+    /// Plain sector dump (tracks in order, sectors sorted by R) for raw-format images.
+    pub fn to_raw(&self) -> Vec<u8> {
+        let mut out = vec![];
+        for t in &self.tracks {
+            let mut secs: Vec<&Sector> = t.sectors.iter().collect();
+            secs.sort_by_key(|s| s.r);
+            for s in secs {
+                out.extend_from_slice(&s.data);
+            }
+        }
+        out
+    }
+
+    pub fn to_d88(&self) -> Vec<u8> {
+        let mut out = vec![0u8; 0x20 + MAX_TRACKS * 4];
+        let nb = self.name.as_bytes();
+        out[..nb.len().min(16)].copy_from_slice(&nb[..nb.len().min(16)]);
+        out[0x1A] = if self.write_protect { 0x10 } else { 0 };
+        out[0x1B] = self.media;
+        for (t, track) in self.tracks.iter().enumerate() {
+            if track.sectors.is_empty() {
+                continue;
+            }
+            let off = out.len() as u32;
+            out[0x20 + t * 4..0x24 + t * 4].copy_from_slice(&off.to_le_bytes());
+            for s in &track.sectors {
+                let mut h = [0u8; 16];
+                h[0] = s.c;
+                h[1] = s.h;
+                h[2] = s.r;
+                h[3] = s.n;
+                h[4..6].copy_from_slice(&(track.sectors.len() as u16).to_le_bytes());
+                h[6] = s.density;
+                h[7] = if s.deleted { 0x10 } else { 0 };
+                h[8] = s.status;
+                h[0x0E..0x10].copy_from_slice(&(s.data.len() as u16).to_le_bytes());
+                out.extend_from_slice(&h);
+                out.extend_from_slice(&s.data);
+            }
+        }
+        let size = out.len() as u32;
+        out[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+        out
+    }
+}

@@ -1,0 +1,45 @@
+//! Generic chip library. Nothing in here knows which machine it is part of; every
+//! machine-specific detail comes from the definition file (ports, wiring, parameters).
+
+pub mod crtc;
+pub mod d88;
+pub mod i8253;
+pub mod i8255;
+pub mod misc;
+pub mod pc6001;
+pub mod pcg;
+pub mod upd1990;
+pub mod tape;
+pub mod upd765;
+pub mod video;
+pub mod ym2203;
+
+use emu_core::Registry;
+
+pub fn register(reg: &mut Registry) {
+    reg.add("i8255", "Intel 8255 programmable peripheral interface", |bc| Ok(Box::new(i8255::I8255::new(bc)?)));
+    reg.add("i8251", "Intel 8251 USART", |bc| Ok(Box::new(misc::I8251::new(bc)?)));
+    reg.add("i8257", "Intel 8257 DMA controller (register model)", |bc| Ok(Box::new(crtc::I8257::new(bc)?)));
+    reg.add("upd3301", "NEC uPD3301 CRT controller + frame timing", |bc| Ok(Box::new(crtc::Upd3301::new(bc)?)));
+    reg.add("upd765", "NEC uPD765A floppy disk controller with D88 drives", |bc| Ok(Box::new(upd765::Upd765::new(bc)?)));
+    reg.add("upd1990", "NEC uPD1990A calendar clock", |bc| Ok(Box::new(upd1990::Upd1990::new(bc)?)));
+    reg.add("ym2203", "Yamaha YM2203 OPN (FM + SSG)", |bc| Ok(Box::new(ym2203::Ym2203::new(bc)?)));
+    reg.add("priority_intc", "Priority interrupt controller (i8214 style)", |bc| Ok(Box::new(misc::PriorityIntc::new(bc)?)));
+    reg.add("periodic", "Periodic pulse generator", |bc| Ok(Box::new(misc::Periodic::new(bc)?)));
+    reg.add("matrix_keyboard", "Keyboard matrix scanned through I/O ports", |bc| Ok(Box::new(misc::MatrixKeyboard::new(bc)?)));
+    reg.add("pcg8100", "PCG-8100/8200/8800 programmable character generator", |bc| Ok(Box::new(pcg::Pcg::new(bc)?)));
+    reg.add("p6_sub", "PC-6001 sub-CPU (keyboard, cassette) and interrupt logic", |bc| Ok(Box::new(pc6001::P6Sub::new(bc)?)));
+    reg.add("p6_video", "PC-6001mkII screen", |bc| Ok(Box::new(pc6001::P6Video::new(bc)?)));
+    reg.add("joystick", "Host gamepad as a joystick port", |bc| Ok(Box::new(misc::Joystick::new(bc)?)));
+    reg.add("kanji_rom", "Kanji ROM behind an address latch", |bc| Ok(Box::new(misc::KanjiRom::new(bc)?)));
+    reg.add("beeper", "Square-wave beeper", |bc| Ok(Box::new(misc::Beeper::new(bc)?)));
+    reg.add("i8253", "Intel 8253/8254 interval timer", |bc| Ok(Box::new(i8253::I8253::new(bc)?)));
+    reg.add("screen", "Virtual display: composites layer devices", |bc| Ok(Box::new(video::Screen::new(bc)?)));
+    reg.add("palette", "Colour table from signals/expressions", |bc| Ok(Box::new(video::Palette::new(bc)?)));
+    reg.add("bitplane", "Planar or packed bitmap layer", |bc| Ok(Box::new(video::Bitplane::new(bc)?)));
+    reg.add("char_display", "Character-cell text layer (VRAM + attributes + font)", |bc| Ok(Box::new(video::CharDisplay::new(bc)?)));
+    reg.add("upd3301_text", "uPD3301 text layer (rows with attribute pairs via DMA)", |bc| Ok(Box::new(video::Upd3301Text::new(bc)?)));
+    reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
+    reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));
+    reg.add("video_timing", "Frame timing generator (vblank)", |bc| Ok(Box::new(video::VideoTiming::new(bc)?)));
+}

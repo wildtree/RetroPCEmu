@@ -1,0 +1,811 @@
+//! NEC uPD765A floppy disk controller (non-DMA / polled mode) with D88 drives.
+//!
+//! regs:    0 = main status (r), 1 = data (r/w), 2 = terminal count (r or w pulses TC),
+//!          3 = motor control (w: bit n = drive n motor)
+//! outputs: int
+//! params:  drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
+//!          sector_gap_us (100), gap3 (32: gap after each data field when a read runs past
+//!          the end of a sector and the raw track bytes have to be synthesized)
+
+use crate::d88::Disk;
+use emu_core::{MediaCmd, MediaInfo, MediaKind, MediaStatus};
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, US};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Phase {
+    Idle,
+    Command,
+    ExecRead,
+    ExecWrite,
+    ExecFormat,
+    Result,
+}
+
+#[derive(Default)]
+struct Drive {
+    disks: Vec<Disk>,
+    cur: usize,
+    name: String,
+    pcn: u8,
+    index: usize,
+    ready_changed: bool,
+    /// loaded from a raw sector dump: save back in the same format
+    raw: bool,
+    activity: u64,
+}
+
+impl Drive {
+    fn disk(&self) -> Option<&Disk> {
+        self.disks.get(self.cur)
+    }
+    fn disk_mut(&mut self) -> Option<&mut Disk> {
+        self.disks.get_mut(self.cur)
+    }
+}
+
+pub struct Upd765 {
+    id: DevId,
+    int_out: SigId,
+    drives: Vec<Drive>,
+    prefix: String,
+    phase: Phase,
+    cmd: [u8; 9],
+    cmd_len: usize,
+    cmd_pos: usize,
+    result: Vec<u8>,
+    res_pos: usize,
+    buf: Vec<u8>,
+    buf_pos: usize,
+    data_ready: bool,
+    seek_status: Vec<Option<u8>>,
+    // current transfer
+    us: usize,
+    hd: u8,
+    c: u8,
+    h: u8,
+    r: u8,
+    n: u8,
+    eot: u8,
+    st1: u8,
+    st2: u8,
+    sec_index: Option<usize>,
+    /// READ DIAGNOSTIC: physical sector position from the index hole
+    diag_pos: Option<usize>,
+    stop_after: bool,
+    tc: bool,
+    byte_time: Time,
+    gap_time: Time,
+    gap3: usize,
+    int: bool,
+}
+
+const EV_BYTE: u32 = 0;
+const EV_NEXT_SECTOR: u32 = 1;
+
+fn cmd_len(c: u8) -> usize {
+    match c & 0x1F {
+        0x02 | 0x05 | 0x06 | 0x09 | 0x0C | 0x11 | 0x19 | 0x1D => 9,
+        0x03 | 0x0F => 3,
+        0x04 | 0x07 | 0x0A => 2,
+        0x0D => 6,
+        _ => 1,
+    }
+}
+
+/// Raw MFM bytes of a track starting at the data field of physical sector `si`, as a
+/// standard (IBM System/34 style) format would lay them out. D88 images keep neither
+/// gaps nor CRCs, so the layout follows M88 (whose READ DIAGNOSTIC copy protections
+/// are known to pass): gap 3 of `gap3` x 4Eh and the CRC positions filled with 4Eh.
+fn raw_track_from(secs: &[crate::d88::Sector], si: usize, len: usize, gap3: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len + 512);
+    let mut k = si;
+    let mut first = true;
+    while out.len() < len && !secs.is_empty() {
+        let s = &secs[k % secs.len()];
+        if !first {
+            if k % secs.len() == 0 {
+                // index: gap 4a, sync, index mark, gap 1
+                out.extend(std::iter::repeat_n(0x4E, 80));
+                out.extend(std::iter::repeat_n(0x00, 12));
+                out.extend_from_slice(&[0xC2, 0xC2, 0xC2, 0xFC]);
+                out.extend(std::iter::repeat_n(0x4E, 50));
+            }
+            // ID field: sync, A1 A1 A1 FE C H R N, CRC (filler), gap 2
+            out.extend(std::iter::repeat_n(0x00, 12));
+            out.extend_from_slice(&[0xA1, 0xA1, 0xA1, 0xFE, s.c, s.h, s.r, s.n]);
+            out.extend(std::iter::repeat_n(0x4E, 2 + 22));
+            // data field: sync, A1 A1 A1 FB/F8
+            out.extend(std::iter::repeat_n(0x00, 12));
+            out.extend_from_slice(&[0xA1, 0xA1, 0xA1, if s.deleted { 0xF8 } else { 0xFB }]);
+        }
+        first = false;
+        out.extend_from_slice(&s.data);
+        // data CRC (filler) and gap 3
+        out.extend(std::iter::repeat_n(0x4E, 2 + gap3));
+        k += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+impl Upd765 {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let n = bc.int("drives", 2).clamp(1, 4) as usize;
+        let mut drives = vec![];
+        for _ in 0..n {
+            drives.push(Drive::default());
+        }
+        Ok(Upd765 {
+            id: bc.id,
+            int_out: bc.output("int"),
+            drives,
+            prefix: bc.str("slot_prefix").unwrap_or("fdd").to_string(),
+            phase: Phase::Idle,
+            cmd: [0; 9],
+            cmd_len: 0,
+            cmd_pos: 0,
+            result: vec![],
+            res_pos: 0,
+            buf: vec![],
+            buf_pos: 0,
+            data_ready: false,
+            seek_status: vec![None; 4],
+            us: 0,
+            hd: 0,
+            c: 0,
+            h: 0,
+            r: 0,
+            n: 0,
+            eot: 0,
+            st1: 0,
+            st2: 0,
+            sec_index: None,
+            diag_pos: None,
+            stop_after: false,
+            tc: false,
+            byte_time: (bc.float("byte_us", 0.0) * US as f64) as Time,
+            gap_time: (bc.float("sector_gap_us", 100.0) * US as f64) as Time,
+            gap3: bc.int("gap3", 32) as usize,
+            int: false,
+        })
+    }
+
+    fn set_int(&mut self, v: bool, ctx: &mut Ctx) {
+        self.int = v;
+        ctx.set_signal(self.int_out, v as u32);
+    }
+
+    fn ready(&self, us: usize) -> bool {
+        self.drives.get(us).is_some_and(|d| d.disk().is_some())
+    }
+
+    fn st0_base(&self) -> u8 {
+        (self.hd << 2) | self.us as u8
+    }
+
+    fn msr(&self) -> u8 {
+        let busy: u8 = 0;
+        match self.phase {
+            Phase::Idle => 0x80 | busy,
+            Phase::Command => 0x90 | busy,
+            Phase::ExecRead => 0x30 | if self.data_ready { 0xC0 } else { 0 },
+            Phase::ExecWrite | Phase::ExecFormat => 0x30 | if self.data_ready { 0x80 } else { 0 },
+            Phase::Result => 0xD0,
+        }
+    }
+
+    fn finish(&mut self, res: Vec<u8>, ctx: &mut Ctx) {
+        ctx.cancel(self.id, EV_BYTE);
+        ctx.cancel(self.id, EV_NEXT_SECTOR);
+        self.result = res;
+        self.res_pos = 0;
+        self.data_ready = false;
+        if self.result.is_empty() {
+            self.phase = Phase::Idle;
+        } else {
+            self.phase = Phase::Result;
+            self.set_int(true, ctx);
+        }
+    }
+
+    fn rw_result(&mut self, st0: u8, ctx: &mut Ctx) {
+        let res = vec![st0 | self.st0_base(), self.st1, self.st2, self.c, self.h, self.r, self.n];
+        self.finish(res, ctx);
+    }
+
+    fn track_index(&self) -> usize {
+        self.drives[self.us].pcn as usize * 2 + self.hd as usize
+    }
+
+    /// Locate the sector (C,H,R,N) on the current track.
+    fn find_sector(&mut self) -> Option<usize> {
+        let mf = self.cmd[0] & 0x40 != 0;
+        let t = self.track_index();
+        let (c, h, r, n) = (self.c, self.h, self.r, self.n);
+        let d = self.drives[self.us].disk()?;
+        let track = d.tracks.get(t)?;
+        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && ((s.density & 0x40 == 0) == mf))
+    }
+
+    fn start_rw(&mut self, write: bool, ctx: &mut Ctx) {
+        self.us = (self.cmd[1] & 3) as usize;
+        self.hd = (self.cmd[1] >> 2) & 1;
+        self.c = self.cmd[2];
+        self.h = self.cmd[3];
+        self.r = self.cmd[4];
+        self.n = self.cmd[5];
+        self.eot = self.cmd[6];
+        self.st1 = 0;
+        self.st2 = 0;
+        self.tc = false;
+        self.stop_after = false;
+        // READ DIAGNOSTIC reads physical sectors from the index regardless of their IDs
+        self.diag_pos = if self.cmd[0] & 0x1F == 0x02 { Some(0) } else { None };
+        if !self.ready(self.us) {
+            self.rw_result(0x48, ctx);
+            return;
+        }
+        if write && self.drives[self.us].disk().is_some_and(|d| d.write_protect) {
+            self.st1 = 0x02;
+            self.rw_result(0x40, ctx);
+            return;
+        }
+        self.load_sector(write, ctx);
+    }
+
+    fn load_sector(&mut self, write: bool, ctx: &mut Ctx) {
+        let found = match self.diag_pos {
+            Some(p) => {
+                let t = self.track_index();
+                let track = self.drives[self.us].disk().and_then(|d| d.tracks.get(t));
+                match track.and_then(|tr| tr.sectors.get(p)) {
+                    Some(sec) => {
+                        // as M88 reports it: ND unless the first sector is R=1 of the
+                        // requested size; a size different from N also fails the data
+                        // CRC (DE, DD). The data is transferred regardless.
+                        if p == 0 && (sec.r != 1 || sec.n != self.n) {
+                            self.st1 |= 0x04;
+                        }
+                        if sec.n != self.n {
+                            self.st1 |= 0x20;
+                            self.st2 |= 0x20;
+                        }
+                        Some(p)
+                    }
+                    None => None,
+                }
+            }
+            None => self.find_sector(),
+        };
+        let Some(si) = found else {
+            let empty = self.drives[self.us].disk().and_then(|d| d.tracks.get(self.track_index())).is_none_or(|t| t.sectors.is_empty());
+            self.st1 |= if empty { 0x01 } else { 0x04 };
+            self.rw_result(0x40, ctx);
+            return;
+        };
+        self.sec_index = Some(si);
+        self.drives[self.us].activity += 1;
+        let t = self.track_index();
+        let sec = &self.drives[self.us].disk().unwrap().tracks[t].sectors[si];
+        let len = if self.n == 0 { self.cmd[8] as usize } else { 128usize << self.n.min(7) };
+        let read_cmd = self.cmd[0] & 0x1F;
+        if !write {
+            let want_deleted = read_cmd == 0x0C;
+            if sec.deleted != want_deleted && self.diag_pos.is_none() {
+                self.st2 |= 0x40; // control mark
+                if self.cmd[0] & 0x20 != 0 {
+                    // SK: skip this sector
+                    self.advance(write, ctx);
+                    return;
+                }
+                self.stop_after = true;
+            }
+            if sec.status == 0xB0 || sec.status == 0xA0 {
+                self.st1 |= 0x20;
+                if sec.status == 0xB0 {
+                    self.st2 |= 0x20;
+                }
+                // READ DIAGNOSTIC reports CRC errors but keeps going
+                if self.diag_pos.is_none() {
+                    self.stop_after = true;
+                }
+            }
+            if sec.deleted && self.diag_pos.is_some() {
+                self.st2 |= 0x40;
+            }
+            let data = if len > sec.data.len() {
+                // the read runs past this sector: continue with the raw track bytes
+                // (CRC, gap, next ID field, ...). READ DATA then fails the data CRC;
+                // READ DIAGNOSTIC just keeps transferring.
+                if self.diag_pos.is_none() {
+                    self.st1 |= 0x20;
+                    self.st2 |= 0x20;
+                    self.stop_after = true;
+                }
+                raw_track_from(&self.drives[self.us].disk().unwrap().tracks[t].sectors, si, len, self.gap3)
+            } else {
+                sec.data[..len].to_vec()
+            };
+            self.buf = data;
+            self.phase = Phase::ExecRead;
+        } else {
+            self.buf = vec![0; len.min(sec.data.len().max(len))];
+            self.phase = Phase::ExecWrite;
+        }
+        self.buf_pos = 0;
+        self.byte_ready(ctx);
+    }
+
+    fn byte_ready(&mut self, ctx: &mut Ctx) {
+        if self.byte_time == 0 {
+            self.data_ready = true;
+            self.set_int(true, ctx);
+        } else {
+            self.data_ready = false;
+            ctx.schedule_in(self.id, EV_BYTE, self.byte_time);
+        }
+    }
+
+    fn sector_done(&mut self, write: bool, ctx: &mut Ctx) {
+        if write {
+            let t = self.track_index();
+            let si = self.sec_index.unwrap();
+            let buf = std::mem::take(&mut self.buf);
+            let us = self.us;
+            if let Some(d) = self.drives[us].disk_mut() {
+                let s = &mut d.tracks[t].sectors[si];
+                let n = buf.len().min(s.data.len());
+                s.data[..n].copy_from_slice(&buf[..n]);
+                s.deleted = self.cmd[0] & 0x1F == 0x09;
+                d.dirty = true;
+            }
+        }
+        self.data_ready = false;
+        self.set_int(false, ctx);
+        if self.tc {
+            self.end_normal(ctx);
+        } else if self.stop_after {
+            // error: the result reports the sector that failed
+            self.rw_result(0x40, ctx);
+        } else {
+            // wait for the gap: TC normally arrives first
+            ctx.schedule_in(self.id, EV_NEXT_SECTOR, self.gap_time);
+        }
+    }
+
+    fn next_chrn(&mut self) {
+        let mt = self.cmd[0] & 0x80 != 0;
+        if self.r == self.eot {
+            self.r = 1;
+            if mt && self.h & 1 == 0 {
+                self.h ^= 1;
+                self.hd ^= 1;
+            } else {
+                if mt {
+                    self.h ^= 1;
+                    self.hd ^= 1;
+                }
+                self.c = self.c.wrapping_add(1);
+            }
+        } else {
+            self.r = self.r.wrapping_add(1);
+        }
+    }
+
+    fn end_normal(&mut self, ctx: &mut Ctx) {
+        self.next_chrn();
+        self.rw_result(0x00, ctx);
+    }
+
+    fn advance(&mut self, write: bool, ctx: &mut Ctx) {
+        let mt = self.cmd[0] & 0x80 != 0;
+        if self.r == self.eot {
+            if mt && self.hd == 0 {
+                self.hd = 1;
+                self.h ^= 1;
+                self.r = 1;
+            } else {
+                // ran off the end of the cylinder without TC
+                self.st1 |= 0x80;
+                self.next_chrn();
+                self.rw_result(0x40, ctx);
+                return;
+            }
+        } else {
+            self.r = self.r.wrapping_add(1);
+        }
+        if let Some(p) = &mut self.diag_pos {
+            *p += 1;
+        }
+        self.load_sector(write, ctx);
+    }
+
+    fn execute(&mut self, ctx: &mut Ctx) {
+        let us = (self.cmd[1] & 3) as usize;
+        match self.cmd[0] & 0x1F {
+            0x03 => self.finish(vec![], ctx), // SPECIFY
+            0x04 => {
+                // SENSE DRIVE STATUS
+                let hd = (self.cmd[1] >> 2) & 1;
+                let mut st3 = 0x08 | (hd << 2) | us as u8;
+                if let Some(d) = self.drives.get(us) {
+                    if let Some(disk) = d.disk() {
+                        st3 |= 0x20;
+                        if disk.write_protect {
+                            st3 |= 0x40;
+                        }
+                    }
+                    if d.pcn == 0 {
+                        st3 |= 0x10;
+                    }
+                }
+                self.finish(vec![st3], ctx);
+            }
+            0x05 | 0x09 => self.start_rw(true, ctx),
+            0x02 | 0x06 | 0x0C => self.start_rw(false, ctx),
+            0x07 | 0x0F => {
+                // RECALIBRATE / SEEK
+                let ncn = if self.cmd[0] & 0x1F == 0x07 { 0 } else { self.cmd[2] };
+                let mut st0 = 0x20 | us as u8;
+                if let Some(d) = self.drives.get_mut(us) {
+                    d.pcn = ncn.min(83);
+                    if d.disk().is_none() {
+                        st0 |= 0x48;
+                    }
+                } else {
+                    st0 |= 0x50;
+                }
+                self.seek_status[us] = Some(st0);
+                self.phase = Phase::Idle;
+                self.set_int(true, ctx);
+            }
+            0x08 => {
+                // SENSE INTERRUPT STATUS
+                let mut res = vec![0x80];
+                for i in 0..4 {
+                    if let Some(st0) = self.seek_status[i].take() {
+                        res = vec![st0, self.drives.get(i).map(|d| d.pcn).unwrap_or(0)];
+                        break;
+                    }
+                    if self.drives.get(i).is_some_and(|d| d.ready_changed) {
+                        self.drives[i].ready_changed = false;
+                        res = vec![0xC0 | i as u8, self.drives[i].pcn];
+                        break;
+                    }
+                }
+                self.set_int(false, ctx);
+                self.result = res;
+                self.res_pos = 0;
+                self.phase = Phase::Result;
+            }
+            0x0A => {
+                // READ ID
+                self.us = us;
+                self.hd = (self.cmd[1] >> 2) & 1;
+                self.st1 = 0;
+                self.st2 = 0;
+                if !self.ready(us) {
+                    self.rw_result(0x48, ctx);
+                    return;
+                }
+                let t = self.track_index();
+                let mf = self.cmd[0] & 0x40 != 0;
+                let drive = &mut self.drives[us];
+                let secs: Vec<(u8, u8, u8, u8)> = drive.disk().unwrap().tracks[t]
+                    .sectors
+                    .iter()
+                    .filter(|s| (s.density & 0x40 == 0) == mf)
+                    .map(|s| (s.c, s.h, s.r, s.n))
+                    .collect();
+                if secs.is_empty() {
+                    self.st1 = 0x01;
+                    self.rw_result(0x40, ctx);
+                    return;
+                }
+                drive.index = (drive.index + 1) % secs.len();
+                let (c, h, r, n) = secs[drive.index];
+                self.c = c;
+                self.h = h;
+                self.r = r;
+                self.n = n;
+                self.rw_result(0x00, ctx);
+            }
+            0x0D => {
+                // FORMAT TRACK: collect 4 bytes (C,H,R,N) per sector
+                self.us = us;
+                self.hd = (self.cmd[1] >> 2) & 1;
+                self.st1 = 0;
+                self.st2 = 0;
+                if !self.ready(us) {
+                    self.rw_result(0x48, ctx);
+                    return;
+                }
+                if self.drives[us].disk().is_some_and(|d| d.write_protect) {
+                    self.st1 = 0x02;
+                    self.rw_result(0x40, ctx);
+                    return;
+                }
+                self.buf = vec![0; self.cmd[3] as usize * 4];
+                self.buf_pos = 0;
+                self.phase = Phase::ExecFormat;
+                self.tc = false;
+                self.byte_ready(ctx);
+            }
+            _ => {
+                self.result = vec![0x80];
+                self.res_pos = 0;
+                self.phase = Phase::Result;
+            }
+        }
+    }
+
+    fn format_done(&mut self, ctx: &mut Ctx) {
+        let n = self.cmd[2];
+        let fill = self.cmd[5];
+        let mf = self.cmd[0] & 0x40 != 0;
+        let t = self.track_index();
+        let mut secs = vec![];
+        for id in self.buf.chunks(4) {
+            if id.len() == 4 {
+                secs.push(crate::d88::Sector {
+                    c: id[0],
+                    h: id[1],
+                    r: id[2],
+                    n: id[3],
+                    density: if mf { 0 } else { 0x40 },
+                    deleted: false,
+                    status: 0,
+                    data: vec![fill; 128 << n.min(7)],
+                });
+            }
+        }
+        if let Some(last) = secs.last() {
+            self.c = last.c;
+            self.h = last.h;
+            self.r = last.r;
+            self.n = last.n;
+        }
+        let us = self.us;
+        if let Some(d) = self.drives[us].disk_mut() {
+            d.tracks[t].sectors = secs;
+            d.dirty = true;
+        }
+        self.rw_result(0x00, ctx);
+    }
+
+    fn terminal_count(&mut self, ctx: &mut Ctx) {
+        match self.phase {
+            Phase::ExecRead | Phase::ExecWrite => {
+                if self.buf_pos >= self.buf.len() || ctx.is_scheduled(self.id, EV_NEXT_SECTOR) {
+                    self.end_normal(ctx);
+                } else {
+                    // TC in the middle of a sector: finish it then stop
+                    self.tc = true;
+                    if self.phase == Phase::ExecWrite {
+                        self.sector_done(true, ctx);
+                    } else {
+                        self.end_normal(ctx);
+                    }
+                }
+            }
+            Phase::ExecFormat => self.format_done(ctx),
+            _ => {}
+        }
+    }
+}
+
+impl Device for Upd765 {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.phase = Phase::Idle;
+        self.result.clear();
+        self.data_ready = false;
+        self.seek_status = vec![None; 4];
+        self.set_int(false, ctx);
+    }
+    fn io_regs(&self) -> u32 {
+        4
+    }
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        match reg {
+            0 => self.msr(),
+            1 => match self.phase {
+                Phase::Result => {
+                    let v = self.result.get(self.res_pos).copied().unwrap_or(0xFF);
+                    if self.res_pos == 0 {
+                        self.set_int(false, ctx);
+                    }
+                    self.res_pos += 1;
+                    if self.res_pos >= self.result.len() {
+                        self.phase = Phase::Idle;
+                    }
+                    v
+                }
+                Phase::ExecRead if self.data_ready => {
+                    let v = self.buf[self.buf_pos];
+                    self.buf_pos += 1;
+                    if self.buf_pos >= self.buf.len() {
+                        self.sector_done(false, ctx);
+                    } else {
+                        self.byte_ready(ctx);
+                    }
+                    v
+                }
+                _ => 0xFF,
+            },
+            2 => {
+                self.terminal_count(ctx);
+                0xFF
+            }
+            _ => 0xFF,
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        match reg {
+            1 => match self.phase {
+                Phase::Idle | Phase::Result => {
+                    self.cmd[0] = v;
+                    self.cmd_len = cmd_len(v);
+                    self.cmd_pos = 1;
+                    self.phase = Phase::Command;
+                    if self.cmd_len == 1 {
+                        self.execute(ctx);
+                    }
+                }
+                Phase::Command => {
+                    self.cmd[self.cmd_pos] = v;
+                    self.cmd_pos += 1;
+                    if self.cmd_pos >= self.cmd_len {
+                        self.execute(ctx);
+                    }
+                }
+                Phase::ExecWrite | Phase::ExecFormat if self.data_ready => {
+                    if self.buf_pos < self.buf.len() {
+                        self.buf[self.buf_pos] = v;
+                        self.buf_pos += 1;
+                    }
+                    if self.buf_pos >= self.buf.len() {
+                        if self.phase == Phase::ExecFormat {
+                            self.format_done(ctx);
+                        } else {
+                            self.sector_done(true, ctx);
+                        }
+                    } else {
+                        self.byte_ready(ctx);
+                    }
+                }
+                _ => {}
+            },
+            2 => self.terminal_count(ctx),
+            _ => {}
+        }
+    }
+    fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
+        match tag {
+            EV_BYTE => {
+                self.data_ready = true;
+                self.set_int(true, ctx);
+            }
+            EV_NEXT_SECTOR => {
+                let write = self.phase == Phase::ExecWrite;
+                self.advance(write, ctx);
+            }
+            _ => {}
+        }
+    }
+
+    fn media_slots(&self) -> Vec<String> {
+        (0..self.drives.len()).map(|i| format!("{}{}", self.prefix, i)).collect()
+    }
+    fn media_info(&self, slot: usize) -> MediaInfo {
+        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into()] }
+    }
+    fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, _ctx: &mut Ctx) -> Result<(), String> {
+        let raw = Disk::parse_d88(&data).is_err();
+        let disks = Disk::load(&data)?;
+        let d = self.drives.get_mut(slot).ok_or("no such drive")?;
+        d.disks = disks;
+        d.cur = 0;
+        d.name = name.to_string();
+        d.raw = raw;
+        d.ready_changed = true;
+        Ok(())
+    }
+    fn media_eject(&mut self, slot: usize, _ctx: &mut Ctx) -> Option<Vec<u8>> {
+        let dirty = self.drives.get(slot)?.disks.iter().any(|x| x.dirty);
+        let out = if dirty { self.media_save(slot) } else { None };
+        let d = self.drives.get_mut(slot)?;
+        d.disks.clear();
+        d.name.clear();
+        d.ready_changed = true;
+        out
+    }
+    fn media_save(&self, slot: usize) -> Option<Vec<u8>> {
+        let d = self.drives.get(slot)?;
+        if d.disks.is_empty() {
+            return None;
+        }
+        if d.raw && d.disks.len() == 1 {
+            return Some(d.disks[0].to_raw());
+        }
+        Some(d.disks.iter().flat_map(|x| x.to_d88()).collect())
+    }
+    fn media_status(&self, slot: usize) -> MediaStatus {
+        let Some(d) = self.drives.get(slot) else { return MediaStatus::default() };
+        MediaStatus {
+            loaded: !d.disks.is_empty(),
+            name: d.name.clone(),
+            images: if d.disks.len() > 1 {
+                d.disks.iter().enumerate().map(|(i, x)| if x.name.is_empty() { format!("Disk {}", i + 1) } else { x.name.clone() }).collect()
+            } else {
+                vec![]
+            },
+            current_image: d.cur,
+            modified: d.disks.iter().any(|x| x.dirty),
+            write_protected: d.disk().is_some_and(|x| x.write_protect),
+            activity: d.activity,
+            tape: None,
+        }
+    }
+    fn media_command(&mut self, slot: usize, cmd: MediaCmd, _ctx: &mut Ctx) -> Result<(), String> {
+        let d = self.drives.get_mut(slot).ok_or("no such drive")?;
+        match cmd {
+            MediaCmd::SelectImage(i) => {
+                if i >= d.disks.len() {
+                    return Err("no such image".into());
+                }
+                d.cur = i;
+                d.ready_changed = true;
+            }
+            MediaCmd::WriteProtect(on) => {
+                if let Some(x) = d.disk_mut() {
+                    x.write_protect = on;
+                }
+            }
+            MediaCmd::NewBlank => {
+                let mut x = Disk::blank(0x00);
+                x.dirty = true;
+                d.disks = vec![x];
+                d.cur = 0;
+                d.name = "(blank)".into();
+                d.raw = false;
+                d.ready_changed = true;
+            }
+            _ => return Err("not supported by a floppy drive".into()),
+        }
+        Ok(())
+    }
+    fn debug_state(&self) -> String {
+        format!(
+            "phase={:?} cmd={:02X?} res={:02X?} pcn={:?}",
+            self.phase,
+            &self.cmd[..self.cmd_len.max(1)],
+            self.result,
+            self.drives.iter().map(|d| d.pcn).collect::<Vec<_>>()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::d88::Sector;
+    fn sec(r: u8, fill: u8) -> Sector {
+        Sector { c: 1, h: 0, r, n: 1, density: 0, deleted: false, status: 0, data: vec![fill; 256] }
+    }
+    #[test]
+    fn raw_track_continues_into_next_id_field() {
+        let secs = vec![sec(1, 0xAA), sec(2, 0xBB)];
+        let raw = raw_track_from(&secs, 0, 4096, 32);
+        assert_eq!(&raw[..256], &[0xAA; 256][..]);
+        // data CRC (filler), gap 3, sync, then A1 A1 A1 FE and the next C H R N
+        let gap = 256 + 2 + 32;
+        assert!(raw[256..gap].iter().all(|&b| b == 0x4E));
+        assert!(raw[gap..gap + 12].iter().all(|&b| b == 0));
+        assert_eq!(&raw[gap + 12..gap + 20], &[0xA1, 0xA1, 0xA1, 0xFE, 1, 0, 2, 1]);
+        // CRC filler + gap 2, sync, data mark, then sector 2's data
+        let dam = gap + 20 + 24 + 12;
+        assert_eq!(&raw[dam..dam + 4], &[0xA1, 0xA1, 0xA1, 0xFB]);
+        assert_eq!(raw[dam + 4], 0xBB);
+        assert_eq!(raw.len(), 4096);
+    }
+}

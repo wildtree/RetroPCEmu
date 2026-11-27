@@ -1,0 +1,384 @@
+# NEC PC-8001mkII (1983)
+#
+#   Z80 4MHz, 64KB RAM, 32KB ROM (N-BASIC + N80-BASIC), 16KB graphics VRAM window,
+#   uPD3301 CRTC + 8257 DMA text (same as the PC-8801), external PC-80S31 disk unit.
+#
+# Shares parts (and the disk-unit module) with the PC-8801FH definition;
+# port meanings follow MAME's pc8001 driver.
+
+[machine]
+name = "PC-8001mkII"
+description = "NEC PC-8001mkII: Z80 4MHz, N80-BASIC, PC-80S31 disk unit"
+rom_dir = "../ROM/PC-8001mk2"
+
+[[module]]
+file = "parts/pc80s31.toml"
+prefix = "disk"
+connect = { host_io = "main_io" }
+
+# PCG (HAL Laboratory programmable character generator), machines/parts/pcg.toml
+[[module]]
+file = "parts/pcg.toml"
+prefix = "pcg"
+connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
+
+[[switch]]
+name = "pcg_model"
+label = "PCG"
+label_ja = "PCG (ハル研究所)"
+group = "Expansion"
+default = 0
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PCG-8100", value = 1 },
+  { label = "PCG-8200", value = 2 },
+]
+
+[[switch]]
+name = "basic_mode"
+label = "BASIC mode"
+label_ja = "BASICモード"
+group = "Front panel"
+default = 1
+reset = true
+choices = [{ label = "N80-BASIC (mkII)", value = 1 }, { label = "N-BASIC", value = 0 }]
+
+[[switch]]
+name = "dsw1"
+label = "DSW1 (bits 1-7)"
+label_ja = "ディップスイッチ1"
+group = "DIP"
+default = 0xFE
+reset = true
+
+[[switch]]
+name = "dsw2"
+label = "DSW2"
+label_ja = "ディップスイッチ2"
+group = "DIP"
+default = 0xFF
+reset = true
+
+[[switch]]
+name = "tape_fast"
+label = "Fast tape loading"
+label_ja = "テープ高速読み込み"
+default = 1
+choices = [{ label = "Off (real time)", label_ja = "しない (実時間)", value = 0 }, { label = "On", label_ja = "する", value = 1 }]
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard, for software without joystick support (menu 設定 > ゲームパッド).
+# Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Ten-key + Space"
+label_ja = "テンキー + スペース"
+up = "Numpad8"
+down = "Numpad2"
+left = "Numpad4"
+right = "Numpad6"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+
+[clock.cpu]
+hz = 4000000
+
+# ======================================================================= latches
+
+[[latch]]
+name = "port10"   # uPD1990 command (bits 0-2) and data in (bit 3), printer data
+[[latch]]
+name = "port30"   # bit0 80 columns, bit1 /COLOR, bit3 CMT motor, bits 4-5 serial mode
+[[latch]]
+name = "port31"   # bit0 N80 ROM at 6000h, bit1 RAM mode, bit2 B&W gfx, bit3 gfx on, bit4 320 dots
+[[latch]]
+name = "port40"   # bit1 RTC STB, bit2 RTC CLK, bit5 beep
+[[latch]]
+name = "port53"   # bit0 hide text, bit1 hide graphics
+[[latch]]
+name = "gvram_on" # 5Ch maps graphics VRAM at 8000h-BFFFh, 5Fh unmaps it
+[[latch]]
+name = "portE2"   # expansion RAM under the ROM (0000h-7FFFh): bit0 read it, bit4 write it
+
+[[latch]]
+name = "portE6"   # interrupt mask: bit0 CLOCK, bit1 VRTC, bit2 RXRDY
+
+[[signal]]
+name = "int_mask"
+expr = "portE6[2] | (portE6[1] << 1) | (portE6[0] << 2) | 0xF8"
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "rom"       # 0000-5FFF N-BASIC core, 6000-7FFF N80 extension
+size = 0x8000
+file = "pc8001mk2.rom"
+
+[[region]]
+name = "gvram"
+size = 0x4000
+
+[[region]]
+name = "kanji1"    # also holds the 8x8 text font at 0x1000
+size = 0x20000
+file = "kanji1.rom"
+
+# character generator: the ROM font, and what the text screen reads (a PCG maps
+# its pattern RAM over the latter)
+[[space]]
+name = "cgrom"
+addr_bits = 11
+
+[[space]]
+name = "cgfont"
+addr_bits = 11
+
+[[map]]
+space = "cgrom"
+range = [0x000, 0x7FF]
+read = "kanji1"
+offset = "0x1000"
+
+[[map]]
+space = "cgfont"
+range = [0x000, 0x7FF]
+read = "kanji1"
+offset = "0x1000"
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "main_io"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x5FFF]
+read = "rom"
+when = "!port31[1]"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "rom"
+offset = 0x6000
+when = "!port31[1] && port31[0]"
+comment = "N80-BASIC part of the ROM"
+
+# N-BASIC mode (port 31h bit 0 = 0): 6000h-7FFFh is RAM on the mkII (64KB), as the
+# PC-8001's empty expansion-ROM socket would be filled by RAM; mkII software loads code
+# there.
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "ram"
+when = "portE2[0]"
+comment = "expansion RAM read (port E2h bit 0)"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+rw = "gvram"
+when = "gvram_on"
+
+# ======================================================================= glue I/O
+
+[[io]]
+space = "main_io"
+port = [0x10, 0x1F]
+write = "port10"
+
+[[io]]
+space = "main_io"
+port = 0x30
+write = "port30"
+read = "(dsw1 & 0xFE) | basic_mode"
+
+[[io]]
+space = "main_io"
+port = 0x31
+write = "port31"
+read = "dsw2"
+
+[[io]]
+space = "main_io"
+port = [0x40, 0x4F]
+write = "port40"
+read = "(vrtc << 5) | (rtc_dout << 4) | (tape_carrier << 2)"
+
+[[io]]
+space = "main_io"
+port = 0x53
+write = "port53"
+
+[[io]]
+space = "main_io"
+port = 0x5C
+write = "gvram_on"
+value = "1"
+
+[[io]]
+space = "main_io"
+port = 0x5F
+write = "gvram_on"
+value = "0"
+
+[[io]]
+space = "main_io"
+port = 0xE2
+latch = "portE2"
+
+[[io]]
+space = "main_io"
+port = 0xE6
+write = "portE6"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "main_io"
+int_ack = "intc"
+inputs = { int = "main_int" }
+
+[[device]]
+name = "intc"
+type = "priority_intc"
+io = { space = "main_io", base = 0xE4 }
+vector_base = 0x0E          # PC-8001: vector = (7 - level) * 2
+vector_step = -2
+inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", mask = "int_mask" }
+outputs = { int = "main_int" }
+
+[[device]]
+name = "clock600"
+type = "periodic"
+hz = 600
+outputs = { out = "rtc_tick" }
+
+[[device]]
+name = "rtc"
+type = "upd1990"
+time_source = "host"        # "host": the PC's clock (local time zone); "emulated": runs with emulated time
+inputs = { cmd = "port10", din = "port10[3]", stb = "port40[1]", clk = "port40[2]" }
+outputs = { dout = "rtc_dout" }
+
+[[device]]
+name = "keyboard"           # same matrix as the PC-8801 (which inherited it)
+type = "matrix_keyboard"
+rows = 15
+keymap = "pc8001_keymap.toml"
+io = { space = "main_io", base = 0x00, count = 16, dir = "r" }
+
+[[device]]
+name = "usart"
+type = "i8251"
+io = [{ space = "main_io", base = 0x20 }, { space = "main_io", base = 0x22 }]
+inputs = { rxd = "tape_rxd" }
+outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd" }
+
+[[device]]
+name = "cmt"            # data recorder on the 8251 (CMT mode: port 30h bit5 = 0)
+type = "serial_tape"
+label = "Data recorder"
+# hold: the tape waits until the 8251 has taken the previous byte (no data lost
+# between blocks); fast: load at full speed (setting "tape_fast")
+inputs = { motor = "port30[3]", select = "!port30[5]", baud = "port30[4] ? 1200 : 600", txd = "usart_txd", hold = "usart_rxrdy || !usart_rxen", fast = "tape_fast" }
+outputs = { rxd = "tape_rxd", carrier = "tape_carrier" }
+
+[[device]]
+name = "beep"
+type = "beeper"
+freq = 2400
+volume = 0.5
+inputs = { enable = "port40[5]" }
+
+# ======================================================================= video
+
+[[device]]
+name = "crtc"
+type = "upd3301"
+io = { space = "main_io", base = 0x50 }
+inputs = { line_hz = 15980, lines = 262, vrtc_lines = 62 }
+outputs = { vrtc = "vrtc", display = "crtc_display" }
+
+[[device]]
+name = "dmac"
+type = "i8257"
+io = { space = "main_io", base = 0x60 }
+
+[[device]]
+name = "rgb8"
+type = "palette"
+entries = [0x000000, 0x0000FF, 0xFF0000, 0xFF00FF, 0x00FF00, 0x00FFFF, 0xFFFF00, 0xFFFFFF]
+
+[[device]]
+name = "text"
+type = "upd3301_text"
+crtc = "crtc"
+dmac = "dmac"
+text_space = "main"
+font_space = "cgfont"      # character ROM, or PCG pattern RAM
+palette = "rgb8"
+attr_semantics = "from"     # N80-BASIC's attribute pairs mark where an attribute starts
+inputs = { cols80 = "port30[0]" }
+
+[[device]]
+name = "gfx320"      # 320x200, 2 bits per pixel; colours per MAME's colour table
+type = "bitplane"
+region = "gvram"
+width = 320
+height = 200
+stride = 80
+bpp = 2
+palette = "rgb8"
+index = "port31[2] ? (i == 3 ? 7 : i * 2) : (i == 3 ? 3 : i * 2)"
+
+[[device]]
+name = "gfx640"      # 640x200 monochrome
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+stride = 80
+planes = [0]
+palette = "rgb8"
+index = "i ? 7 : 0"
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+# no whole-screen blanking: a stopped CRTC hides only the text (software stops it
+# to show graphics alone); the text layer checks the CRTC itself
+inputs = { vsync = "vrtc" }
+layers = [
+  { device = "gfx320", enable = "port31[3] && port31[4] && !port53[1]" },
+  { device = "gfx640", enable = "port31[3] && !port31[4] && !port53[1]" },
+  { device = "text", enable = "!port53[0]" },
+]

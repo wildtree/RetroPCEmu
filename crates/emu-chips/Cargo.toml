@@ -1,0 +1,10 @@
+[package]
+name = "emu-chips"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+emu-core = { path = "../emu-core" }
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

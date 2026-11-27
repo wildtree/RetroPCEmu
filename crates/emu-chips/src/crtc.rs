@@ -1,0 +1,252 @@
+//! NEC uPD3301 CRT controller and Intel 8257 DMA controller.
+//!
+//! These hold the programmed state; a machine-specific video device reads it through
+//! `query()` and composes the picture. The CRTC also generates frame timing.
+
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, SEC};
+
+// ---------------------------------------------------------------- uPD3301
+
+/// inputs:  line_hz (24830), lines (448), vrtc_lines (48)   – expressions allowed
+/// outputs: vrtc, display (1 while the display is started)
+/// regs:    0 = parameter write / data read, 1 = command write / status read
+pub struct Upd3301 {
+    id: DevId,
+    vrtc: SigId,
+    display_out: SigId,
+    line_hz: SigId,
+    lines: SigId,
+    vrtc_lines: SigId,
+    cmd: u8,
+    params: [u8; 5],
+    nparam: usize,
+    expect: usize,
+    cursor: [u8; 2],
+    display: bool,
+    reverse: bool,
+    cursor_on: bool,
+    status: u8,
+    in_vrtc: bool,
+    frame: u64,
+}
+
+const EV_VRTC_START: u32 = 0;
+const EV_VRTC_END: u32 = 1;
+
+impl Upd3301 {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(Upd3301 {
+            id: bc.id,
+            vrtc: bc.output("vrtc"),
+            display_out: bc.output("display"),
+            line_hz: bc.input("line_hz", 24830),
+            lines: bc.input("lines", 448),
+            vrtc_lines: bc.input("vrtc_lines", 48),
+            cmd: 0,
+            params: [0xCE, 0x98, 0x6F, 0x58, 0x53], // 80x25, 8 rasters, 20 attrs
+            nparam: 0,
+            expect: 0,
+            cursor: [0; 2],
+            display: false,
+            reverse: false,
+            cursor_on: false,
+            status: 0,
+            in_vrtc: false,
+            frame: 0,
+        })
+    }
+
+    fn line_time(&self, ctx: &Ctx) -> Time {
+        let hz = ctx.signal(self.line_hz).max(1000) as u64;
+        SEC / hz
+    }
+
+    fn schedule_next(&self, ctx: &mut Ctx) {
+        let lt = self.line_time(ctx);
+        let total = ctx.signal(self.lines).max(2) as u64;
+        let vr = (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+        if self.in_vrtc {
+            ctx.schedule_in(self.id, EV_VRTC_END, lt * vr);
+        } else {
+            ctx.schedule_in(self.id, EV_VRTC_START, lt * (total - vr));
+        }
+    }
+}
+
+impl Upd3301 {
+    fn io_write_inner(&mut self, reg: u32, v: u8) {
+        if reg == 1 {
+            self.cmd = v & 0xE0;
+            self.nparam = 0;
+            self.expect = 0;
+            match v & 0xE0 {
+                0x00 => {
+                    self.display = false;
+                    self.expect = 5;
+                }
+                0x20 => {
+                    self.display = true;
+                    self.reverse = v & 1 != 0;
+                }
+                0x40 => {}
+                0x60 => {}
+                0x80 => {
+                    self.cursor_on = v & 1 != 0;
+                    self.expect = 2;
+                }
+                0xA0 => self.status &= !0x06,
+                0xC0 => {}
+                _ => {}
+            }
+        } else if self.nparam < self.expect {
+            match self.cmd {
+                0x00 => self.params[self.nparam] = v,
+                0x80 => self.cursor[self.nparam] = v,
+                _ => {}
+            }
+            self.nparam += 1;
+        }
+    }
+}
+
+impl Device for Upd3301 {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.display = false;
+        self.status = 0;
+        self.in_vrtc = false;
+        ctx.set_signal(self.vrtc, 0);
+        self.schedule_next(ctx);
+    }
+    fn io_regs(&self) -> u32 {
+        2
+    }
+    fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
+        if reg == 1 {
+            let s = self.status | if self.display { 0x10 } else { 0 };
+            // underrun / light pen flags clear on read
+            self.status &= !0x0B;
+            s
+        } else {
+            0xFF
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        self.io_write_inner(reg, v);
+        ctx.set_signal(self.display_out, self.display as u32);
+    }
+    fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
+        match tag {
+            EV_VRTC_START => {
+                self.in_vrtc = true;
+                self.frame += 1;
+                ctx.set_signal(self.vrtc, 1);
+            }
+            EV_VRTC_END => {
+                self.in_vrtc = false;
+                ctx.set_signal(self.vrtc, 0);
+            }
+            _ => {}
+        }
+        self.schedule_next(ctx);
+    }
+    fn query(&self, key: &str) -> Option<i64> {
+        let p = &self.params;
+        Some(match key {
+            "width" => ((p[0] & 0x7F) + 2) as i64,
+            "dma_char" => (p[0] >> 7) as i64,
+            "rows" => ((p[1] & 0x3F) + 1) as i64,
+            "blink" => (p[1] >> 6) as i64,
+            "char_lines" => ((p[2] & 0x1F) + 1) as i64,
+            "cursor_mode" => ((p[2] >> 5) & 3) as i64,
+            "skip_line" => (p[2] >> 7) as i64,
+            "attrs" => ((p[4] & 0x1F) + 1) as i64,
+            "attr_mode" => (p[4] >> 5) as i64,
+            "display" => self.display as i64,
+            "reverse" => self.reverse as i64,
+            "cursor_on" => self.cursor_on as i64,
+            "cursor_x" => self.cursor[0] as i64,
+            "cursor_y" => self.cursor[1] as i64,
+            "frame" => self.frame as i64,
+            _ => return None,
+        })
+    }
+    fn debug_state(&self) -> String {
+        format!("params={:02X?} display={} cursor={:?}", self.params, self.display, self.cursor)
+    }
+}
+
+// ---------------------------------------------------------------- i8257
+
+/// regs 0..7: channel address/count (low then high byte), reg 8: mode (w) / status (r).
+pub struct I8257 {
+    addr: [u16; 4],
+    count: [u16; 4],
+    mode: u8,
+    ff: bool,
+    status: u8,
+}
+
+impl I8257 {
+    pub fn new(_bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(I8257 { addr: [0; 4], count: [0; 4], mode: 0, ff: false, status: 0 })
+    }
+}
+
+impl Device for I8257 {
+    fn reset(&mut self, _ctx: &mut Ctx) {
+        self.mode = 0;
+        self.ff = false;
+    }
+    fn io_regs(&self) -> u32 {
+        9
+    }
+    fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
+        if reg == 8 {
+            let s = self.status;
+            self.status &= 0xF0;
+            return s;
+        }
+        let ch = (reg >> 1) as usize;
+        let v = if reg & 1 == 0 { self.addr[ch] } else { self.count[ch] };
+        let r = if self.ff { (v >> 8) as u8 } else { v as u8 };
+        self.ff = !self.ff;
+        r
+    }
+    fn io_write(&mut self, reg: u32, v: u8, _ctx: &mut Ctx) {
+        if reg == 8 {
+            self.mode = v;
+            self.ff = false;
+            return;
+        }
+        let ch = (reg >> 1) as usize;
+        let tgt = if reg & 1 == 0 { &mut self.addr[ch] } else { &mut self.count[ch] };
+        *tgt = if self.ff { (*tgt & 0x00FF) | ((v as u16) << 8) } else { (*tgt & 0xFF00) | v as u16 };
+        // autoload: channel 2 writes are mirrored into channel 3
+        if ch == 2 && self.mode & 0x80 != 0 {
+            self.addr[3] = self.addr[2];
+            self.count[3] = self.count[2];
+        }
+        self.ff = !self.ff;
+    }
+    fn query(&self, key: &str) -> Option<i64> {
+        let b = key.as_bytes();
+        if key == "mode" {
+            return Some(self.mode as i64);
+        }
+        if b.len() > 3 && key.starts_with("ch") {
+            let ch = (b[2] - b'0') as usize;
+            if ch < 4 {
+                return match &key[3..] {
+                    ".addr" => Some(self.addr[ch] as i64),
+                    ".count" => Some((self.count[ch] & 0x3FFF) as i64),
+                    ".enabled" => Some(((self.mode >> ch) & 1) as i64),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+    fn debug_state(&self) -> String {
+        format!("mode={:02X} addr={:04X?} count={:04X?}", self.mode, self.addr, self.count)
+    }
+}
