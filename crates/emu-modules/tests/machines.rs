@@ -486,3 +486,84 @@ fn mz700_saves_to_tape_and_loads_back() {
     let vram: Vec<u8> = (0xD000u32..0xD3E8).map(|a| m.peek("main", a).unwrap()).collect();
     assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "saved program did not run after loading");
 }
+
+#[test]
+fn pc6001mk2_talk_speaks_and_returns() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    m.set_audio_rate(48000.0);
+    m.run_for(3 * SEC);
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n");
+    m.run_for(3 * SEC);
+    let _ = m.take_audio();
+    char_type(&mut m, "talk\"m2 aiueo.\"\n");
+    // collect the sound in small steps, as a frontend does
+    let mut peak = 0.0f32;
+    for _ in 0..500 {
+        m.run_for(10 * MS);
+        peak = m.take_audio().iter().fold(peak, |a, v| a.max(v.abs()));
+    }
+    assert!(peak > 0.05, "TALK made no sound (peak {})", peak);
+    char_type(&mut m, "print 6*7\n");
+    m.run_for(SEC);
+    assert!(ram_text(&m).contains(" 42 "), "BASIC did not come back after TALK");
+}
+
+/// Serves a generated recording of built-in voice 0 (f40.wav) next to the real ROMs.
+struct PhraseFs(StdFs);
+
+impl emu_core::FileSystem for PhraseFs {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if !path.ends_with("f40.wav") {
+            return self.0.read(path);
+        }
+        // 0.5 s of a 440 Hz tone, 16-bit mono 22050 Hz
+        let rate = 22050u32;
+        let data: Vec<u8> = (0..rate / 2)
+            .flat_map(|i| (((i as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin() * 16000.0) as i16).to_le_bytes())
+            .collect();
+        let mut w = b"RIFF".to_vec();
+        w.extend((36 + data.len() as u32).to_le_bytes());
+        w.extend(b"WAVEfmt ");
+        w.extend(16u32.to_le_bytes());
+        w.extend(1u16.to_le_bytes());
+        w.extend(1u16.to_le_bytes());
+        w.extend(rate.to_le_bytes());
+        w.extend((rate * 2).to_le_bytes());
+        w.extend(2u16.to_le_bytes());
+        w.extend(16u16.to_le_bytes());
+        w.extend(b"data");
+        w.extend((data.len() as u32).to_le_bytes());
+        w.extend(data);
+        Ok(w)
+    }
+}
+
+#[test]
+fn pc6001mk2_talk_plays_builtin_voice_recording() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("ROM/PC-6001mk2").exists() {
+        return;
+    }
+    let fs = PhraseFs(StdFs::new(root.join("machines")));
+    let mut m = emu_core::build("pc6001mk2.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    m.set_audio_rate(48000.0);
+    m.run_for(3 * SEC);
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n");
+    m.run_for(3 * SEC);
+    let _ = m.take_audio();
+    // "f" + speed digit, then a digit 0-4 selects a built-in voice
+    char_type(&mut m, "talk\"f20.\"\n");
+    let mut peak = 0.0f32;
+    for _ in 0..300 {
+        m.run_for(10 * MS);
+        peak = m.take_audio().iter().fold(peak, |a, v| a.max(v.abs()));
+    }
+    assert!(peak > 0.2, "built-in voice recording not played (peak {})", peak);
+    char_type(&mut m, "print 6*7\n");
+    m.run_for(SEC);
+    assert!(ram_text(&m).contains(" 42 "), "BASIC did not come back after TALK \"0\"");
+}

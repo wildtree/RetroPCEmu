@@ -6,7 +6,7 @@
 | マシン | 定義 | 状態 |
 |---|---|---|
 | NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 起動・入力・グラフィック・OPN 発音を確認 |
-| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80-BASIC 起動・入力・80/40 桁を確認 (グラフィックは未検証) |
+| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込みを確認 |
 
@@ -81,7 +81,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom |
 | PC-8001mkII | pc8001mk2.rom, kanji1.rom, disk.rom |
 | MZ-700 | ipl.rom, font.rom |
-| PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 |
+| PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 
 | メニュー | 内容 |
 |---|---|
@@ -174,7 +174,7 @@ ROM がある機種は、起動して BASIC/モニタが出ること、実行中
 * PCG-8200/8800 の下半分 (00h〜7Fh) 選択 (ポート 3) のビットの意味は推定
 * SHIBA88 のゲームパッドのトリガーは、方向を入れている間だけ効く (ゲーム側のコードが方向の入力が
   無いと OPN ポート B のトリガーを読まずに戻るため。エミュレータは押されたトリガーを返している)
-* PC-6001mkII: 音声合成 (uPD7752)、カートリッジ、RS-232C、プリンタは未対応。
+* PC-6001mkII: TALK の文字列解析は VOICEROM.62 のプログラムがそのまま行い、uPD7752 の音声合成は cisc 氏の測定モデルに基づく近似。7752 内蔵の内部句 (`TALK "f40."` 〜 `"f44."`) は、PC6001V/PC6001VX と同じ録音ファイル f40.wav〜f44.wav が ROM フォルダにあれば再生し、無ければ無音。カートリッジ、RS-232C、プリンタは未対応。
   サブ CPU (i8049) は ROM が無いため動作を模倣している
 * メモリウェイト、ラスタ単位の描画、RS-232C・プリンタ、OPNA
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる

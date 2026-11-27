@@ -169,6 +169,12 @@ impl<'a> BuildCtx<'a> {
             _ => default,
         }
     }
+    pub fn str_list(&self, key: &str) -> Option<Vec<String>> {
+        self.table
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+    }
     pub fn int_list(&self, key: &str) -> Vec<i64> {
         self.table
             .get(key)

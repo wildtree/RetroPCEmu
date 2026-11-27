@@ -5,8 +5,8 @@
 # talks to the main CPU through an 8255 at 90h. Screen modes: PC-6001 compatible
 # 32x16 (modes 1-4 of the boot menu) and the mkII 40x20 text / 320x200 / 160x200.
 #
-# Hardware behaviour follows MAME's pc6001 driver. Not emulated yet: the uPD7752
-# voice synthesizer (E0h), RS-232C, printer, cassette recording, cartridges.
+# Hardware behaviour follows MAME's pc6001 driver. Not emulated yet: RS-232C, printer,
+# cartridges. The uPD7752 voice (TALK) is synthesised approximately.
 #
 # ROM files (in <data dir>/PC-6001mkII/ROM): BASICROM.62, VOICEROM.62, KANJIROM.62,
 # CGROM60.62, CGROM60m.62
@@ -939,6 +939,14 @@ io = [{ space = "io", base = 0xA0, reg = 0, count = 1, dir = "w" }, { space = "i
 inputs = { porta = "((psg_pb[6] ? ~joy : ~joy2) & 0x3F) | (hblank << 6) | (vblank << 7)" }
 outputs = { portb_out = "psg_pb" }
 volume = 1.0
+
+[[device]]
+name = "voice"          # uPD7752 formant voice synthesizer (TALK)
+type = "upd7752"
+# built-in voices (TALK "0" - "4") are played from recordings f40.wav - f44.wav in the
+# ROM directory when present (the same files as PC6001V/PC6001VX's WAVE folder)
+io = [{ space = "io", base = 0xE0, count = 4 }, { space = "io", base = 0xE4, count = 4 }, { space = "io", base = 0xE8, count = 4 }, { space = "io", base = 0xEC, count = 4 }]
+volume = 0.8
 
 [[device]]
 name = "joystick1"

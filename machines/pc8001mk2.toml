@@ -268,8 +268,8 @@ inputs = { int = "main_int" }
 name = "intc"
 type = "priority_intc"
 io = { space = "main_io", base = 0xE4 }
-vector_base = 0x0E          # PC-8001: vector = (7 - level) * 2
-vector_step = -2
+vector_base = 0x00          # vector = level * 2: RXRDY 00h, VRTC 02h, CLOCK 04h
+vector_step = 2
 inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", mask = "int_mask" }
 outputs = { int = "main_int" }
 
@@ -347,7 +347,7 @@ attr_semantics = "from"     # N80-BASIC's attribute pairs mark where an attribut
 inputs = { cols80 = "port30[0]" }
 
 [[device]]
-name = "gfx320"      # 320x200, 2 bits per pixel; colours per MAME's colour table
+name = "gfx320"      # 320x200, 4 colours: 3 fixed + 1 chosen colour
 type = "bitplane"
 region = "gvram"
 width = 320
@@ -355,7 +355,9 @@ height = 200
 stride = 80
 bpp = 2
 palette = "rgb8"
-index = "port31[2] ? (i == 3 ? 7 : i * 2) : (i == 3 ? 3 : i * 2)"
+# colour set 0 (port 31h bit 2 = 0): black, red, green; set 1: blue, magenta, cyan;
+# pixel value 3 is the chosen colour in port 31h bits 7-5 (CMD SCREEN's colour)
+index = "i == 3 ? port31[7:5] : (i * 2) | port31[2]"
 
 [[device]]
 name = "gfx640"      # 640x200 monochrome

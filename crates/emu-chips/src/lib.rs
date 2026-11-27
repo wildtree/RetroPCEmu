@@ -9,6 +9,7 @@ pub mod misc;
 pub mod pc6001;
 pub mod pcg;
 pub mod upd1990;
+pub mod upd7752;
 pub mod tape;
 pub mod upd765;
 pub mod video;
@@ -30,6 +31,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("pcg8100", "PCG-8100/8200/8800 programmable character generator", |bc| Ok(Box::new(pcg::Pcg::new(bc)?)));
     reg.add("p6_sub", "PC-6001 sub-CPU (keyboard, cassette) and interrupt logic", |bc| Ok(Box::new(pc6001::P6Sub::new(bc)?)));
     reg.add("p6_video", "PC-6001mkII screen", |bc| Ok(Box::new(pc6001::P6Video::new(bc)?)));
+    reg.add("upd7752", "NEC uPD7752 formant voice synthesizer", |bc| Ok(Box::new(upd7752::Upd7752::new(bc)?)));
     reg.add("joystick", "Host gamepad as a joystick port", |bc| Ok(Box::new(misc::Joystick::new(bc)?)));
     reg.add("kanji_rom", "Kanji ROM behind an address latch", |bc| Ok(Box::new(misc::KanjiRom::new(bc)?)));
     reg.add("beeper", "Square-wave beeper", |bc| Ok(Box::new(misc::Beeper::new(bc)?)));
