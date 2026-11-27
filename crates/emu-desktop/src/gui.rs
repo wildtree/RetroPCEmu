@@ -211,6 +211,8 @@ pub struct Gui {
     snapshot: bool,
     /// EMU_AUTOSNAP=<seconds>: save one window snapshot after that long (diagnostics)
     autosnap: Option<Instant>,
+    /// EMU_AUTOQUIT=<seconds>: quit as the menu's Quit does (for testing shutdown)
+    autoquit: Option<Instant>,
     frames: u32,
     fps_t: Instant,
     start: Instant,
@@ -391,6 +393,7 @@ impl Gui {
             pad_count: 0,
             ctrl: false,
             snapshot: false,
+            autoquit: std::env::var("EMU_AUTOQUIT").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
             autosnap: std::env::var("EMU_AUTOSNAP").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
             frames: 0,
             fps_t: Instant::now(),
@@ -1496,6 +1499,10 @@ impl ApplicationHandler for Gui {
             return;
         }
         let now = Instant::now();
+        if self.autoquit.is_some_and(|t| now >= t) {
+            self.autoquit = None;
+            self.request_quit();
+        }
         if self.autosnap.is_some_and(|t| now >= t) {
             self.autosnap = None;
             self.snapshot = true;
@@ -1511,8 +1518,17 @@ impl ApplicationHandler for Gui {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
-        if let Some(gl) = &mut self.gl {
+        // Tear the window down while the event loop (and its Wayland/X11 connection)
+        // still exists: egui's clipboard worker releases Wayland objects when it is
+        // dropped, which crashes once the connection has been closed.
+        if let Some(mut gl) = self.gl.take() {
             gl.egui.destroy();
+            let Gl { window, surface, context, gl, egui } = gl;
+            drop(egui);
+            drop(gl);
+            drop(surface);
+            drop(context);
+            drop(window);
         }
     }
 }

@@ -97,7 +97,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 * 設定・最近使ったファイルはマシンごとに保存されます
   (Windows: `%APPDATA%\emu\settings.toml`, Linux: `~/.config/emu/settings.toml`)。
 * Ctrl+F12 でウィンドウ全体のスナップショット PNG を設定フォルダに保存します
-  (環境変数 `EMU_AUTOSNAP=秒` で自動保存も可能)。
+  (環境変数 `EMU_AUTOSNAP=秒` で自動保存も可能。`EMU_AUTOQUIT=秒` はメニューの「終了」と同じ終了処理を自動で行うテスト用)。
 * キー割り当てはマシン定義の `[[hotkey]]` で決まります (PC-8801FH: F11 で 4/8MHz、F12 でリセット)。
 * カーソルキー: PC-8801 は上下左右とも独立したキー。PC-8001 / PC-8001mkII は ↑ と → しかないので、
   ホストの ↓ / ← は SHIFT+↑ / SHIFT+→ として送ります (`machines/pc8001_keymap.toml`)。
