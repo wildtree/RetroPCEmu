@@ -774,8 +774,9 @@ impl Gui {
                 d.is_dir().then_some(d)
             }),
         };
+        // EMU_FILE_BROWSER=1: the in-window browser instead of the system dialog (testing)
         #[cfg(any(windows, target_os = "macos"))]
-        {
+        if std::env::var_os("EMU_FILE_BROWSER").is_none() {
             let mut d = rfd::FileDialog::new().set_title(title);
             if !exts.is_empty() {
                 d = d.add_filter(exts.join("/"), &exts);
@@ -791,12 +792,10 @@ impl Gui {
             if let Some(p) = r {
                 self.file_chosen(purpose, p);
             }
+            return;
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            self.browser.start(title, start.as_deref(), &exts, save, &default_name);
-            self.purpose = Some(purpose);
-        }
+        self.browser.start(title, start.as_deref(), &exts, save, &default_name);
+        self.purpose = Some(purpose);
     }
 
     fn file_chosen(&mut self, purpose: Purpose, p: PathBuf) {
@@ -1122,6 +1121,8 @@ impl Gui {
         let slots = self.m.media_slots();
         let status: Vec<(String, MediaStatus)> = slots.iter().map(|s| (s.name.clone(), self.m.media_status(&s.name).unwrap_or_default())).collect();
         let mut acts: Vec<Action> = vec![];
+        // dialogs taller than the window scroll instead of running off it
+        let fit_h = (ctx.screen_rect().height() - 16.0).max(120.0);
 
         egui::TopBottomPanel::top("menu").show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
@@ -1404,27 +1405,29 @@ impl Gui {
         }
         if self.about {
             let mut open = true;
-            egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).show(ctx, |ui| {
-                ui.strong(format!("emu {}", env!("CARGO_PKG_VERSION")));
-                ui.separator();
-                ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
-                ui.label(self.machine_path.to_string_lossy());
-                ui.separator();
-                ui.label(t("このマシンのショートカット:", "Shortcuts of this machine:"));
-                for h in self.m.hotkeys() {
-                    ui.label(format!("{}: {} {}", h.key, h.action, h.switch));
-                }
-                ui.separator();
-                ui.label(t(
-                    "ファイルをウィンドウにドロップするとメディアとして挿入されます (Shift で 2 台目)。",
-                    "Drop a file on the window to insert it (Shift: second drive).",
-                ));
-                if let Some(p) = Settings::path() {
-                    ui.small(format!("{}: {}", t("設定ファイル", "Settings"), p.display()));
-                }
-                if let Some(d) = self.data_dir() {
-                    ui.small(format!("{}: {}", t("ROM・ディスク置き場", "ROM / disk folder"), d.display()));
-                }
+            egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.strong(format!("emu {}", env!("CARGO_PKG_VERSION")));
+                    ui.separator();
+                    ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
+                    ui.label(self.machine_path.to_string_lossy());
+                    ui.separator();
+                    ui.label(t("このマシンのショートカット:", "Shortcuts of this machine:"));
+                    for h in self.m.hotkeys() {
+                        ui.label(format!("{}: {} {}", h.key, h.action, h.switch));
+                    }
+                    ui.separator();
+                    ui.label(t(
+                        "ファイルをウィンドウにドロップするとメディアとして挿入されます (Shift で 2 台目)。",
+                        "Drop a file on the window to insert it (Shift: second drive).",
+                    ));
+                    if let Some(p) = Settings::path() {
+                        ui.small(format!("{}: {}", t("設定ファイル", "Settings"), p.display()));
+                    }
+                    if let Some(d) = self.data_dir() {
+                        ui.small(format!("{}: {}", t("ROM・ディスク置き場", "ROM / disk folder"), d.display()));
+                    }
+                });
             });
             self.about = open;
         }

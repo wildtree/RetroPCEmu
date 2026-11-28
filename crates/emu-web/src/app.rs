@@ -977,6 +977,8 @@ impl WebApp {
     fn ui(&mut self, ctx: &egui::Context) {
         self.update_texture(ctx);
         let mut acts: Vec<Action> = vec![];
+        // dialogs taller than the window scroll instead of running off it
+        let fit_h = (ctx.screen_rect().height() - 16.0).max(120.0);
         let slots = self.m.as_ref().map(|m| m.media_slots()).unwrap_or_default();
         let status: Vec<(String, MediaStatus)> =
             slots.iter().map(|s| (s.name.clone(), self.m.as_ref().and_then(|m| m.media_status(&s.name)).unwrap_or_default())).collect();
@@ -1234,10 +1236,12 @@ impl WebApp {
         if let (Some(e), Some(_)) = (&self.load_error, &self.m) {
             let mut open = true;
             let e = e.clone();
-            egui::Window::new(self.mref.name().unwrap_or_default()).open(&mut open).collapsible(false).show(ctx, |ui| {
-                ui.label(e);
-                ui.add_space(8.0);
-                self.rom_help(ui, &mut acts);
+            egui::Window::new(self.mref.name().unwrap_or_default()).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(e);
+                    ui.add_space(8.0);
+                    self.rom_help(ui, &mut acts);
+                });
             });
             if !open {
                 self.load_error = None;
@@ -1273,49 +1277,53 @@ impl WebApp {
 
         if self.about {
             let mut open = true;
-            egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).show(ctx, |ui| {
-                ui.strong(format!("emu {} (Web)", env!("CARGO_PKG_VERSION")));
-                ui.separator();
-                if let Some(m) = &self.m {
-                    ui.label(format!("{} — {}", m.info.name, m.info.description));
+            egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.strong(format!("emu {} (Web)", env!("CARGO_PKG_VERSION")));
                     ui.separator();
-                    ui.label(t("このマシンのショートカット:", "Shortcuts of this machine:"));
-                    for h in m.hotkeys() {
-                        ui.label(format!("{}: {} {}", h.key, h.action, h.switch));
+                    if let Some(m) = &self.m {
+                        ui.label(format!("{} — {}", m.info.name, m.info.description));
+                        ui.separator();
+                        ui.label(t("このマシンのショートカット:", "Shortcuts of this machine:"));
+                        for h in m.hotkeys() {
+                            ui.label(format!("{}: {} {}", h.key, h.action, h.switch));
+                        }
+                        ui.separator();
                     }
-                    ui.separator();
-                }
-                ui.label(t(
-                    "ファイルをページにドロップすると、メディアとして挿入されます (Shift で 2 台目)。",
-                    "Drop a file on the page to insert it (Shift: second drive).",
-                ));
-                ui.label(t(
-                    "入れたディスクやテープはブラウザ内に保存され、書き込みも自動で反映されます。",
-                    "Inserted disks and tapes are kept in the browser, and writes are saved there automatically.",
-                ));
-                ui.label(t("日本語入力 (IME) はオフにしてください。", "Turn the input method (IME) off."));
+                    ui.label(t(
+                        "ファイルをページにドロップすると、メディアとして挿入されます (Shift で 2 台目)。",
+                        "Drop a file on the page to insert it (Shift: second drive).",
+                    ));
+                    ui.label(t(
+                        "入れたディスクやテープはブラウザ内に保存され、書き込みも自動で反映されます。",
+                        "Inserted disks and tapes are kept in the browser, and writes are saved there automatically.",
+                    ));
+                    ui.label(t("日本語入力 (IME) はオフにしてください。", "Turn the input method (IME) off."));
+                });
             });
             self.about = open;
         }
 
         if self.files_window {
             let mut open = true;
-            egui::Window::new(t("ROM とブラウザ内のファイル", "ROMs and stored files")).open(&mut open).collapsible(false).show(ctx, |ui| {
-                self.rom_help(ui, &mut acts);
-                ui.separator();
-                ui.label(format!("{} ({})", t("保存したディスク・テープ", "Stored disks and tapes"), self.machine_name()));
-                if self.library.is_empty() {
-                    ui.small(t("(なし)", "(none)"));
-                }
-                egui::ScrollArea::vertical().max_height(200.0).id_salt("lib").show(ui, |ui| {
-                    for n in &self.library {
-                        ui.horizontal(|ui| {
-                            ui.label(n);
-                            if ui.small_button(t("削除", "Delete")).clicked() {
-                                acts.push(Action::DeleteLibrary(n.clone()));
-                            }
-                        });
+            egui::Window::new(t("ROM とブラウザ内のファイル", "ROMs and stored files")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.rom_help(ui, &mut acts);
+                    ui.separator();
+                    ui.label(format!("{} ({})", t("保存したディスク・テープ", "Stored disks and tapes"), self.machine_name()));
+                    if self.library.is_empty() {
+                        ui.small(t("(なし)", "(none)"));
                     }
+                    egui::ScrollArea::vertical().max_height(200.0).id_salt("lib").show(ui, |ui| {
+                        for n in &self.library {
+                            ui.horizontal(|ui| {
+                                ui.label(n);
+                                if ui.small_button(t("削除", "Delete")).clicked() {
+                                    acts.push(Action::DeleteLibrary(n.clone()));
+                                }
+                            });
+                        }
+                    });
                 });
             });
             self.files_window = open;
