@@ -142,6 +142,7 @@ enum Action {
     Pause(bool),
     CharInput(bool),
     Gamepad(PadMode),
+    RescanPads,
     TapeTurbo(bool),
 }
 
@@ -901,6 +902,11 @@ impl Gui {
                 }
             }
             Action::Speed(s) => self.speed = s,
+            Action::RescanPads => {
+                self.release_pads();
+                self.pad_slots.clear();
+                self.pads.rescan();
+            }
             Action::Gamepad(mode) => {
                 self.release_pads();
                 self.pad_mode = mode;
@@ -1251,6 +1257,14 @@ impl Gui {
                         }
                         if ui.radio(self.pad_mode == PadMode::Off, t("使わない", "Off")).clicked() {
                             acts.push(Action::Gamepad(PadMode::Off));
+                        }
+                        ui.separator();
+                        if ui
+                            .button(t("ゲームパッドを探し直す", "Re-scan gamepads"))
+                            .on_hover_text(t("つないだのに反応しないときに", "When a connected pad does not respond"))
+                            .clicked()
+                        {
+                            acts.push(Action::RescanPads);
                         }
                     });
                     ui.add_enabled_ui(self.m.has_char_input(), |ui| {
@@ -1642,6 +1656,12 @@ impl ApplicationHandler for Gui {
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::DroppedFile(p) => self.dropped(p),
+            WindowEvent::Focused(f) => {
+                // some host gamepad APIs deliver input only to the window in front
+                if std::env::var_os("EMU_PAD_LOG").is_some() {
+                    eprintln!("pads: window {}", if f { "focused" } else { "lost focus" });
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let name = format!("{:?}", code);

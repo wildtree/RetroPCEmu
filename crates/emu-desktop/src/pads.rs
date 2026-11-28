@@ -4,6 +4,9 @@
 //!
 //! Windows / macOS: gilrs. Linux: the kernel joystick interface (/dev/input/js*),
 //! read directly so no extra libraries are needed to build or run.
+//!
+//! EMU_PAD_LOG=1 reports connections and re-scans on stderr; =2 also every raw
+//! button / axis event gilrs delivers.
 
 use emu_modules::emu_core::host::{PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
 
@@ -25,22 +28,78 @@ pub struct Pads {
     js: linux::Js,
 }
 
+fn pad_log() -> bool {
+    std::env::var_os("EMU_PAD_LOG").is_some()
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn pad_log_raw() -> bool {
+    std::env::var("EMU_PAD_LOG").is_ok_and(|v| v == "2")
+}
+
+/// The gilrs context, with what it finds listed when logging.
+#[cfg(any(windows, target_os = "macos"))]
+fn open_gilrs(why: &str) -> Option<gilrs::Gilrs> {
+    let g = match gilrs::Gilrs::new() {
+        Ok(g) => g,
+        Err(gilrs::Error::NotImplemented(g)) => g,
+        Err(e) => {
+            if pad_log() {
+                eprintln!("pads: {}: cannot open the gamepad library: {}", why, e);
+            }
+            return None;
+        }
+    };
+    if pad_log() {
+        let list: Vec<String> = g.gamepads().map(|(id, p)| format!("#{} \"{}\" mapping {:?}", usize::from(id), p.name(), p.mapping_source())).collect();
+        eprintln!("pads: {}: {} pad(s) {:?}", why, list.len(), list);
+    }
+    Some(g)
+}
+
 impl Pads {
     pub fn new() -> Pads {
         Pads {
             #[cfg(any(windows, target_os = "macos"))]
-            gilrs: gilrs::Gilrs::new().ok(),
+            gilrs: open_gilrs("start"),
             #[cfg(all(unix, not(target_os = "macos")))]
             js: linux::Js::default(),
+        }
+    }
+
+    /// Forget every pad and look for them again (menu "re-scan").
+    pub fn rescan(&mut self) {
+        if pad_log() {
+            eprintln!("pads: re-scan");
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.gilrs = None; // stop the old event thread first
+            self.gilrs = open_gilrs("re-scan");
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.js = linux::Js::default();
         }
     }
 
     /// Current state of every connected pad, in connection order.
     #[cfg(any(windows, target_os = "macos"))]
     pub fn poll(&mut self) -> Vec<PadInfo> {
-        use gilrs::{Axis, Button};
+        use gilrs::{Axis, Button, EventType};
         let Some(g) = self.gilrs.as_mut() else { return vec![] };
-        while g.next_event().is_some() {}
+        while let Some(ev) = g.next_event() {
+            match ev.event {
+                EventType::Connected | EventType::Disconnected => {
+                    if pad_log() {
+                        let p = g.gamepad(ev.id);
+                        eprintln!("pads: {:?} #{} \"{}\" mapping {:?}", ev.event, usize::from(ev.id), p.name(), p.mapping_source());
+                    }
+                }
+                e if pad_log_raw() => eprintln!("pads: #{} {:?}", usize::from(ev.id), e),
+                _ => {}
+            }
+        }
         let buttons = [Button::South, Button::East, Button::West, Button::North, Button::LeftTrigger, Button::RightTrigger, Button::Select, Button::Start];
         g.gamepads()
             .map(|(id, p)| {
