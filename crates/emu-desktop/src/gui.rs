@@ -146,8 +146,9 @@ enum Action {
 }
 
 /// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
-/// ` pauses for a second.
-fn auto_key_script(text: &str) -> Vec<(f64, &'static str, bool)> {
+/// ` pauses for a second. The last key of each character carries the character, as
+/// the host keyboard's text does.
+fn auto_key_script(text: &str) -> Vec<(f64, &'static str, bool, Option<char>)> {
     let mut t = 3.0;
     let mut out = vec![];
     for c in text.chars() {
@@ -156,11 +157,12 @@ fn auto_key_script(text: &str) -> Vec<(f64, &'static str, bool)> {
             continue;
         }
         if let Some(keys) = crate::char_keys(c) {
-            for k in &keys {
-                out.push((t, *k, true));
+            let text = if c == '\n' { None } else { Some(c) };
+            for (i, k) in keys.iter().enumerate() {
+                out.push((t, *k, true, if i + 1 == keys.len() { text } else { None }));
             }
             for k in keys.iter().rev() {
-                out.push((t + 0.06, *k, false));
+                out.push((t + 0.06, *k, false, None));
             }
             t += 0.12;
         }
@@ -346,9 +348,11 @@ pub struct Gui {
     autoquit: Option<Instant>,
     /// EMU_TYPE=<text>: key presses to replay from 3s on (` = one second pause), as
     /// (seconds after start, key, down); for testing the GUI path
-    auto_keys: Vec<(f64, &'static str, bool)>,
+    auto_keys: Vec<(f64, &'static str, bool, Option<char>)>,
     /// EMU_FAKEPAD=<hex>@<from>:<to>,...: a scripted extra gamepad (PAD_* bits)
     fake_pad: Vec<(u32, f64, f64)>,
+    /// EMU_DEBUG_DEVICE=<name>: print that device's state once a second
+    debug_device: Option<(String, Instant)>,
     frames: u32,
     fps_t: Instant,
     start: Instant,
@@ -529,6 +533,7 @@ impl Gui {
             ctrl: false,
             snapshot: false,
             auto_keys: std::env::var("EMU_TYPE").map(|s| auto_key_script(&s.replace("\\n", "\n"))).unwrap_or_default(),
+            debug_device: std::env::var("EMU_DEBUG_DEVICE").ok().map(|d| (d, Instant::now())),
             fake_pad: std::env::var("EMU_FAKEPAD")
                 .map(|s| {
                     s.split(',')
@@ -980,10 +985,21 @@ impl Gui {
         if !self.auto_keys.is_empty() {
             let t = self.start.elapsed().as_secs_f64();
             while self.auto_keys.first().is_some_and(|k| k.0 <= t) {
-                let (_, k, down) = self.auto_keys.remove(0);
+                let (_, k, down, ch) = self.auto_keys.remove(0);
                 if let Some(code) = key_code(k) {
-                    self.m.key_event(code, down);
+                    // the same path as the host keyboard (character input or key positions)
+                    if self.char_input {
+                        self.m.char_event(code, if down { ch } else { None }, down);
+                    } else {
+                        self.m.key_event(code, down);
+                    }
                 }
+            }
+        }
+        if let Some((dev, next)) = &mut self.debug_device {
+            if Instant::now() >= *next {
+                *next = Instant::now() + Duration::from_secs(1);
+                eprintln!("{:.1}s {}: {}", self.start.elapsed().as_secs_f64(), dev, self.m.debug_state(dev).unwrap_or_else(|| "(no such device)".into()));
             }
         }
         self.supervise_audio();

@@ -519,7 +519,7 @@ impl Device for P6Sub {
     }
     fn debug_state(&self) -> String {
         format!(
-            "pending={:02X} vec={:02X} key={:02X} pc={:02X}/{:02X} kana={} cas={} pos={}/{}",
+            "pending={:02X} vec={:02X} key={:02X} pc={:02X}/{:02X} kana={} cas={} pos={}/{} gamekey={:02X} held=[{}] char_held={}",
             self.pending,
             self.sub_vector,
             self.keycode,
@@ -528,7 +528,10 @@ impl Device for P6Sub {
             self.kana,
             self.cas_switch,
             self.tape_pos,
-            self.tape.len()
+            self.tape.len(),
+            self.joy_code(),
+            (0..80).filter(|i| self.count[*i] > 0).map(|i| format!("{}.{}", i / 8, i % 8)).collect::<Vec<_>>().join(" "),
+            self.char_held.len()
         )
     }
 }
