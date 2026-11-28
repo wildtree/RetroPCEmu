@@ -925,7 +925,7 @@ name = "sub"
 type = "p6_sub"
 keymap = "p6_keymap.toml"
 io = [{ space = "io", base = 0x90, count = 4 }, { space = "io", base = 0x94, count = 4 }, { space = "io", base = 0x98, count = 4 }, { space = "io", base = 0x9C, count = 4 }]
-inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]" }
+inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]", joy1 = "joy" }
 outputs = { int = "sub_int", pc = "ppi_pc" }
 
 [[device]]

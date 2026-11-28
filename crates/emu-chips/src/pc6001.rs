@@ -5,7 +5,7 @@
 //! Behaviour follows MAME's pc6001 driver (BSD-3-Clause, Angelo Salese), which
 //! documents the sub-CPU commands, key codes, interrupt vectors and screen modes.
 
-use emu_core::host::{key_code, Layer, OPAQUE};
+use emu_core::host::{key_code, Layer, OPAQUE, PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
 use emu_core::memory::RegionId;
 use emu_core::{BuildCtx, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, MS, SEC, US};
 
@@ -19,6 +19,9 @@ const EV_TAPE: u32 = 3;
 const IRQ_SUB: u8 = 1;
 const IRQ_JOY: u8 = 2;
 const IRQ_TIMER: u8 = 4;
+
+// on_signal input indices
+const IN_JOY1: u32 = 2;
 
 /// Key codes the sub-CPU sends: [normal, shift, kana, kana+shift][row * 8 + bit]
 /// (matrix of 10 rows; row 0: -, CTRL, SHIFT, GRAPH; row 9 bit 0: KANA).
@@ -102,6 +105,8 @@ pub struct P6Sub {
     baud: u32,
     /// a tape byte was delivered and its interrupt not yet taken: the next one waits
     tape_unread: bool,
+    /// joystick 1 (`host::PAD_*` bits) as the game-key / joystick reply sees it
+    joy: u32,
 }
 
 impl P6Sub {
@@ -127,6 +132,7 @@ impl P6Sub {
             }
         }
         bc.w.char_input = true;
+        bc.input_listen("joy1", 0, IN_JOY1);
         Ok(P6Sub {
             id: bc.id,
             map,
@@ -156,6 +162,7 @@ impl P6Sub {
             cas_switch: false,
             baud: 1200,
             tape_unread: false,
+            joy: 0,
         })
     }
 
@@ -223,7 +230,19 @@ impl P6Sub {
 
     fn joy_code(&self) -> u8 {
         let dirs = (0..8).filter(|b| self.held(8, *b)).fold(0u8, |a, b| a | (1 << b)) & 0x3C;
-        ((self.held(5, 7) as u8) << 7) | dirs | ((self.held(8, 1) as u8) << 1) | self.held(0, 2) as u8
+        let keys = ((self.held(5, 7) as u8) << 7) | dirs | ((self.held(8, 1) as u8) << 1) | self.held(0, 2) as u8;
+        keys | Self::pad_bits(self.joy)
+    }
+
+    /// A gamepad (`host::PAD_*`) folded into the game-key / joystick reply byte, at
+    /// the same bits the cursor keys and space use (up 2, down 3, right 4, left 5,
+    /// trigger 7), so a pad used as joystick 1 drives games that read this reply.
+    fn pad_bits(pad: u32) -> u8 {
+        ((pad & PAD_UP != 0) as u8) << 2
+            | ((pad & PAD_DOWN != 0) as u8) << 3
+            | ((pad & PAD_RIGHT != 0) as u8) << 4
+            | ((pad & PAD_LEFT != 0) as u8) << 5
+            | ((pad & (PAD_B0 | PAD_B0 << 1) != 0) as u8) << 7
     }
 
     fn start_repeat(&mut self, key: KeyCode, code: u8, fnkey: bool, ctx: &mut Ctx) {
@@ -339,8 +358,12 @@ impl Device for P6Sub {
         }
         v
     }
-    fn on_signal(&mut self, _input: u32, _value: u32, ctx: &mut Ctx) {
-        self.schedule_timer(ctx);
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input == IN_JOY1 {
+            self.joy = value;
+        } else {
+            self.schedule_timer(ctx);
+        }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
         match tag {

@@ -519,9 +519,9 @@ type = "ym2203"
 clock = "opn"
 io = { space = "main_io", base = 0x44 }
 outputs = { irq = "opn_irq" }
-# joystick port on the SSG I/O ports (active low): A bits 0-3 = up/down/left/right,
-# B bits 0-1 = triggers 1/2
-inputs = { porta = "~joy & 0x0F | 0xF0", portb = "~(joy >> 4) & 0x03 | 0xFC" }
+# joystick port on the SSG I/O port A (active low, the PC-8801 standard): bits 0-3 =
+# up/down/left/right, bits 4-5 = triggers 1/2 (host buttons A/B). Port B is left idle.
+inputs = { porta = "(~((joy & 0x0F) | (((joy >> 4) & 0x03) << 4)) & 0x3F) | 0xC0" }
 volume = 1.0
 
 [[device]]
