@@ -611,6 +611,28 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         w.exprs[idx as usize] = e;
     }
 
+    // space-wide and I/O waits
+    for (i, s) in cfg.space.iter().enumerate() {
+        if let Some(src) = &s.wait {
+            let k = compile(&mut w, &src.to_src(), &[]).map_err(|e| format!("space '{}': wait: {}", s.name, e))?;
+            let e = w.exprs[k as usize].clone();
+            for d in e.deps.iter().copied() {
+                w.signals.listen(d, Listener::SpaceWait(i as u32));
+            }
+            w.spaces[i].bus_wait = Some(e);
+        }
+    }
+    for (i, s) in cfg.iospace.iter().enumerate() {
+        if let Some(src) = &s.wait {
+            let k = compile(&mut w, &src.to_src(), &[]).map_err(|e| format!("iospace '{}': wait: {}", s.name, e))?;
+            let e = w.exprs[k as usize].clone();
+            for d in e.deps.iter().copied() {
+                w.signals.listen(d, Listener::IoWait(i as u32));
+            }
+            w.iospaces[i].wait = Some(e);
+        }
+    }
+
     // map rules
     for m in &cfg.map {
         let sp = w.spaces.iter().position(|s| s.name == m.space).ok_or_else(|| format!("map: unknown space '{}'", m.space))?;
@@ -630,6 +652,10 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
                     .ok_or_else(|| format!("map: unknown device '{}'", &n[1..])),
                 Some(n) => w.mem.find(n).map(|r| Some(Target::Region(r))).ok_or_else(|| format!("map: unknown region '{}'", n)),
             }
+        };
+        let hold = match &m.hold {
+            None => None,
+            Some(n) => Some(*dev_ids.get(n.as_str()).ok_or_else(|| format!("map: hold: unknown device '{}'", n))?),
         };
         let mut read = target(&w, &m.read)?;
         let mut write = target(&w, &m.write)?;
@@ -652,7 +678,15 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
                 Some(w.exprs[i as usize].clone())
             }
         };
+        let wait = match &m.wait {
+            None => expr::Expr::constant(0),
+            Some(o) => {
+                let i = compile(&mut w, &o.to_src(), &[]).map_err(|e| format!("map {:#x}: wait: {}", m.range[0], e))?;
+                w.exprs[i as usize].clone()
+            }
+        };
         let mut deps = offset.deps.clone();
+        deps.extend(wait.deps.iter().copied());
         if let Some(e) = &when {
             deps.extend(e.deps.iter().copied());
         }
@@ -663,9 +697,11 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             write,
             offset,
             when,
-            wait: m.wait as u8,
+            wait,
+            hold,
             active: false,
             off_val: 0,
+            wait_val: 0,
         };
         let ri = w.spaces[sp].add_rule(rule)?;
         for d in deps {

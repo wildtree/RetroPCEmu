@@ -69,6 +69,8 @@ pub struct Page {
     pub kind: u8,
     pub wait: u8,
     pub dev: u16,
+    /// device asked before each access (`Device::bus_hold`), + 1; 0 = none
+    pub hold: u16,
     /// Arena offset (PAGE_MEM) or device-local offset (PAGE_DEV) of the page start.
     pub base: u32,
 }
@@ -80,10 +82,12 @@ pub struct MapRule {
     pub write: Option<Target>,
     pub offset: Expr,
     pub when: Option<Expr>,
-    pub wait: u8,
+    pub wait: Expr,
+    pub hold: Option<u32>,
     // cached evaluation
     pub active: bool,
     pub off_val: u32,
+    pub wait_val: u8,
 }
 
 pub struct Space {
@@ -96,6 +100,9 @@ pub struct Space {
     pub wpages: Vec<Page>,
     /// rule indices covering each page, in priority order
     page_rules: Vec<Vec<u32>>,
+    /// wait states added to every access (`[[space]] wait`), and its current value
+    pub bus_wait: Option<Expr>,
+    pub bus_wait_val: u32,
 }
 
 impl Space {
@@ -110,7 +117,14 @@ impl Space {
             rpages: vec![Page::default(); n],
             wpages: vec![Page::default(); n],
             page_rules: vec![vec![]; n],
+            bus_wait: None,
+            bus_wait_val: 0,
         }
+    }
+
+    /// Re-evaluate the space-wide wait.
+    pub fn eval_bus_wait(&mut self, sig: &[u32]) {
+        self.bus_wait_val = self.bus_wait.as_ref().map(|e| e.eval(sig, &crate::expr::NO_VARS).max(0) as u32).unwrap_or(0);
     }
 
     pub fn page_size(&self) -> u32 {
@@ -139,9 +153,11 @@ impl Space {
         let vars = crate::expr::NO_VARS;
         let active = rule.when.as_ref().map(|e| e.eval(sig, &vars) != 0).unwrap_or(true);
         let off = rule.offset.eval(sig, &vars) as u32;
-        let changed = active != rule.active || (active && off != rule.off_val);
+        let wait = rule.wait.eval(sig, &vars).clamp(0, 255) as u8;
+        let changed = active != rule.active || (active && (off != rule.off_val || wait != rule.wait_val));
         rule.active = active;
         rule.off_val = off;
+        rule.wait_val = wait;
         changed
     }
 
@@ -153,6 +169,7 @@ impl Space {
     }
 
     pub fn rebuild_all(&mut self, sig: &[u32], mem: &Memory) {
+        self.eval_bus_wait(sig);
         for r in 0..self.rules.len() as u32 {
             self.eval_rule(r, sig);
         }
@@ -175,13 +192,15 @@ impl Space {
             let rel = rule.off_val.wrapping_add(paddr - rule.start);
             if !rset {
                 if let Some(t) = rule.read {
-                    rp = make_page(t, rel, rule.wait, mem);
+                    rp = make_page(t, rel, rule.wait_val, mem);
+                    rp.hold = rule.hold.map(|d| d as u16 + 1).unwrap_or(0);
                     rset = true;
                 }
             }
             if !wset {
                 if let Some(t) = rule.write {
-                    wp = make_page(t, rel, rule.wait, mem);
+                    wp = make_page(t, rel, rule.wait_val, mem);
+                    wp.hold = rule.hold.map(|d| d as u16 + 1).unwrap_or(0);
                     wset = true;
                 }
             }
@@ -208,12 +227,12 @@ impl Space {
 
 fn make_page(t: Target, rel: u32, wait: u8, mem: &Memory) -> Page {
     match t {
-        Target::None => Page { kind: PAGE_NONE, wait, dev: 0, base: 0 },
+        Target::None => Page { kind: PAGE_NONE, wait, dev: 0, hold: 0, base: 0 },
         Target::Region(id) => {
             let r = &mem.regions[id as usize];
-            Page { kind: PAGE_MEM, wait, dev: 0, base: r.start + (rel % r.size) }
+            Page { kind: PAGE_MEM, wait, dev: 0, hold: 0, base: r.start + (rel % r.size) }
         }
-        Target::Device(d) => Page { kind: PAGE_DEV, wait, dev: d as u16, base: rel },
-        Target::Io(io) => Page { kind: PAGE_IO, wait, dev: io as u16, base: rel },
+        Target::Device(d) => Page { kind: PAGE_DEV, wait, dev: d as u16, hold: 0, base: rel },
+        Target::Io(io) => Page { kind: PAGE_IO, wait, dev: io as u16, hold: 0, base: rel },
     }
 }

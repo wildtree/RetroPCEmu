@@ -9,7 +9,7 @@
 //! iospace = "main_io"     # I/O space
 //! int_ack = "intc"        # device answering interrupt acknowledge (optional)
 //! int_vector = 0xFF       # data bus value on acknowledge when no int_ack device
-//! m1_wait = 0             # extra cycles per opcode fetch
+//! m1_wait = 0             # extra cycles per opcode fetch (or inputs.m1_wait: an expression)
 //! trace = false           # keep the last 4096 PCs (shown by --dump)
 //! trace_freeze_pc = -1    # with trace: stop recording at the first fetch from this
 //! trace_freeze_after = 0  #   address after this many seconds (keeps the path into a crash)
@@ -41,6 +41,8 @@ pub struct Z80Device {
     freeze_pc: i64,
     freeze_after: emu_core::Time,
     frozen: Option<(emu_core::Time, z80::Z80)>,
+    /// `inputs.m1_wait`: M1 wait states from a signal (overrides the param)
+    m1_wait_in: Option<SigId>,
 }
 
 impl Z80Device {
@@ -61,6 +63,7 @@ impl Z80Device {
             freeze_pc: bc.int("trace_freeze_pc", -1),
             freeze_after: (bc.float("trace_freeze_after", 0.0) * emu_core::SEC as f64) as emu_core::Time,
             frozen: None,
+            m1_wait_in: if bc.has_input("m1_wait") { Some(bc.input_listen("m1_wait", 0, 0)) } else { None },
         })
     }
 }
@@ -115,16 +118,27 @@ impl Z80Bus for Bus<'_, '_> {
     fn take_wait(&mut self) -> u32 {
         std::mem::take(&mut self.ctx.wait)
     }
+    #[inline]
+    fn sync(&mut self, cycles: u64) {
+        self.ctx.sync_cycles(cycles);
+    }
 }
 
 impl Device for Z80Device {
-    fn reset(&mut self, _ctx: &mut Ctx) {
+    fn reset(&mut self, ctx: &mut Ctx) {
         let c = self.core.cycles;
         let w = self.core.m1_wait;
         self.core.reset();
         self.core.cycles = c;
         self.core.m1_wait = w;
         self.core.pc = self.reset_pc;
+        if let Some(s) = self.m1_wait_in {
+            self.core.m1_wait = ctx.signal(s) as u8;
+        }
+    }
+
+    fn on_signal(&mut self, _input: u32, value: u32, _ctx: &mut Ctx) {
+        self.core.m1_wait = value as u8;
     }
 
     fn is_cpu(&self) -> bool {

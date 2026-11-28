@@ -61,6 +61,9 @@ impl Machine {
         for sp in &mut w.spaces {
             sp.rebuild_all(&w.signals.values, &w.mem);
         }
+        for io in &mut w.iospaces {
+            io.wait_val = io.wait.as_ref().map(|e| e.eval(&w.signals.values, &NO_VARS).max(0) as u32).unwrap_or(0);
+        }
         for c in &mut w.clocks {
             c.freq = crate::time::Freq::from_hz(c.expr.eval(&w.signals.values, &NO_VARS) as f64);
         }

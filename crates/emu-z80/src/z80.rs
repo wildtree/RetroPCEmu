@@ -21,6 +21,10 @@ pub trait Z80Bus {
     fn take_wait(&mut self) -> u32 {
         0
     }
+    /// The cycle counter at the start of an instruction (so devices see the
+    /// current time during memory accesses).
+    #[inline]
+    fn sync(&mut self, _cycles: u64) {}
 }
 
 pub const CF: u8 = 0x01;
@@ -485,6 +489,7 @@ impl Z80 {
                 self.r = (self.r & 0x80) | ((self.r as u64 + n) as u8 & 0x7F);
                 continue;
             }
+            bus.sync(self.cycles);
             self.step(bus);
             self.cycles += bus.take_wait() as u64;
         }

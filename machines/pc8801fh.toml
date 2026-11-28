@@ -51,6 +51,14 @@ default = 1
 choices = [{ label = "4MHz", value = 0 }, { label = "8MHz", value = 1 }]
 
 [[switch]]
+name = "mem_wait"
+label = "Memory wait"
+label_ja = "メモリウェイト"
+group = "DIP"
+default = 0
+choices = [{ label = "Off", label_ja = "なし", value = 0 }, { label = "On", label_ja = "あり", value = 1 }]
+
+[[switch]]
 name = "basic_mode"
 label = "BASIC mode"
 label_ja = "BASICモード"
@@ -276,17 +284,31 @@ name = "textdma"   # what the DMA controller sees when it fetches text VRAM
 name = "main_io"
 
 # ---- main address space. Later rules override earlier ones.
+#
+# Wait states after CSCP (ePC-8801MA): main memory +1 at 8MHz, +1 more with the
+# memory wait DIP switch (at 4MHz on reads only); high-speed text VRAM at 8MHz +2 on
+# reads, +1 on writes; GVRAM while graphics are shown: V1S/N without high-speed
+# drawing (port 40h bit 4) +68 (8MHz +90, 400 lines +114/+141) outside the vertical
+# blanking, otherwise +2 (8MHz +5; +0 / +3 in the vertical blanking).
 
 [[map]]
 space = "main"
 range = [0x0000, 0xFFFF]
-rw = "mainram"
+read = "mainram"
+wait = "clock8m ? 1 + mem_wait : mem_wait"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+write = "mainram"
+wait = "clock8m ? 1 + mem_wait : 0"
 
 [[map]]
 space = "main"
 range = [0x0000, 0x7FFF]
 read = "n88rom"
 when = "(port31 & 6) == 0"
+wait = "clock8m ? 1 + mem_wait : mem_wait"
 comment = "N88-BASIC ROM (writes fall through to RAM)"
 
 [[map]]
@@ -295,6 +317,7 @@ range = [0x6000, 0x7FFF]
 read = "n88ext"
 offset = "port32[1:0] * 0x2000"
 when = "(port31 & 6) == 0 && !port71[0]"
+wait = "clock8m ? 1 + mem_wait : mem_wait"
 comment = "N88 extended ROM banks 0-3"
 
 [[map]]
@@ -302,37 +325,72 @@ space = "main"
 range = [0x0000, 0x7FFF]
 read = "n80rom"
 when = "(port31 & 6) == 4"
+wait = "clock8m ? 1 + mem_wait : mem_wait"
 comment = "N-BASIC ROM"
 
 [[map]]
 space = "main"
 range = [0x8000, 0x83FF]
-rw = "mainram"
+read = "mainram"
 offset = "port70 * 256"
 when = "(port31 & 6) == 0"
+wait = "clock8m ? 1 + mem_wait : mem_wait"
 comment = "text window"
 
 [[map]]
 space = "main"
+range = [0x8000, 0x83FF]
+write = "mainram"
+offset = "port70 * 256"
+when = "(port31 & 6) == 0"
+wait = "clock8m ? 1 + mem_wait : 0"
+
+[[map]]
+space = "main"
 range = [0xF000, 0xFFFF]
-rw = "tvram"
+read = "tvram"
 when = "!port32[4]"
+wait = "clock8m ? 2 : mem_wait"
 comment = "high-speed text VRAM"
 
 [[map]]
 space = "main"
+range = [0xF000, 0xFFFF]
+write = "tvram"
+when = "!port32[4]"
+wait = "clock8m ? 1 : 0"
+
+[[map]]
+space = "main"
 range = [0xC000, 0xFFFF]
-rw = "gvram"
+read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
+wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM plane (independent access mode)"
 
 [[map]]
 space = "main"
 range = [0xC000, 0xFFFF]
-rw = "@alu"
+write = "gvram"
+offset = "gvsel * 0x4000"
+when = "!port32[6] && gvsel != 3"
+wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0)"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+read = "@alu"
 when = "port32[6] && port35[7]"
+wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM through the ALU (expanded access mode)"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+write = "@alu"
+when = "port32[6] && port35[7]"
+wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0)"
 
 # ---- text DMA view
 
@@ -452,7 +510,8 @@ clock = "cpu"
 space = "main"
 iospace = "main_io"
 int_ack = "intc"
-inputs = { int = "main_int" }
+# M1 wait: V1S/N at 4MHz without the memory wait switch (CSCP)
+inputs = { int = "main_int", m1_wait = "(basic_mode == 0 || basic_mode == 3) && !mem_wait && !clock8m" }
 
 [[device]]
 name = "intc"
@@ -543,7 +602,10 @@ inputs = { enable = "port40[5]", direct = "port40[7]" }
 name = "crtc"
 type = "upd3301"
 io = { space = "main_io", base = 0x50 }
-inputs = { line_hz = "monitor24k ? 24830 : 15980", lines = "monitor24k ? 448 : 262", vrtc_lines = "monitor24k ? 48 : 62" }
+# text DMA holds the Z80 in V1S/N (V1H/V2 fetch text from the separate high-speed VRAM)
+cpu = "maincpu"
+dmac = "dmac"
+inputs = { line_hz = "monitor24k ? 24830 : 15980", lines = "monitor24k ? 448 : 262", vrtc_lines = "monitor24k ? 48 : 62", busreq_x100 = "clock8m ? 1058 : 595", busreq_on = "(basic_mode == 0 || basic_mode == 3)" }
 outputs = { vrtc = "vrtc", display = "crtc_display" }
 
 [[device]]

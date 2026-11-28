@@ -43,6 +43,10 @@ pub trait Device {
     /// The device's clock domain changed frequency.
     fn on_clock_change(&mut self, _ctx: &mut Ctx) {}
 
+    /// Called before an access to pages mapped with `hold = "<this device>"`: the
+    /// device may hold the CPU (`Ctx::stall_cpu`), e.g. until the display blanks.
+    fn bus_hold(&mut self, _ctx: &mut Ctx) {}
+
     /// Interrupt acknowledge cycle (interrupt controllers return the vector/opcode).
     fn int_ack(&mut self, _ctx: &mut Ctx) -> u8 {
         0xFF
@@ -262,6 +266,27 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    #[cold]
+    fn bus_hold(&mut self, hold: u16) {
+        let devs = self.devs;
+        if let Ok(mut d) = devs[hold as usize - 1].try_borrow_mut() {
+            d.bus_hold(self);
+        }
+    }
+
+    /// Hold an executing device (CPU) off the bus for `cycles` of its clock, as a
+    /// bus request (DMA) or a WAIT line does. From the CPU's own bus accesses the
+    /// cycles are added after the current instruction; from an event, the CPU's
+    /// next instructions start that much later.
+    pub fn stall_cpu(&mut self, dev: DevId, cycles: u64) {
+        let Some(i) = self.w.cpus.iter().position(|s| s.dev == dev) else { return };
+        if self.run.as_ref().is_some_and(|r| r.cpu == i) {
+            self.wait = self.wait.saturating_add(cycles.min(u32::MAX as u64) as u32);
+        } else {
+            self.w.cpus[i].cycles += cycles;
+        }
+    }
+
     /// End the running CPU's slice right after the current instruction so other
     /// executing devices catch up (used by inter-CPU communication chips).
     pub fn yield_now(&mut self) {
@@ -349,6 +374,15 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 Listener::Clock(c) => self.update_clock(c),
+                Listener::SpaceWait(s) => {
+                    let w = &mut *self.w;
+                    w.spaces[s as usize].eval_bus_wait(&w.signals.values);
+                }
+                Listener::IoWait(s) => {
+                    let w = &mut *self.w;
+                    let io = &mut w.iospaces[s as usize];
+                    io.wait_val = io.wait.as_ref().map(|e| e.eval(&w.signals.values, &NO_VARS).max(0) as u32).unwrap_or(0);
+                }
             }
         }
         self.depth -= 1;
@@ -412,19 +446,22 @@ impl<'a> Ctx<'a> {
         let a = addr & sp.addr_mask;
         let pg = sp.rpages[(a >> sp.page_bits) as usize];
         let off = a & ((1 << sp.page_bits) - 1);
-        self.wait += pg.wait as u32;
+        let unm = sp.unmapped;
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        if pg.hold != 0 {
+            self.bus_hold(pg.hold);
+        }
         match pg.kind {
             PAGE_MEM => self.w.mem.data[(pg.base + off) as usize],
             PAGE_IO => self.io_read(pg.dev as u32, pg.base + off),
             PAGE_DEV => {
-                let unm = sp.unmapped;
                 let devs = self.devs;
                 match devs[pg.dev as usize].try_borrow_mut() {
                     Ok(mut d) => d.mem_read(pg.base + off, self),
                     Err(_) => unm,
                 }
             }
-            _ => sp.unmapped,
+            _ => unm,
         }
     }
 
@@ -434,7 +471,10 @@ impl<'a> Ctx<'a> {
         let a = addr & sp.addr_mask;
         let pg = sp.wpages[(a >> sp.page_bits) as usize];
         let off = a & ((1 << sp.page_bits) - 1);
-        self.wait += pg.wait as u32;
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        if pg.hold != 0 {
+            self.bus_hold(pg.hold);
+        }
         match pg.kind {
             PAGE_MEM => self.w.mem.data[(pg.base + off) as usize] = v,
             PAGE_IO => self.io_write(pg.dev as u32, pg.base + off, v),
@@ -460,6 +500,7 @@ impl<'a> Ctx<'a> {
         let p = port & sp.mask;
         let h = sp.read[p as usize];
         let unm = sp.unmapped;
+        self.wait += sp.wait_val;
         let v = match h {
             IoRead::None => unm,
             IoRead::Dev { dev, reg } => {
@@ -484,6 +525,7 @@ impl<'a> Ctx<'a> {
         let sp = &self.w.iospaces[io as usize];
         let p = port & sp.mask;
         let h = sp.write[p as usize];
+        self.wait += sp.wait_val;
         if self.w.trace_io {
             eprintln!("[{:>12}] OUT {}:{:02X} <- {:02X}", self.now() / 1000, sp.name, port, v);
         }

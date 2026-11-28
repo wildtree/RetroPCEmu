@@ -694,3 +694,111 @@ fn pc6001mk2_soldier_cartridge_switches_banks_and_has_ram() {
     assert_eq!(m.peek("main", 0xC000), Some(0x5A), "port 7Fh did not switch the ROM bank");
     assert_eq!(m.peek("main", 0xC001), Some(0x77), "cartridge RAM at 6000h did not keep the value");
 }
+
+/// A bare Z80 machine for timing tests: the loop at 0000h counts in BC and stores
+/// it at 8000h (per pass: 5 opcode fetches, 11 memory accesses, one OUT, 49 T-states).
+fn wait_machine(extra: &str) -> Machine {
+    let prog: Vec<u8> = vec![
+        0x01, 0x00, 0x00, // ld bc,0
+        0x03, // loop: inc bc
+        0xED, 0x43, 0x00, 0x80, // ld (8000h),bc
+        0xD3, 0x10, // out (10h),a
+        0x18, 0xF7, // jr loop
+    ];
+    let toml = format!(
+        r#"
+[machine]
+name = "waits"
+[clock.cpu]
+hz = 4000000
+[[region]]
+name = "rom"
+size = 0x100
+files = [{{ file = "prog.bin", offset = 0 }}]
+[[region]]
+name = "ram"
+size = 0x100
+[[space]]
+name = "main"
+{space}
+[[iospace]]
+name = "io"
+{io}
+[[switch]]
+name = "w"
+label = "w"
+default = 0
+choices = [{{ label = "0", value = 0 }}, {{ label = "1", value = 1 }}, {{ label = "2", value = 2 }}]
+[[map]]
+space = "main"
+range = [0x0000, 0x00FF]
+read = "rom"
+{rule}
+[[map]]
+space = "main"
+range = [0x8000, 0x80FF]
+rw = "ram"
+{hold}
+{rule}
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+{cpu}
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.25
+inputs = {{ line_hz = 15625, lines = 312, vblank_lines = 112 }}
+outputs = {{ vblank = "vblank", hblank = "hblank" }}
+[[device]]
+name = "vw"
+type = "blank_wait"
+clock = "cpu"
+cpu = "cpu"
+inputs = {{ hblank = "hblank", line_hz = 15625 }}
+"#,
+        hold = if extra == "blank" { "hold = \"vw\"" } else { "" },
+        space = if extra == "space" { "wait = \"w\"" } else { "" },
+        io = if extra == "io" { "wait = \"w\"" } else { "" },
+        rule = if extra == "rule" { "wait = \"w\"" } else { "" },
+        cpu = if extra == "m1" { "inputs = { m1_wait = \"w\" }" } else { "" },
+    );
+    let mut fs = emu_core::MemFs::default();
+    fs.files.insert("waits.toml".into(), toml.into_bytes());
+    fs.files.insert("prog.bin".into(), prog);
+    emu_core::build("waits.toml", &fs, &emu_modules::registry()).expect("timing machine builds")
+}
+
+fn loop_passes(m: &mut Machine) -> u32 {
+    m.run_for(10 * MS);
+    m.peek("main", 0x8000).unwrap() as u32 | (m.peek("main", 0x8001).unwrap() as u32) << 8
+}
+
+#[test]
+fn wait_states_slow_the_cpu_as_declared() {
+    // 10ms at 4MHz = 40000 T-states; 49 T-states per pass without waits
+    for (kind, per_pass) in [("rule", 11), ("space", 11), ("m1", 5), ("io", 1)] {
+        let mut m = wait_machine(kind);
+        let base = loop_passes(&mut m);
+        assert!((800..=830).contains(&base), "{}: {} passes without waits", kind, base);
+        // the wait follows its expression (here a switch) while running
+        m.set_switch("w", 2).unwrap();
+        let before = loop_passes(&mut m);
+        let slow = loop_passes(&mut m) - before;
+        let expect = 40000 / (49 + 2 * per_pass);
+        assert!(slow.abs_diff(expect) <= expect / 50, "{}: {} passes with 2 waits, expected about {}", kind, slow, expect);
+    }
+}
+
+#[test]
+fn blank_wait_holds_the_cpu_until_horizontal_blanking() {
+    // every pass writes to "VRAM" that may only be touched in the blanking: at most
+    // a couple of passes fit in each blanking (64us line, 16us blanking = 64 clocks)
+    let mut m = wait_machine("blank");
+    let passes = loop_passes(&mut m);
+    let lines = 15625 / 100; // lines in 10ms
+    assert!(passes >= lines / 2 && passes <= lines * 2, "{} passes for {} lines", passes, lines);
+}

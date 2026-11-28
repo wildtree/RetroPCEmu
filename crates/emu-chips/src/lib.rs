@@ -49,5 +49,6 @@ pub fn register(reg: &mut Registry) {
     reg.add("upd3301_text", "uPD3301 text layer (rows with attribute pairs via DMA)", |bc| Ok(Box::new(video::Upd3301Text::new(bc)?)));
     reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
     reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));
+    reg.add("blank_wait", "Memory the CPU may only access during horizontal blanking (WAIT until then)", |bc| Ok(Box::new(video::BlankWait::new(bc)?)));
     reg.add("video_timing", "Frame timing generator (vblank)", |bc| Ok(Box::new(video::VideoTiming::new(bc)?)));
 }

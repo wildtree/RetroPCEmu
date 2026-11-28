@@ -9,6 +9,12 @@ use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, SEC};
 
 /// inputs:  line_hz (24830), lines (448), vrtc_lines (48)   – expressions allowed
 /// outputs: vrtc, display (1 while the display is started)
+///
+/// Text DMA bus request (optional): params `cpu` (the CPU to hold) and `dmac` (the
+/// 8257); inputs `busreq_x100` (CPU clocks per transferred byte x 100, 0 = off) and
+/// `busreq_on` (condition). While the display and DMA channel 2 run, the CPU is held
+/// on every displayed line for (channel 2 count + 1) x clocks / displayed lines,
+/// as CSCP (ePC-8801MA) does after measurements on a PC-8801MA2.
 /// regs:    0 = parameter write / data read, 1 = command write / status read
 pub struct Upd3301 {
     id: DevId,
@@ -28,10 +34,17 @@ pub struct Upd3301 {
     status: u8,
     in_vrtc: bool,
     frame: u64,
+    cpu: Option<DevId>,
+    dmac: Option<DevId>,
+    busreq_x100: SigId,
+    busreq_on: SigId,
+    /// displayed lines left in this frame (bus request events)
+    lines_left: u64,
 }
 
 const EV_VRTC_START: u32 = 0;
 const EV_VRTC_END: u32 = 1;
+const EV_LINE: u32 = 2;
 
 impl Upd3301 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
@@ -53,7 +66,26 @@ impl Upd3301 {
             status: 0,
             in_vrtc: false,
             frame: 0,
+            cpu: bc.device("cpu")?,
+            dmac: bc.device("dmac")?,
+            busreq_x100: bc.input("busreq_x100", 0),
+            busreq_on: bc.input("busreq_on", 1),
+            lines_left: 0,
         })
+    }
+
+    /// Hold the CPU for this line's share of the text DMA.
+    fn bus_request(&mut self, ctx: &mut Ctx) {
+        let (Some(cpu), Some(dmac)) = (self.cpu, self.dmac) else { return };
+        let k = ctx.signal(self.busreq_x100);
+        if k == 0 || ctx.signal(self.busreq_on) == 0 || !self.display || ctx.query(dmac, "ch2.enabled") != Some(1) {
+            return;
+        }
+        let count = ctx.query(dmac, "ch2.count").unwrap_or(0) as u64 + 1;
+        let total = ctx.signal(self.lines).max(2) as u64;
+        let disp = total - (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+        let clocks = (count * k as u64 + disp * 50) / (disp * 100);
+        ctx.stall_cpu(cpu, clocks);
     }
 
     fn line_time(&self, ctx: &Ctx) -> Time {
@@ -144,6 +176,22 @@ impl Device for Upd3301 {
             EV_VRTC_END => {
                 self.in_vrtc = false;
                 ctx.set_signal(self.vrtc, 0);
+                if self.cpu.is_some() {
+                    let total = ctx.signal(self.lines).max(2) as u64;
+                    self.lines_left = total - (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+                    ctx.schedule_in(self.id, EV_LINE, 0);
+                }
+            }
+            EV_LINE => {
+                if !self.in_vrtc && self.lines_left > 0 {
+                    self.lines_left -= 1;
+                    self.bus_request(ctx);
+                    if self.lines_left > 0 {
+                        let lt = self.line_time(ctx);
+                        ctx.schedule_in(self.id, EV_LINE, lt);
+                    }
+                }
+                return;
             }
             _ => {}
         }

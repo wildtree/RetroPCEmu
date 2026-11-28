@@ -217,6 +217,8 @@ pub struct VideoTiming {
     vblank_n: SigId,
     hblank: SigId,
     hblank_frac: f64,
+    /// `inputs.hblank_permille`: the blanking part of a line from a signal
+    hblank_in: Option<SigId>,
     in_vblank: bool,
     in_hblank: bool,
 }
@@ -232,13 +234,20 @@ impl VideoTiming {
             vblank_n: bc.output("vblank_n"),
             hblank: bc.output("hblank"),
             hblank_frac: bc.float("hblank", 0.0).clamp(0.0, 0.9),
+            hblank_in: if bc.has_input("hblank_permille") { Some(bc.input("hblank_permille", 0)) } else { None },
             in_vblank: false,
             in_hblank: false,
         })
     }
+    fn frac(&self, ctx: &Ctx) -> f64 {
+        match self.hblank_in {
+            Some(s) => (ctx.signal(s) as f64 / 1000.0).clamp(0.0, 0.9),
+            None => self.hblank_frac,
+        }
+    }
     fn next_h(&self, ctx: &mut Ctx) {
         let lt = SEC / ctx.signal(self.line_hz).max(100) as u64;
-        let hb = (lt as f64 * self.hblank_frac) as u64;
+        let hb = (lt as f64 * self.frac(ctx)) as u64;
         ctx.schedule_in(self.id, 1, if self.in_hblank { hb.max(1) } else { (lt - hb).max(1) });
     }
     fn next(&self, ctx: &mut Ctx) {
@@ -256,7 +265,7 @@ impl Device for VideoTiming {
         ctx.set_signal(self.vblank, 0);
         ctx.set_signal(self.vblank_n, 1);
         self.next(ctx);
-        if self.hblank_frac > 0.0 {
+        if self.hblank_frac > 0.0 || self.hblank_in.is_some() {
             self.in_hblank = false;
             ctx.set_signal(self.hblank, 0);
             self.next_h(ctx);
@@ -273,6 +282,60 @@ impl Device for VideoTiming {
         ctx.set_signal(self.vblank, self.in_vblank as u32);
         ctx.set_signal(self.vblank_n, !self.in_vblank as u32);
         self.next(ctx);
+    }
+}
+
+// ====================================================================== blank_wait
+
+/// Memory that the CPU may only touch while the display is blanked (MZ-700 VRAM):
+/// an access during the display part of a line holds the CPU (WAIT) until the next
+/// horizontal blanking starts. Name it in the memory's map rule: `hold = "<name>"`.
+///
+/// params:  clock (the CPU's clock domain), cpu
+/// inputs:  hblank (1 while blanking; listened to for its start), line_hz
+pub struct BlankWait {
+    clock: emu_core::ClockId,
+    cpu: DevId,
+    hblank: SigId,
+    line_hz: SigId,
+    /// when the last horizontal blanking began
+    blank_start: Time,
+}
+
+impl BlankWait {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(BlankWait {
+            clock: bc.clock()?,
+            cpu: bc.device("cpu")?.ok_or("blank_wait: 'cpu' is required")?,
+            hblank: bc.input_listen("hblank", 0, 0),
+            line_hz: bc.input("line_hz", 15734),
+            blank_start: 0,
+        })
+    }
+
+    fn hold(&self, ctx: &mut Ctx) {
+        if ctx.signal(self.hblank) != 0 {
+            return;
+        }
+        let line = SEC / ctx.signal(self.line_hz).max(100) as u64;
+        let now = ctx.now();
+        let mut next = self.blank_start + line;
+        if next <= now {
+            next += (now - next) / line * line + line;
+        }
+        let cycles = ctx.clock_freq(self.clock).time_to_cycles_ceil(next - now);
+        ctx.stall_cpu(self.cpu, cycles);
+    }
+}
+
+impl Device for BlankWait {
+    fn on_signal(&mut self, _input: u32, value: u32, ctx: &mut Ctx) {
+        if value != 0 {
+            self.blank_start = ctx.now();
+        }
+    }
+    fn bus_hold(&mut self, ctx: &mut Ctx) {
+        self.hold(ctx);
     }
 }
 

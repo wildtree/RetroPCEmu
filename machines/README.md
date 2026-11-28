@@ -186,6 +186,31 @@ name = "main_io"
 mask = 0xFF        # ポートアドレスのデコード幅
 ```
 
+#### ウェイト
+アクセスごとに CPU のクロックを足すウェイトは 4 か所で書けます。どれも数値か式で、式に使った信号が
+変わると値が更新されます (毎アクセスで式を計算はしません)。
+* `[[map]]` の `wait`: その規則のページへのアクセス (ROM と RAM で違う、など)
+* `[[space]]` の `wait`: その空間へのすべてのアクセス (命令フェッチも含む。表示回路がバスを使う期間など)
+* `[[iospace]]` の `wait`: すべてのポートアクセス
+* `z80` の `inputs = { m1_wait = "..." }`: 命令フェッチ (M1) ごと
+
+表示のタイミングで CPU を止めるものは部品で書きます。
+* `[[map]]` の `hold = "部品名"`: そのページへのアクセスの前に部品に問い合わせ、部品が CPU を待たせる
+  (`blank_wait`: 表示中のアクセスは次の水平帰線まで WAIT。MZ-700 の VRAM)
+* `upd3301` の `cpu` / `dmac` / `busreq_x100`: テキスト DMA が表示ラインごとに CPU を止める (PC-8001 / PC-8801)
+
+```toml
+[[space]]
+name = "main"
+wait = "ppi_pc[1] && !bus_vblank && !bus_hblank"   # 表示中のラインの表示期間は +1
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "basic"
+wait = "portF3[6]"                                 # ROM ウェイト (ポートで切り替え)
+```
+
 ### `[[map]]` — メモリマップとバンク切り替え
 後に書いた規則が前の規則を上書きします。`when` が偽の規則は無視されます。
 
@@ -262,14 +287,14 @@ layers = [                      # 奥から手前へ
 
 | type | 内容 | 主なパラメータ / ピン |
 |---|---|---|
-| `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi` |
+| `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi`, `m1_wait` (式で M1 ウェイト。指定すると `m1_wait` 値より優先) |
 | `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync` |
 | `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
 | `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
 | `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
-| `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display` |
+| `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
 | `upd765` | FDC + D88 ドライブ | `drives`, `slot_prefix`, `byte_us`, `gap3`; out: `int` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
@@ -290,7 +315,8 @@ layers = [                      # 奥から手前へ
 | `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
 | `char_display` | キャラクタ画面 | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette` |
 | `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`, `gfx_region`, `gfx_planes`; in: `cols80`, `attr_until`, `text_on`, `gfx_on`, `gfx_mask` |
-| `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`; out: `vblank`, `hblank` |
+| `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
+| `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |
 | `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
 
 ## キーマップ

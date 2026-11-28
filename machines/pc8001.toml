@@ -147,15 +147,26 @@ name = "main"
 name = "main_io"
 
 # RAM at 6000h-FFFFh (6000h-7FFFh is the expansion-ROM socket on the real machine)
+# Waits after CSCP (ePC-8001mkIISR / ePC-8801MA, memory wait on): every memory read
+# takes one wait state at 4MHz, and the text DMA holds the Z80 on each displayed
+# line (5.95 CPU clocks per transferred byte, measured on a PC-8801MA2).
+
 [[map]]
 space = "main"
 range = [0x6000, 0xFFFF]
-rw = "ram"
+read = "ram"
+wait = 1
+
+[[map]]
+space = "main"
+range = [0x6000, 0xFFFF]
+write = "ram"
 
 [[map]]
 space = "main"
 range = [0x0000, 0x5FFF]
 read = "rom"
+wait = 1
 
 # ======================================================================= glue I/O
 
@@ -233,7 +244,9 @@ inputs = { enable = "port40[5]" }
 name = "crtc"
 type = "upd3301"
 io = { space = "main_io", base = 0x50 }
-inputs = { line_hz = 15980, lines = 262, vrtc_lines = 62 }
+cpu = "maincpu"      # text DMA holds the Z80 (see the note at the memory map)
+dmac = "dmac"
+inputs = { line_hz = 15980, lines = 262, vrtc_lines = 62, busreq_x100 = 595 }
 outputs = { vrtc = "vrtc", display = "crtc_display" }
 
 [[device]]

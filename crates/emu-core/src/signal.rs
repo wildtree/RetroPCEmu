@@ -17,6 +17,10 @@ pub enum Listener {
     Derived(u32),
     /// Memory map rule in a space.
     MapRule { space: u32, rule: u32 },
+    /// Space-wide wait of a memory space.
+    SpaceWait(u32),
+    /// Wait of an I/O space.
+    IoWait(u32),
     /// Clock domain whose frequency expression depends on the signal.
     Clock(u32),
 }

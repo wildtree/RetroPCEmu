@@ -215,6 +215,10 @@ pub struct SpaceCfg {
     pub page_bits: u32,
     #[serde(default = "dff")]
     pub unmapped: i64,
+    /// Extra wait states on every access (expression; e.g. a bus request while
+    /// the display reads memory)
+    #[serde(default)]
+    pub wait: Option<NumExpr>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -225,6 +229,9 @@ pub struct IoSpaceCfg {
     pub mask: i64,
     #[serde(default = "dff")]
     pub unmapped: i64,
+    /// Extra wait states on every port access (expression)
+    #[serde(default)]
+    pub wait: Option<NumExpr>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -242,8 +249,13 @@ pub struct MapCfg {
     pub offset: Option<NumExpr>,
     #[serde(default)]
     pub when: Option<String>,
+    /// Wait states per access to these pages (number or expression)
     #[serde(default)]
-    pub wait: i64,
+    pub wait: Option<NumExpr>,
+    /// Device asked before every access to these pages whether the CPU must wait
+    /// (`Device::bus_hold`, e.g. VRAM usable only in the blanking)
+    #[serde(default)]
+    pub hold: Option<String>,
     #[serde(default)]
     pub comment: String,
 }

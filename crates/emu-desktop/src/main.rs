@@ -249,15 +249,24 @@ fn headless(mut m: Machine, a: &Args) -> Result<(), String> {
                         continue;
                     }
                     if let Some(keys) = char_keys(c) {
-                        for k in &keys {
+                        // as a person types: Shift first, then the key, held for a while
+                        // (N88-BASIC redraws the function key labels when Shift goes
+                        // down, which takes over 100ms in V1S mode with its waits)
+                        let (last, mods) = keys.split_last().unwrap();
+                        for k in mods {
                             m.key_event(key_code(k).unwrap(), true);
                         }
-                        m.run_for(60 * MS);
-                        for k in keys.iter().rev() {
+                        if !mods.is_empty() {
+                            m.run_for(150 * MS);
+                        }
+                        m.key_event(key_code(last).unwrap(), true);
+                        m.run_for(80 * MS);
+                        m.key_event(key_code(last).unwrap(), false);
+                        for k in mods.iter().rev() {
                             m.key_event(key_code(k).unwrap(), false);
                         }
                         m.run_for(60 * MS);
-                        t += 120 * MS;
+                        t += if mods.is_empty() { 140 } else { 290 } * MS;
                         let chunk = m.take_audio();
                         if a.wav.is_some() {
                             audio.extend(chunk);

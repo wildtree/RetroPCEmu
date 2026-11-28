@@ -131,6 +131,8 @@ space = "main"
 range = [0xD000, 0xDFFF]
 rw = "vram"
 when = "!bank[1]"
+hold = "vram_wait"
+comment = "VRAM: touching it while a line is displayed holds the Z80 until the blanking"
 
 [[map]]
 space = "main"
@@ -189,7 +191,8 @@ volume = 0.6
 inputs = { gate0 = "e008[0]", clk2 = "pit_out1" }
 outputs = { out1 = "pit_out1", out2 = "pit_out2" }
 
-# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick
+# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick,
+# bit 7 = 0 during the horizontal blanking
 [[latch]]
 name = "e008"
 
@@ -197,7 +200,7 @@ name = "e008"
 space = "mmio"
 port = 0x08
 write = "e008"
-read = "tempo"
+read = "tempo | (hblank ? 0 : 0x80)"
 
 [[device]]
 name = "tempo_osc"
@@ -218,8 +221,16 @@ outputs = { out = "cursor_blink" }
 [[device]]
 name = "timing"
 type = "video_timing"
+hblank = 0.264        # 60 of the 227 CPU clocks of a line (CSCP eMZ-700, after the M60719 timing)
 inputs = { line_hz = 15611, lines = 312, vblank_lines = 112 }
-outputs = { vblank = "vblank" }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "vram_wait"      # VRAM access only in the horizontal blanking (WAIT until it starts)
+type = "blank_wait"
+clock = "cpu"
+cpu = "cpu"
+inputs = { hblank = "hblank", line_hz = 15611 }
 
 [[device]]
 name = "pal"
