@@ -142,7 +142,7 @@ fn insert_disk(m: &mut Machine, slot: &str, path: &Path) -> Result<(), String> {
 }
 
 /// Map an ASCII character to host key codes (JIS layout) for --type.
-fn char_keys(c: char) -> Option<Vec<&'static str>> {
+pub(crate) fn char_keys(c: char) -> Option<Vec<&'static str>> {
     let shift = |k: &'static str| Some(vec!["ShiftLeft", k]);
     let plain = |k: &'static str| Some(vec![k]);
     match c {

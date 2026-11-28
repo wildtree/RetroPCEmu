@@ -145,6 +145,29 @@ enum Action {
     TapeTurbo(bool),
 }
 
+/// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
+/// ` pauses for a second.
+fn auto_key_script(text: &str) -> Vec<(f64, &'static str, bool)> {
+    let mut t = 3.0;
+    let mut out = vec![];
+    for c in text.chars() {
+        if c == '`' {
+            t += 1.0;
+            continue;
+        }
+        if let Some(keys) = crate::char_keys(c) {
+            for k in &keys {
+                out.push((t, *k, true));
+            }
+            for k in keys.iter().rev() {
+                out.push((t + 0.06, *k, false));
+            }
+            t += 0.12;
+        }
+    }
+    out
+}
+
 /// Match a poll of the host pads against the known ones. Returns the updated pads
 /// and the state changes to send as (joystick port, old state, new state).
 ///
@@ -321,6 +344,11 @@ pub struct Gui {
     autosnap: Option<Instant>,
     /// EMU_AUTOQUIT=<seconds>: quit as the menu's Quit does (for testing shutdown)
     autoquit: Option<Instant>,
+    /// EMU_TYPE=<text>: key presses to replay from 3s on (` = one second pause), as
+    /// (seconds after start, key, down); for testing the GUI path
+    auto_keys: Vec<(f64, &'static str, bool)>,
+    /// EMU_FAKEPAD=<hex>@<from>:<to>,...: a scripted extra gamepad (PAD_* bits)
+    fake_pad: Vec<(u32, f64, f64)>,
     frames: u32,
     fps_t: Instant,
     start: Instant,
@@ -500,6 +528,18 @@ impl Gui {
             pad_mode: PadMode::Off,
             ctrl: false,
             snapshot: false,
+            auto_keys: std::env::var("EMU_TYPE").map(|s| auto_key_script(&s.replace("\\n", "\n"))).unwrap_or_default(),
+            fake_pad: std::env::var("EMU_FAKEPAD")
+                .map(|s| {
+                    s.split(',')
+                        .filter_map(|e| {
+                            let (v, w) = e.split_once('@')?;
+                            let (a, b) = w.split_once(':')?;
+                            Some((u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()?, a.parse().ok()?, b.parse().ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             autoquit: std::env::var("EMU_AUTOQUIT").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
             autosnap: std::env::var("EMU_AUTOSNAP").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| Instant::now() + Duration::from_secs_f64(s)),
             frames: 0,
@@ -587,7 +627,12 @@ impl Gui {
     }
 
     fn poll_pads(&mut self) {
-        let now = self.pads.poll();
+        let mut now = self.pads.poll();
+        if !self.fake_pad.is_empty() {
+            let t = self.start.elapsed().as_secs_f64();
+            let state = self.fake_pad.iter().filter(|(_, a, b)| t >= *a && t < *b).fold(0, |s, (v, _, _)| s | v);
+            now.push(crate::pads::PadInfo { id: "fake".into(), name: "EMU_FAKEPAD".into(), state });
+        }
         let slots = std::mem::take(&mut self.pad_slots);
         let (slots, sends) = route_pads(slots, now, self.pad_mode, self.m.joysticks());
         self.pad_slots = slots;
@@ -932,6 +977,15 @@ impl Gui {
 
     fn step(&mut self) {
         self.poll_pads();
+        if !self.auto_keys.is_empty() {
+            let t = self.start.elapsed().as_secs_f64();
+            while self.auto_keys.first().is_some_and(|k| k.0 <= t) {
+                let (_, k, down) = self.auto_keys.remove(0);
+                if let Some(code) = key_code(k) {
+                    self.m.key_event(code, down);
+                }
+            }
+        }
         self.supervise_audio();
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(Duration::from_millis(100));
