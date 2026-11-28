@@ -1,0 +1,129 @@
+//! Bindings to js/glue.js (browser services).
+
+use js_sys::{Array, Promise, Uint8Array};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen(module = "/js/glue.js")]
+extern "C" {
+    pub fn setup(canvas_id: &str);
+    #[wasm_bindgen(js_name = takeKeys)]
+    fn take_keys_raw() -> Array;
+    #[wasm_bindgen(js_name = setCapture)]
+    pub fn set_capture(on: bool);
+    #[wasm_bindgen(js_name = setUnsaved)]
+    pub fn set_unsaved(on: bool);
+    pub fn language() -> String;
+    #[wasm_bindgen(js_name = dataBase)]
+    pub fn data_base() -> String;
+
+    #[wasm_bindgen(js_name = audioRate)]
+    pub fn audio_rate() -> f64;
+    #[wasm_bindgen(js_name = audioPush)]
+    pub fn audio_push(buf: &[f32]);
+    #[wasm_bindgen(js_name = audioRunning)]
+    pub fn audio_running() -> bool;
+
+    #[wasm_bindgen(js_name = dbPut)]
+    fn db_put_raw(key: &str, data: &[u8]) -> Promise;
+    #[wasm_bindgen(js_name = dbGet)]
+    fn db_get_raw(key: &str) -> Promise;
+    #[wasm_bindgen(js_name = dbDelete)]
+    fn db_delete_raw(key: &str) -> Promise;
+    #[wasm_bindgen(js_name = dbKeys)]
+    fn db_keys_raw(prefix: &str) -> Promise;
+    #[wasm_bindgen(js_name = prefGet)]
+    pub fn pref_get(key: &str) -> Option<String>;
+    #[wasm_bindgen(js_name = prefSet)]
+    pub fn pref_set(key: &str, v: &str);
+
+    #[wasm_bindgen(js_name = pickFiles)]
+    fn pick_files_raw(accept: &str, multiple: bool) -> Promise;
+    pub fn download(name: &str, data: &[u8]);
+    #[wasm_bindgen(js_name = fetchBytes)]
+    fn fetch_bytes_raw(url: &str) -> Promise;
+    #[wasm_bindgen(js_name = toggleFullscreen)]
+    pub fn toggle_fullscreen();
+
+    #[wasm_bindgen(js_name = pollPads)]
+    fn poll_pads_raw() -> Array;
+}
+
+pub struct KeyEv {
+    pub code: String,
+    pub key: String,
+    pub down: bool,
+    pub repeat: bool,
+}
+
+pub fn take_keys() -> Vec<KeyEv> {
+    let a = take_keys_raw();
+    let mut out = vec![];
+    let n = a.length();
+    let mut i = 0;
+    while i + 4 <= n {
+        out.push(KeyEv {
+            code: a.get(i).as_string().unwrap_or_default(),
+            key: a.get(i + 1).as_string().unwrap_or_default(),
+            down: a.get(i + 2).as_bool().unwrap_or(false),
+            repeat: a.get(i + 3).as_bool().unwrap_or(false),
+        });
+        i += 4;
+    }
+    out
+}
+
+pub struct PadEv {
+    pub index: u32,
+    pub name: String,
+    pub state: u32,
+}
+
+pub fn poll_pads() -> Vec<PadEv> {
+    let a = poll_pads_raw();
+    (0..a.length() / 3)
+        .map(|k| PadEv {
+            index: a.get(k * 3).as_f64().unwrap_or(0.0) as u32,
+            name: a.get(k * 3 + 1).as_string().unwrap_or_default(),
+            state: a.get(k * 3 + 2).as_f64().unwrap_or(0.0) as u32,
+        })
+        .collect()
+}
+
+fn bytes(v: JsValue) -> Option<Vec<u8>> {
+    if v.is_null() || v.is_undefined() {
+        None
+    } else {
+        Some(Uint8Array::new(&v).to_vec())
+    }
+}
+
+pub async fn db_put(key: &str, data: &[u8]) -> Result<(), String> {
+    JsFuture::from(db_put_raw(key, data)).await.map(|_| ()).map_err(|e| format!("{:?}", e))
+}
+
+pub async fn db_get(key: &str) -> Option<Vec<u8>> {
+    bytes(JsFuture::from(db_get_raw(key)).await.ok()?)
+}
+
+pub async fn db_delete(key: &str) {
+    let _ = JsFuture::from(db_delete_raw(key)).await;
+}
+
+pub async fn db_keys(prefix: &str) -> Vec<String> {
+    match JsFuture::from(db_keys_raw(prefix)).await {
+        Ok(v) => Array::from(&v).iter().filter_map(|k| k.as_string()).collect(),
+        Err(_) => vec![],
+    }
+}
+
+/// Files the user picked: (name, contents). Empty when cancelled.
+pub async fn pick_files(accept: &str, multiple: bool) -> Vec<(String, Vec<u8>)> {
+    let Ok(v) = JsFuture::from(pick_files_raw(accept, multiple)).await else { return vec![] };
+    let a = Array::from(&v);
+    (0..a.length() / 2).filter_map(|k| Some((a.get(k * 2).as_string()?, bytes(a.get(k * 2 + 1))?))).collect()
+}
+
+pub async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    bytes(JsFuture::from(fetch_bytes_raw(url)).await.ok()?)
+}

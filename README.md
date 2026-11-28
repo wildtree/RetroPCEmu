@@ -30,6 +30,7 @@ crates/
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
   emu-modules   全部品を登録したレジストリと、内蔵するマシン定義 (各フロントエンドが共有)
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
+  emu-web       ブラウザ用フロントエンド (WebAssembly + WebGL, js/glue.js がブラウザ機能の窓口)
 machines/       マシン定義とその書式説明 (machines/README.md)
 tools/z80dis.py ROM 調査用の簡易逆アセンブラ
 ```
@@ -64,10 +65,30 @@ target/release/emu machines/mz700.toml --backend x11   # 表示系を明示す�
 Rust 1.85 以上。ウィンドウ周りのライブラリは実行時に読み込むので、ビルドに X11/Wayland の
 開発パッケージは不要です。
 
+### Web (ブラウザ)
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <Cargo.lock の wasm-bindgen と同じ版> --locked
+sh packaging/web/build.sh --font <日本語フォント>
+```
+`dist/web/` を Web サーバーに置き、http(s) で `index.html` を開きます (ファイルを直接開くと動きません)。
+手元で試すなら `python -m http.server -d dist/web` などで十分です。
+* ROM は、ページの「ファイル → ROM とブラウザ内のファイル」で追加するか、ページにドロップします。
+  ブラウザ (IndexedDB) の中だけに保存され、サーバーには送られません。
+  サーバー側に置く場合は `data/<マシン名>/ROM/` (デスクトップのデータフォルダと同じ並び) に置きます。
+  ROM は著作物なので、自分しか見られないサーバーに限ってください。
+* 入れたディスク・テープもブラウザ内に保存され、マシンが書き込んだ内容は数秒ごとに自動で反映されます。
+  手元に残すときは各ドライブのメニューの「ダウンロード」を使います。
+* 日本語フォントを付けないとメニューは英語になります (`--font` に NotoSansJP や IPAexGothic など、
+  再配布できるものを指定します)。
+* キー入力の前に、日本語入力 (IME) をオフにしてください。音はページをクリックするかキーを押すと鳴り始めます。
+* ゲームパッドは、ブラウザの仕様上、ボタンを一度押すと認識されます。
+
 ### GUI
 
 `emu pc8801fh` で起動します (引数なしなら前回のマシン)。メニューはすべて、
 読み込んだマシン定義から自動で作られます。
+バージョンは `emu --version` で表示され、タイトルバーと「ヘルプ → このソフトについて」にも出ます。
 
 ### ROM の置き場所
 ROM・ディスク・テープは、プログラムとは別に `<データ置き場>/<機種名>/{ROM,DISK,TAPE,SLOT}`
@@ -171,6 +192,20 @@ cargo test --release
 ```
 ROM がある機種は、起動して BASIC/モニタが出ること、実行中のクロック切替、
 宣言的バンク切替も確認します。
+
+### パッケージ
+バージョン番号は `Cargo.toml` の `[workspace.package] version` で決まり、パッケージ名にも使われます。
+出力先は `dist/` です。どのパッケージにも ROM は含めません。
+* Windows (Inno Setup 7): `pwsh packaging\windows\build.ps1` で `emu-<版>-windows-x64-setup.exe` ができます。
+  管理者権限なしでユーザーごとにインストールでき、インストール時に全ユーザー向けも選べます。
+  ISCC.exe が見つからないときは `-Iscc <パス>` で指定します。
+* Linux (dpkg): `sh packaging/linux/build-deb.sh` で、ビルドした端末のアーキテクチャ用の
+  `emu_<版>_<arch>.deb` ができます (amd64 / arm64 など)。
+  依存ライブラリのバージョンはビルドした端末に合わせて決まるので、配る先と同じか古い Ubuntu/Debian でビルドします。
+  `--no-build` で既存のバイナリを使い、`DEB_MAINTAINER` で Maintainer 欄を変えられます。
+* Web: `sh packaging/web/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--zip]` で `dist/web/` ができます
+  (上記「Web (ブラウザ)」)。`--zip` を付けると `emu-<版>-web.zip` にもまとめます。
+  Windows では Git Bash から実行します。
 
 ## 未実装・要確認
 * コピープロテクト: D88 にはギャップや CRC が記録されていないため、READ DIAGNOSTIC などで生トラックを

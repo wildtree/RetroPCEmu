@@ -1405,6 +1405,8 @@ impl Gui {
         if self.about {
             let mut open = true;
             egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).show(ctx, |ui| {
+                ui.strong(format!("emu {}", env!("CARGO_PKG_VERSION")));
+                ui.separator();
                 ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
                 ui.label(self.machine_path.to_string_lossy());
                 ui.separator();
@@ -1580,7 +1582,7 @@ impl Gui {
             save_window_snapshot(&gl.gl, window.inner_size());
         }
         let _ = gl.surface.swap_buffers(&gl.context);
-        let title = format!("{} — emu", self.m.info.name);
+        let title = format!("{} — emu {}", self.m.info.name, env!("CARGO_PKG_VERSION"));
         if window.title() != title {
             window.set_title(&title);
         }

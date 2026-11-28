@@ -1,6 +1,7 @@
 # build output and local test artefacts
 target/
 out/
+dist/
 test/
 # stray empty build-cache folder created from a mangled Windows path (safe to delete)
 /C*Users*/

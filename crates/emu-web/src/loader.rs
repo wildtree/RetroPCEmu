@@ -1,0 +1,174 @@
+//! Building a machine in the browser. Building is synchronous, ROM lookups are
+//! not: the machine is built, every ROM it asked for and that is not known yet is
+//! looked up (browser storage, then the server), and it is built again until no
+//! new ROM is asked for.
+
+use crate::glue;
+use emu_modules::emu_core::{self, DataLayout, FileSystem, Machine};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// Where a machine definition comes from.
+#[derive(Clone, PartialEq)]
+pub enum MachineRef {
+    /// A stock definition by file name ("pc8801fh.toml").
+    Builtin(String),
+    /// A definition the user added (file name, contents).
+    User(String, Vec<u8>),
+}
+
+impl MachineRef {
+    pub fn key(&self) -> String {
+        match self {
+            MachineRef::Builtin(f) => format!("builtin:{}", f),
+            MachineRef::User(f, _) => format!("user:{}", f),
+        }
+    }
+
+    pub fn file(&self) -> &str {
+        match self {
+            MachineRef::Builtin(f) | MachineRef::User(f, _) => f,
+        }
+    }
+
+    /// `[machine] name` of the definition.
+    pub fn name(&self) -> Option<String> {
+        match self {
+            MachineRef::Builtin(f) => emu_modules::machine_name(emu_modules::builtin_file(f)?),
+            MachineRef::User(_, d) => emu_modules::machine_name(d),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RomSrc {
+    /// Added by the user, kept in the browser.
+    Browser,
+    /// From the server's data folder.
+    Server,
+    Missing,
+}
+
+#[derive(Clone)]
+pub struct RomEntry {
+    pub machine: String,
+    pub file: String,
+    pub src: RomSrc,
+}
+
+type RomMap = HashMap<(String, String), Option<(Vec<u8>, RomSrc)>>;
+
+struct WebFs<'a> {
+    main: Option<(&'a str, &'a [u8])>,
+    roms: &'a RomMap,
+    asked: RefCell<Vec<(String, String)>>,
+}
+
+impl FileSystem for WebFs<'_> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if let Some((name, data)) = self.main {
+            if path == name {
+                return Ok(data.to_vec());
+            }
+        }
+        emu_modules::builtin_file(path).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not found", path))
+    }
+
+    fn read_rom(&self, machine: &str, _rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        match self.roms.get(&(machine.to_string(), file.to_lowercase())) {
+            Some(Some((d, _))) => Ok(d.clone()),
+            Some(None) => Err(format!("ROM '{}' not found", file)),
+            None => {
+                self.asked.borrow_mut().push((machine.to_string(), file.to_string()));
+                Err(format!("ROM '{}' not found", file))
+            }
+        }
+    }
+}
+
+/// Folder of a machine under the data root (as on the desktop: `<name>/ROM`).
+pub fn machine_dir(machine: &str) -> String {
+    DataLayout::new("").machine_dir(machine).to_string_lossy().to_string()
+}
+
+/// Browser storage key of a ROM image.
+pub fn rom_key(machine: &str, file: &str) -> String {
+    format!("rom/{}/{}", machine, file)
+}
+
+/// URL of a ROM image in the server's data folder.
+pub fn rom_url(machine: &str, file: &str) -> String {
+    format!(
+        "{}{}/ROM/{}",
+        glue::data_base(),
+        String::from(js_sys::encode_uri_component(&machine_dir(machine))),
+        String::from(js_sys::encode_uri_component(file))
+    )
+}
+
+async fn find_rom(machine: &str, file: &str) -> Option<(Vec<u8>, RomSrc)> {
+    let prefix = rom_key(machine, "");
+    let want = file.to_lowercase();
+    for k in glue::db_keys(&prefix).await {
+        if k[prefix.len()..].to_lowercase() == want {
+            if let Some(d) = glue::db_get(&k).await {
+                return Some((d, RomSrc::Browser));
+            }
+        }
+    }
+    let mut names = vec![file.to_string()];
+    for n in [file.to_lowercase(), file.to_uppercase()] {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    for n in names {
+        if let Some(d) = glue::fetch_bytes(&rom_url(machine, &n)).await {
+            return Some((d, RomSrc::Server));
+        }
+    }
+    None
+}
+
+/// Build the machine, fetching the ROMs it asks for. Also returns every ROM it
+/// asked for and where it came from.
+pub async fn build(r: &MachineRef) -> (Result<Machine, String>, Vec<RomEntry>) {
+    let mut roms: RomMap = HashMap::new();
+    let mut order: Vec<(String, String)> = vec![];
+    let registry = emu_modules::registry();
+    loop {
+        let (res, asked) = {
+            let fs = WebFs {
+                main: match r {
+                    MachineRef::User(f, d) => Some((f.as_str(), d.as_slice())),
+                    MachineRef::Builtin(_) => None,
+                },
+                roms: &roms,
+                asked: RefCell::new(vec![]),
+            };
+            let res = emu_core::build(r.file(), &fs, &registry);
+            (res, fs.asked.into_inner())
+        };
+        let mut new = false;
+        for (m, f) in asked {
+            let k = (m.clone(), f.to_lowercase());
+            if roms.contains_key(&k) {
+                continue;
+            }
+            let found = find_rom(&m, &f).await;
+            roms.insert(k, found);
+            order.push((m, f));
+            new = true;
+        }
+        if !new {
+            let entries = order
+                .into_iter()
+                .map(|(m, f)| {
+                    let src = roms.get(&(m.clone(), f.to_lowercase())).and_then(|x| x.as_ref().map(|(_, s)| *s)).unwrap_or(RomSrc::Missing);
+                    RomEntry { machine: m, file: f, src }
+                })
+                .collect();
+            return (res, entries);
+        }
+    }
+}

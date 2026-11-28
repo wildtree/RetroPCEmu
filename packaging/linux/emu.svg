@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="4" y="8" width="56" height="40" rx="5" fill="#2b2f3a"/>
+  <rect x="9" y="13" width="46" height="30" rx="2" fill="#0d3b2e"/>
+  <text x="32" y="34" font-family="monospace" font-size="13" font-weight="bold" fill="#5cf29a" text-anchor="middle">emu</text>
+  <rect x="22" y="48" width="20" height="5" fill="#2b2f3a"/>
+  <rect x="14" y="53" width="36" height="4" rx="2" fill="#2b2f3a"/>
+</svg>

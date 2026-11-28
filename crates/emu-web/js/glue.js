@@ -1,0 +1,194 @@
+// Browser services for the emu web front end: keyboard, sound, storage, files
+// and gamepads. wasm-bindgen copies this module next to the generated code.
+
+let canvas = null;
+let capture = true;
+const keys = [];
+let unsaved = false;
+
+export function setup(canvasId) {
+    canvas = document.getElementById(canvasId);
+    const onKey = (down) => (e) => {
+        const wake = () => { if (ac && ac.state === 'suspended') ac.resume(); };
+        wake();
+        if (!capture || e.isComposing || e.keyCode === 229) return;
+        const target = e.target;
+        if (target && target !== canvas && target !== document.body && target.tagName !== 'HTML') return;
+        keys.push(e.code, e.key, down, e.repeat);
+        // keep the browser's own uses of these keys out of the way while the
+        // machine has the keyboard (reload, developer tools and full screen stay)
+        const browserKey = e.code === 'F5' && (e.ctrlKey || e.metaKey)
+            || e.code === 'F11' || e.code === 'F12'
+            || ((e.ctrlKey || e.metaKey) && ['KeyR', 'KeyW', 'KeyT', 'KeyN', 'KeyQ'].includes(e.code));
+        if (!browserKey) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey(true), true);
+    window.addEventListener('keyup', onKey(false), true);
+    // keys held while the page loses focus would stay pressed
+    window.addEventListener('blur', () => keys.push('__blur', '', false, false));
+    for (const ev of ['pointerdown', 'touchstart']) {
+        window.addEventListener(ev, () => { if (ac && ac.state === 'suspended') ac.resume(); }, true);
+    }
+    window.addEventListener('beforeunload', (e) => {
+        if (unsaved) { e.preventDefault(); e.returnValue = ''; }
+    });
+}
+
+/** Key events since the last call: code, key, down, repeat (flat). */
+export function takeKeys() {
+    return keys.splice(0, keys.length);
+}
+
+export function setCapture(on) { capture = on; }
+export function setUnsaved(on) { unsaved = on; }
+export function language() { return navigator.language || ''; }
+export function dataBase() { return (window.EMU_CONFIG && window.EMU_CONFIG.data) || 'data/'; }
+
+// ------------------------------------------------------------------ sound
+
+let ac = null;
+let next = 0;
+
+export function audioRate() {
+    if (!ac) {
+        try { ac = new AudioContext({ latencyHint: 'interactive' }); } catch (e) { return 0; }
+    }
+    return ac.sampleRate;
+}
+
+/** Queue interleaved stereo samples right after what is already queued. */
+export function audioPush(buf) {
+    if (!ac || ac.state !== 'running') return;
+    const n = buf.length >> 1;
+    if (n === 0) return;
+    const now = ac.currentTime;
+    if (next < now + 0.01) next = now + 0.06; // ran dry: start again with some headroom
+    if (next > now + 0.3) return; // too far ahead: drop
+    const b = ac.createBuffer(2, n, ac.sampleRate);
+    const l = b.getChannelData(0), r = b.getChannelData(1);
+    for (let i = 0; i < n; i++) { l[i] = buf[2 * i]; r[i] = buf[2 * i + 1]; }
+    const s = ac.createBufferSource();
+    s.buffer = b;
+    s.connect(ac.destination);
+    s.start(next);
+    next += n / ac.sampleRate;
+}
+
+export function audioRunning() { return !!ac && ac.state === 'running'; }
+
+// ------------------------------------------------------------------ storage (IndexedDB)
+
+let dbp = null;
+function db() {
+    if (!dbp) {
+        dbp = new Promise((ok, fail) => {
+            const r = indexedDB.open('emu', 1);
+            r.onupgradeneeded = () => r.result.createObjectStore('files');
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => fail(r.error);
+        });
+    }
+    return dbp;
+}
+function tx(mode, f) {
+    return db().then((d) => new Promise((ok, fail) => {
+        const t = d.transaction('files', mode);
+        const req = f(t.objectStore('files'));
+        t.oncomplete = () => ok(req ? req.result : undefined);
+        t.onerror = () => fail(t.error);
+    }));
+}
+export function dbPut(key, data) { return tx('readwrite', (s) => s.put(data, key)); }
+export function dbGet(key) { return tx('readonly', (s) => s.get(key)).then((v) => v === undefined ? null : new Uint8Array(v)); }
+export function dbDelete(key) { return tx('readwrite', (s) => s.delete(key)); }
+export function dbKeys(prefix) {
+    return tx('readonly', (s) => s.getAllKeys()).then((ks) => ks.filter((k) => typeof k === 'string' && k.startsWith(prefix)));
+}
+
+export function prefGet(key) { try { return localStorage.getItem('emu.' + key); } catch (e) { return null; } }
+export function prefSet(key, v) { try { localStorage.setItem('emu.' + key, v); } catch (e) { } }
+
+// ------------------------------------------------------------------ files
+
+/** Let the user pick files; resolves to [name, bytes, name, bytes, ...]. */
+export function pickFiles(accept, multiple) {
+    return new Promise((ok) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        if (accept) input.accept = accept;
+        input.multiple = multiple;
+        input.style.display = 'none';
+        document.body.appendChild(input);
+        let done = false;
+        const finish = (v) => { if (!done) { done = true; input.remove(); ok(v); } };
+        input.addEventListener('change', async () => {
+            const out = [];
+            for (const f of input.files) out.push(f.name, new Uint8Array(await f.arrayBuffer()));
+            finish(out);
+        });
+        input.addEventListener('cancel', () => finish([]));
+        input.click();
+    });
+}
+
+export function download(name, data) {
+    const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/** Bytes of a file on the server, or null (missing, or an HTML fallback page). */
+export async function fetchBytes(url) {
+    try {
+        const r = await fetch(url, { cache: 'no-cache' });
+        if (!r.ok) return null;
+        const type = r.headers.get('content-type') || '';
+        if (type.startsWith('text/html')) return null;
+        return new Uint8Array(await r.arrayBuffer());
+    } catch (e) {
+        return null;
+    }
+}
+
+export function toggleFullscreen() {
+    if (document.fullscreenElement) {
+        document.exitFullscreen();
+    } else if (!document.fullscreenEnabled || !document.documentElement.requestFullscreen) {
+        console.warn('emu: full screen is not allowed here (embedded page or browser setting)');
+    } else {
+        document.documentElement.requestFullscreen().catch((e) => console.warn('emu: full screen refused:', e && e.message));
+    }
+}
+
+// ------------------------------------------------------------------ gamepads
+
+// PAD_* bits of emu-core: up, down, left, right, then A B X Y L R Select Start
+const STD = [[12, 0], [13, 1], [14, 2], [15, 3], [0, 4], [1, 5], [2, 6], [3, 7], [4, 8], [5, 9], [8, 10], [9, 11]];
+
+/** Connected pads as [index, name, state, ...]. */
+export function pollPads() {
+    const out = [];
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+        if (!p || !p.connected) continue;
+        let s = 0;
+        const pressed = (i) => p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.5);
+        if (p.mapping === 'standard') {
+            for (const [b, bit] of STD) if (pressed(b)) s |= 1 << bit;
+        } else {
+            for (let i = 0; i < 8; i++) if (pressed(i)) s |= 1 << (4 + i);
+        }
+        const x = p.axes[0] || 0, y = p.axes[1] || 0;
+        if (y < -0.5) s |= 1;
+        if (y > 0.5) s |= 2;
+        if (x < -0.5) s |= 4;
+        if (x > 0.5) s |= 8;
+        out.push(p.index, p.id, s);
+    }
+    return out;
+}

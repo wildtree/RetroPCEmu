@@ -1,0 +1,21 @@
+[package]
+name = "emu-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# The browser front end. Everything is for wasm32 only, so native workspace
+# builds compile an empty library.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+emu-modules = { path = "../emu-modules" }
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.32"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location"] }
+web-time = "1"
+log = "0.4"

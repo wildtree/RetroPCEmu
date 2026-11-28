@@ -68,6 +68,10 @@ fn parse_args() -> Result<Args, String> {
     while let Some(s) = it.next() {
         let mut val = |n: &str| it.next().ok_or(format!("{} needs a value", n));
         match s.as_str() {
+            "--version" | "-V" => {
+                println!("emu {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--headless" => a.headless = true,
             "--seconds" => a.seconds = val("--seconds")?.parse().map_err(|_| "bad --seconds")?,
             "--png" => a.png = Some(val("--png")?.into()),
@@ -378,7 +382,8 @@ fn main() {
         match settings::Settings::load().last_machine {
             Some(p) if !a.headless => a.machine = p.trim_start_matches(r"\\?\").into(),
             _ => {
-                eprintln!("usage: emu <machine.toml | pc8801fh | pc8001mk2 | mz700 ...> [--fd0 disk.d88] [--insert slot=file] [--headless ...]");
+                eprintln!("emu {}", env!("CARGO_PKG_VERSION"));
+                eprintln!("usage: emu <machine.toml | pc8801fh | pc8001mk2 | mz700 ...> [--fd0 disk.d88] [--insert slot=file] [--headless ...] [--version]");
                 std::process::exit(2);
             }
         }

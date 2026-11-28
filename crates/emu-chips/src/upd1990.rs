@@ -39,7 +39,7 @@ fn host_unix_time() -> i64 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        0
+        (js_sys::Date::now() / 1000.0) as i64
     }
 }
 
@@ -52,7 +52,8 @@ fn host_utc_offset() -> i64 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        0
+        // minutes behind UTC
+        -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60
     }
 }
 

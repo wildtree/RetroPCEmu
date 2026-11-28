@@ -1,0 +1,84 @@
+#!/bin/sh
+# Builds the browser version into dist/web/, a folder any static web server can
+# serve (open index.html through http(s), not as a file).
+#   sh packaging/web/build.sh [--font <ttf/otf>] [--data <folder>] [--zip]
+#
+#   --font  Japanese UI font copied to fonts/ui.ttf (e.g. NotoSansJP, IPAexGothic).
+#           Without one the menus are in English.
+#   --data  folder laid out like the desktop data folder (<machine>/ROM/...),
+#           copied to data/ so the page finds ROMs on the server. ROM images are
+#           copyrighted: only put them on a server that you alone can reach.
+#   --zip   also pack the folder as dist/emu-<version>-web.zip
+#
+# Needs the wasm32-unknown-unknown target and wasm-bindgen-cli of the same
+# version as the wasm-bindgen crate in Cargo.lock; wasm-opt (binaryen) is used
+# when installed. Works in Linux shells and Git Bash on Windows.
+set -eu
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+
+font=""
+data=""
+zip=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --font) font=$2; shift 2 ;;
+        --data) data=$2; shift 2 ;;
+        --zip) zip=1; shift ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+target=${CARGO_TARGET_DIR:-"$root/target"}
+out="$root/dist/web"
+
+want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"/\1/p;}' Cargo.lock | tr -d '\r')
+have=$(wasm-bindgen --version 2>/dev/null | awk '{print $2}')
+if [ "$have" != "$want" ]; then
+    echo "wasm-bindgen-cli $want is needed (found: ${have:-none}):" >&2
+    echo "  cargo install wasm-bindgen-cli --version $want --locked" >&2
+    exit 1
+fi
+
+cargo build -p emu-web --release --target wasm32-unknown-unknown
+
+rm -rf "$out"
+mkdir -p "$out"
+wasm-bindgen --target web --no-typescript --out-dir "$out" "$target/wasm32-unknown-unknown/release/emu_web.wasm"
+if command -v wasm-opt >/dev/null 2>&1; then
+    wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int "$out/emu_web_bg.wasm" -o "$out/emu_web_bg.wasm.opt"
+    mv "$out/emu_web_bg.wasm.opt" "$out/emu_web_bg.wasm"
+fi
+cp packaging/web/index.html "$out/index.html"
+cp packaging/linux/emu.svg "$out/emu.svg"
+if [ -n "$font" ]; then
+    mkdir -p "$out/fonts"
+    cp "$font" "$out/fonts/ui.ttf"
+fi
+mkdir -p "$out/data"
+if [ -n "$data" ]; then
+    cp -R "$data"/. "$out/data/"
+fi
+cat > "$out/data/README.txt" <<'EOF'
+ROM images for the browser version, one folder per machine as on the desktop:
+  data/<machine name>/ROM/<file>      e.g. data/PC-8801FH/ROM/n88.rom
+The page also accepts ROM files from each user (kept in their browser), so this
+folder can stay empty. ROM images are copyrighted: only put them on a server
+that you alone can reach.
+EOF
+echo "emu $version" > "$out/VERSION"
+
+if [ "$zip" = 1 ]; then
+    z="$root/dist/emu-$version-web.zip"
+    rm -f "$z"
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$out" && zip -qr "$z" .)
+    elif command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$out")\\*' -DestinationPath '$(cygpath -w "$z")'"
+    else
+        echo "no zip tool found; skipped the zip" >&2
+    fi
+fi
+echo "$out"
