@@ -55,6 +55,8 @@ cp packaging/web/index.html "$out/index.html"
 for f in emu.svg emu-32.png emu-192.png emu-512.png; do
     cp "packaging/icons/$f" "$out/$f"
 done
+# for browsers and tools that ask the site root for /favicon.ico without reading the page
+cp packaging/icons/emu.ico "$out/favicon.ico"
 cp packaging/web/manifest.webmanifest "$out/manifest.webmanifest"
 if [ -n "$font" ]; then
     mkdir -p "$out/fonts"
