@@ -271,6 +271,9 @@ layers = [                      # 奥から手前へ
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display` |
 | `upd765` | FDC + D88 ドライブ | `drives`, `slot_prefix`, `byte_us`, `gap3`; out: `int` |
+| `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
+| `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
+| `p6_cartridge` | PC-6001 のカートリッジスロット (通常 ROM / 戦士のカートリッジ、大きさで判定)。`@名前` の規則で、オフセットの bit 16-19 が種類 (0/1: 外部 ROM の前半/後半、2: 外部 RAM、3: 6000h-7FFFh への書き込み)、bit 0-15 が CPU アドレス | `ram`, `exram`; in: `f2` (ポート F2h) |
 | `upd1990` | カレンダー時計 | `variant` ("1990"/"4990"), `time_source` ("host"/"emulated"), `utc_offset_hours` (既定: ホストのタイムゾーン); in: `cmd`, `din`, `stb`, `clk`; out: `dout` |
 | `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |

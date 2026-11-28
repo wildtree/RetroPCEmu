@@ -6,7 +6,14 @@
 # 32x16 (modes 1-4 of the boot menu) and the mkII 40x20 text / 320x200 / 160x200.
 #
 # Hardware behaviour follows MAME's pc6001 driver. Not emulated yet: RS-232C, printer,
-# cartridges. The uPD7752 voice (TALK) is synthesised approximately.
+# the SCC of the 戦士のカートリッジmkII. The uPD7752 voice (TALK) is synthesised approximately.
+#
+# Expansion: the PC-6031 disk unit (menu 設定 > ディスクユニット; 1D disks, .d88) and a
+# cartridge (メディア > Extension ROM): up to 16KB a plain ROM (EXAS compiler, game
+# compilers), larger images the bank-switched 戦士のカートリッジ (128KB / mkII 512KB /
+# mkIII 8MB).
+# The cartridge appears where ports F0h/F1h select "external ROM" (at power-on
+# 4000h-7FFFh); cartridges with an "AB" header start by themselves after a reset.
 #
 # ROM files (in <data dir>/PC-6001mkII/ROM): BASICROM.62, VOICEROM.62, KANJIROM.62,
 # CGROM60.62, CGROM60m.62
@@ -67,6 +74,19 @@ size = 0x10000
 [[region]]
 name = "exram"        # expansion RAM (write target when port F2h says so)
 size = 0x10000
+
+[[switch]]
+name = "disk_drives"
+label = "Disk unit"
+label_ja = "ディスクユニット"
+group = "Expansion"
+default = 1
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PC-6031 (1 drive)", label_ja = "PC-6031 (1 台)", value = 1 },
+  { label = "PC-6031 x 2 (2 drives)", label_ja = "PC-6031 x 2 (2 台)", value = 2 },
+]
 
 [[space]]
 name = "main"
@@ -302,22 +322,22 @@ when = "bank0 == 13"
 [[map]]
 space = "main"
 range = [0x0000, 0x1FFF]
-read = "exram"
-offset = "0x0000"
+read = "@cart"
+offset = "0x20000"
 when = "bank0 == 14"
 
 [[map]]
 space = "main"
 range = [0x2000, 0x3FFF]
-read = "exram"
-offset = "0x2000"
+read = "@cart"
+offset = "0x22000"
 when = "bank0 == 14"
 
 [[map]]
 space = "main"
 range = [0x0000, 0x3FFF]
-write = "exram"
-offset = "0x0000"
+write = "@cart"
+offset = "0x20000"
 
 [[map]]
 space = "main"
@@ -476,22 +496,22 @@ when = "bank1 == 13"
 [[map]]
 space = "main"
 range = [0x4000, 0x5FFF]
-read = "exram"
-offset = "0x4000"
+read = "@cart"
+offset = "0x24000"
 when = "bank1 == 14"
 
 [[map]]
 space = "main"
 range = [0x6000, 0x7FFF]
-read = "exram"
-offset = "0x6000"
+read = "@cart"
+offset = "0x26000"
 when = "bank1 == 14"
 
 [[map]]
 space = "main"
 range = [0x4000, 0x7FFF]
-write = "exram"
-offset = "0x4000"
+write = "@cart"
+offset = "0x24000"
 
 [[map]]
 space = "main"
@@ -499,6 +519,14 @@ range = [0x4000, 0x7FFF]
 write = "ram"
 offset = "0x4000"
 when = "portF2[2]"
+
+# every write to 6000-7FFF passes the cartridge slot, which forwards it as port F2h
+# says (the original 戦士のカートリッジ keeps a copy in its RAM)
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+write = "@cart"
+offset = "0x36000"
 
 # ---- 8000-BFFF: bank2 (value = port F1 low nibble)
 
@@ -650,22 +678,22 @@ when = "bank2 == 13"
 [[map]]
 space = "main"
 range = [0x8000, 0x9FFF]
-read = "exram"
-offset = "0x8000"
+read = "@cart"
+offset = "0x28000"
 when = "bank2 == 14"
 
 [[map]]
 space = "main"
 range = [0xA000, 0xBFFF]
-read = "exram"
-offset = "0xA000"
+read = "@cart"
+offset = "0x2A000"
 when = "bank2 == 14"
 
 [[map]]
 space = "main"
 range = [0x8000, 0xBFFF]
-write = "exram"
-offset = "0x8000"
+write = "@cart"
+offset = "0x28000"
 
 [[map]]
 space = "main"
@@ -824,22 +852,22 @@ when = "bank3 == 13"
 [[map]]
 space = "main"
 range = [0xC000, 0xDFFF]
-read = "exram"
-offset = "0xC000"
+read = "@cart"
+offset = "0x2C000"
 when = "bank3 == 14"
 
 [[map]]
 space = "main"
 range = [0xE000, 0xFFFF]
-read = "exram"
-offset = "0xE000"
+read = "@cart"
+offset = "0x2E000"
 when = "bank3 == 14"
 
 [[map]]
 space = "main"
 range = [0xC000, 0xFFFF]
-write = "exram"
-offset = "0xC000"
+write = "@cart"
+offset = "0x2C000"
 
 [[map]]
 space = "main"
@@ -847,6 +875,345 @@ range = [0xC000, 0xFFFF]
 write = "ram"
 offset = "0xC000"
 when = "portF2[6]"
+
+# ---- cartridge in the read banks (values 3, 4, 7-12 select external ROM;
+#      after PC6001VX, which follows the real machine here)
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 3"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 3"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 4"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 4"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 7"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 7"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 8"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 8"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 9"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 10"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 11"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 12"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 3"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 3"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 4"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 4"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 7"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 7"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 8"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 8"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 9"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 10"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 11"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 12"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 3"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 3"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 4"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 4"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 7"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 7"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 8"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 8"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 9"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 10"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 11"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 12"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 3"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 3"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 4"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 4"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 7"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 7"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 8"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 8"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 9"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 10"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 11"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 12"
 
 # ---- character ROM visible at 6000-7FFF while 8255 port C bit 2 (CGSW) is low
 [[map]]
@@ -947,6 +1314,22 @@ type = "upd7752"
 # ROM directory when present (the same files as PC6001V/PC6001VX's WAVE folder)
 io = [{ space = "io", base = 0xE0, count = 4 }, { space = "io", base = 0xE4, count = 4 }, { space = "io", base = 0xE8, count = 4 }, { space = "io", base = 0xEC, count = 4 }]
 volume = 0.8
+
+[[device]]
+name = "disk"           # PC-6031 mini floppy disk unit(s) at D0h-D3h
+type = "pc6031"
+drives = 2
+slot_prefix = "fdd"
+io = [{ space = "io", base = 0xD0, count = 4 }]
+inputs = { connected = "disk_drives" }
+
+[[device]]
+name = "cart"           # cartridge slot: plain ROM or 戦士のカートリッジ (by image size)
+type = "p6_cartridge"
+ram = "ram"
+exram = "exram"
+io = [{ space = "io", base = 0x30, reg = 0, count = 8 }, { space = "io", base = 0x7F, reg = 8, count = 1 }, { space = "io", base = 0x06, reg = 9, count = 2 }]
+inputs = { f2 = "portF2" }
 
 [[device]]
 name = "joystick1"

@@ -392,9 +392,16 @@ fn char_type(m: &mut Machine, text: &str) {
     }
 }
 
+/// PC-6001mkII as without the PC-6031 (no "How Many Files?" at start-up).
+fn without_disk_unit(m: &mut Machine) {
+    m.set_switch("disk_drives", 0).expect("disk_drives switch");
+    m.reset();
+}
+
 #[test]
 fn pc6001mk2_boots_and_runs_n60m_basic() {
     let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    without_disk_unit(&mut m);
     m.run_for(3 * SEC);
     assert!(ram_text(&m).contains("SELECT BASIC MODE"), "boot menu not found");
     char_type(&mut m, "5");
@@ -491,6 +498,7 @@ fn mz700_saves_to_tape_and_loads_back() {
 #[test]
 fn pc6001mk2_talk_speaks_and_returns() {
     let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    without_disk_unit(&mut m);
     m.set_audio_rate(48000.0);
     m.run_for(3 * SEC);
     char_type(&mut m, "5");
@@ -549,6 +557,7 @@ fn pc6001mk2_talk_plays_builtin_voice_recording() {
     }
     let fs = PhraseFs(StdFs::new(root.join("machines")));
     let mut m = emu_core::build("pc6001mk2.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    without_disk_unit(&mut m);
     m.set_audio_rate(48000.0);
     m.run_for(3 * SEC);
     char_type(&mut m, "5");
@@ -572,6 +581,7 @@ fn pc6001mk2_talk_plays_builtin_voice_recording() {
 #[test]
 fn pc6001mk2_space_typed_as_character_is_a_game_key() {
     let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    without_disk_unit(&mut m);
     m.run_for(3 * SEC);
     char_type(&mut m, "5");
     m.run_for(SEC);
@@ -601,4 +611,86 @@ fn pc8001_boots_to_n_basic_with_ram_at_6000() {
     type_text(&mut m, "poke 24576,165\n");
     m.run_for(SEC);
     assert_eq!(m.peek("main", 0x6000), Some(0xA5), "6000h is not RAM");
+}
+
+#[test]
+fn pc6001mk2_disk_basic_saves_and_loads() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    // a new blank disk comes formatted for disk BASIC
+    m.media_command("fdd0", emu_core::MediaCmd::NewBlank).expect("blank disk");
+    m.run_for(3 * SEC);
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n"); // How Many Files?
+    m.run_for(SEC);
+    char_type(&mut m, "\n"); // How Many Pages?
+    m.run_for(3 * SEC);
+    char_type(&mut m, "10 print \"DISK\"+\"OK\"\nsave\"t1\"\n");
+    m.run_for(3 * SEC);
+    assert!(m.media_status("fdd0").is_some_and(|s| s.modified), "nothing written to the disk");
+    char_type(&mut m, "new\nload\"t1\"\n");
+    m.run_for(3 * SEC);
+    char_type(&mut m, "run\n");
+    m.run_for(SEC);
+    assert!(ram_text(&m).contains("DISKOK"), "program did not come back from the disk");
+    // the image written out reads back the same
+    let saved = m.save_media("fdd0").expect("disk image");
+    m.eject_media("fdd0");
+    m.insert_media("fdd0", saved, "t.d88").unwrap();
+    m.reset();
+    m.run_for(3 * SEC);
+    char_type(&mut m, "5");
+    m.run_for(SEC);
+    char_type(&mut m, "\n");
+    m.run_for(SEC);
+    char_type(&mut m, "\n");
+    m.run_for(3 * SEC);
+    char_type(&mut m, "load\"t1\"\nrun\n");
+    m.run_for(3 * SEC);
+    assert!(ram_text(&m).matches("DISKOK").count() >= 1, "saved image lost the program");
+}
+
+#[test]
+fn pc6001mk2_cartridge_starts_from_ab_header() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    without_disk_unit(&mut m);
+    // "AB", start address 4004h: write 5Ah to 0C000h and stop there
+    let rom = vec![b'A', b'B', 0x04, 0x40, 0x3E, 0x5A, 0x32, 0x00, 0xC0, 0x18, 0xFE];
+    m.insert_media("cart", rom, "test.rom").unwrap();
+    m.reset();
+    m.run_for(2 * SEC);
+    assert_eq!(m.peek("main", 0xC000), Some(0x5A), "cartridge did not start");
+    // ejected: the slot reads FFh again and BASIC starts normally
+    m.eject_media("cart");
+    m.reset();
+    m.run_for(3 * SEC);
+    assert!(ram_text(&m).contains("SELECT BASIC MODE"), "boot menu not found after eject");
+}
+
+#[test]
+fn pc6001mk2_soldier_cartridge_switches_banks_and_has_ram() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    without_disk_unit(&mut m);
+    // 32KB image -> the original soldier cartridge (8KB ROM banks at 4000h from
+    // port 7Fh, RAM at 6000h). Banks 0 and 1 carry the same code, so it keeps
+    // running after the switch; only their first byte differs.
+    let code = [
+        0x3E, 0x01, 0xD3, 0x7F, // ld a,1 / out (7Fh),a
+        0x3A, 0x00, 0x40, 0x32, 0x00, 0xC0, // ld a,(4000h) / ld (0C000h),a
+        0x3E, 0x77, 0x32, 0x00, 0x60, // ld a,77h / ld (6000h),a
+        0x3A, 0x00, 0x60, 0x32, 0x01, 0xC0, // ld a,(6000h) / ld (0C001h),a
+        0x18, 0xFE, // jr $
+    ];
+    let mut rom = vec![0xFFu8; 0x8000];
+    for bank in 0..2 {
+        let b = &mut rom[bank * 0x2000..];
+        b[..4].copy_from_slice(&[b'A', b'B', 0x04, 0x40]);
+        b[4..4 + code.len()].copy_from_slice(&code);
+    }
+    rom[0x2000] = 0x5A;
+    m.insert_media("cart", rom, "sol.rom").unwrap();
+    m.reset();
+    m.run_for(2 * SEC);
+    assert_eq!(m.peek("main", 0xC000), Some(0x5A), "port 7Fh did not switch the ROM bank");
+    assert_eq!(m.peek("main", 0xC001), Some(0x77), "cartridge RAM at 6000h did not keep the value");
 }
