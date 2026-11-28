@@ -4,12 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>emu</title>
-<link rel="icon" href="emu.svg">
+<link rel="icon" href="emu.svg" type="image/svg+xml">
+<link rel="icon" href="emu-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="emu-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1b1b1b">
 <style>
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1b1b; color: #ccc; }
   canvas { display: block; width: 100%; height: 100%; outline: none; }
-  #emu_loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-                 font: 16px sans-serif; pointer-events: none; }
+  #emu_loading { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 16px;
+                 align-items: center; justify-content: center; font: 16px sans-serif; pointer-events: none; }
+  #emu_loading img { width: 128px; height: 128px; image-rendering: pixelated; }
 </style>
 <script>
   // Where ROM images on this server live: <data>/<machine name>/ROM/<file>
@@ -18,10 +23,10 @@
 </head>
 <body>
 <canvas id="emu_canvas"></canvas>
-<div id="emu_loading">Loading…</div>
+<div id="emu_loading"><img src="emu.svg" alt=""><span id="emu_status">Loading…</span></div>
 <script type="module">
   import init from "./emu_web.js";
-  init().catch((e) => { document.getElementById("emu_loading").textContent = "emu failed to start: " + e; });
+  init().catch((e) => { document.getElementById("emu_status").textContent = "emu failed to start: " + e; });
 </script>
 </body>
 </html>

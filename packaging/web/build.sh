@@ -52,7 +52,10 @@ if command -v wasm-opt >/dev/null 2>&1; then
     mv "$out/emu_web_bg.wasm.opt" "$out/emu_web_bg.wasm"
 fi
 cp packaging/web/index.html "$out/index.html"
-cp packaging/linux/emu.svg "$out/emu.svg"
+for f in emu.svg emu-32.png emu-192.png emu-512.png; do
+    cp "packaging/icons/$f" "$out/$f"
+done
+cp packaging/web/manifest.webmanifest "$out/manifest.webmanifest"
 if [ -n "$font" ]; then
     mkdir -p "$out/fonts"
     cp "$font" "$out/fonts/ui.ttf"

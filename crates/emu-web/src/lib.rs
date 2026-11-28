@@ -26,10 +26,16 @@ pub fn start() {
         let r = eframe::WebRunner::new()
             .start(canvas, eframe::WebOptions::default(), Box::new(move |cc| Ok(Box::new(app::WebApp::new(cc, font)))))
             .await;
-        if let Some(el) = doc.as_ref().and_then(|d| d.get_element_by_id("emu_loading")) {
-            match r {
-                Ok(()) => el.remove(),
-                Err(e) => el.set_text_content(Some(&format!("emu failed to start: {:?}", e))),
+        match r {
+            Ok(()) => {
+                if let Some(el) = doc.as_ref().and_then(|d| d.get_element_by_id("emu_loading")) {
+                    el.remove();
+                }
+            }
+            Err(e) => {
+                if let Some(el) = doc.as_ref().and_then(|d| d.get_element_by_id("emu_status")) {
+                    el.set_text_content(Some(&format!("emu failed to start: {:?}", e)));
+                }
             }
         }
     });

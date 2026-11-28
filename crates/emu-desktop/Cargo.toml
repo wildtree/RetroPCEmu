@@ -8,6 +8,10 @@ rust-version.workspace = true
 name = "emu"
 path = "src/main.rs"
 
+# icon and version info in emu.exe (Windows only; see build.rs)
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 emu-modules = { path = "../emu-modules" }
 winit = "0.30"

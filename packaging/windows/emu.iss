@@ -24,6 +24,7 @@ DefaultDirName={autopf}\emu
 DefaultGroupName=emu
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\emu.exe
+SetupIconFile=..\icons\emu.ico
 ; per-user install without admin rights by default, all users on request
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog

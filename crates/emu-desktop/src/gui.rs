@@ -1539,7 +1539,19 @@ impl Gui {
 
     fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let size = self.settings.window.unwrap_or([960, 760]);
-        let attrs = Window::default_attributes().with_title("emu").with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]));
+        // the program's icon (packaging/icons, made by tools/make_icons.py)
+        let icon = winit::window::Icon::from_rgba(include_bytes!("../../../packaging/icons/emu-64.rgba").to_vec(), 64, 64).ok();
+        #[allow(unused_mut)]
+        let mut attrs = Window::default_attributes()
+            .with_title("emu")
+            .with_window_icon(icon)
+            .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // matches emu.desktop, so Wayland compositors and X11 docks show its icon
+            attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "emu", "emu");
+            attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, "emu", "emu");
+        }
         let template = ConfigTemplateBuilder::new().prefer_hardware_accelerated(None);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))

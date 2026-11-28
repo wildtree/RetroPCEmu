@@ -195,6 +195,8 @@ ROM がある機種は、起動して BASIC/モニタが出ること、実行中
 
 ### パッケージ
 バージョン番号は `Cargo.toml` の `[workspace.package] version` で決まり、パッケージ名にも使われます。
+アイコンは `packaging/icons/` にあり、`python tools/make_icons.py` で 32×32 のドット絵から
+SVG・PNG・ICO をまとめて作り直します (exe・インストーラー・.deb・Web 版・ウィンドウで共通)。
 出力先は `dist/` です。どのパッケージにも ROM は含めません。
 * Windows (Inno Setup 7): `pwsh packaging\windows\build.ps1` で `emu-<版>-windows-x64-setup.exe` ができます。
   管理者権限なしでユーザーごとにインストールでき、インストール時に全ユーザー向けも選べます。

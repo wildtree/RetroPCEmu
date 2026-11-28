@@ -34,11 +34,15 @@ trap 'rm -rf "$work"' EXIT
 pkg="$work/emu_${version}_${arch}"
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
     "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/doc/emu/machines"
+for n in 16 24 32 48 64 128 256 512; do
+    mkdir -p "$pkg/usr/share/icons/hicolor/${n}x${n}/apps"
+    install -m 644 "packaging/icons/emu-$n.png" "$pkg/usr/share/icons/hicolor/${n}x${n}/apps/emu.png"
+done
 
 install -m 755 "$bin" "$pkg/usr/bin/emu"
 strip "$pkg/usr/bin/emu" 2>/dev/null || true
 install -m 644 packaging/linux/emu.desktop "$pkg/usr/share/applications/emu.desktop"
-install -m 644 packaging/linux/emu.svg "$pkg/usr/share/icons/hicolor/scalable/apps/emu.svg"
+install -m 644 packaging/icons/emu.svg "$pkg/usr/share/icons/hicolor/scalable/apps/emu.svg"
 # the repository keeps CRLF line endings; installed docs use LF
 tr -d '\r' < README.md > "$pkg/usr/share/doc/emu/README.md"
 tr -d '\r' < machines/README.md > "$pkg/usr/share/doc/emu/machines/README.md"
