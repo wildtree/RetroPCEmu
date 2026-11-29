@@ -7,8 +7,13 @@
 //!
 //! Keys are defined by the machine file ([[hotkey]]); dropping a disk image on the
 //! window inserts it into the first media slot (Shift+drop: the second).
+//!
+//! On Windows this is a GUI program, so no console window opens with it; started
+//! from a terminal it prints there (see `console`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod audio;
+mod console;
 mod filebrowser;
 mod gui;
 mod pads;
@@ -379,6 +384,7 @@ pub(crate) fn make_event_loop(backend: Option<&str>) -> Result<winit::event_loop
 }
 
 fn main() {
+    let has_console = console::attach();
     let mut a = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -386,6 +392,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // settings.toml: environment switches, and where the GUI's log goes
+    {
+        let s = settings::Settings::load();
+        let log = if a.headless { Some("") } else { s.log_file.as_deref() };
+        console::apply_settings(&s.env, log, has_console);
+    }
     // no machine given: reopen the last one (GUI only)
     if a.machine.as_os_str().is_empty() {
         match settings::Settings::load().last_machine {

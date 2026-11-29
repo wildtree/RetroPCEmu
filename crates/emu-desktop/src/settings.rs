@@ -33,8 +33,14 @@ pub struct Settings {
     pub key_input: Option<String>,
     /// Run at full speed while a tape is moving (default on).
     pub tape_turbo: Option<bool>,
+    /// Where the GUI writes its messages: a file (relative: inside the settings
+    /// folder), or "" for nowhere. Unset: `emu.log` there when started without a
+    /// terminal (Windows), else the terminal.
+    pub log_file: Option<String>,
     /// machine definition path -> settings
     pub machines: BTreeMap<String, MachineSettings>,
+    /// Environment switches set at start-up, e.g. `EMU_PAD_LOG = "2"` (see README)
+    pub env: BTreeMap<String, String>,
 }
 
 impl Settings {

@@ -1441,6 +1441,9 @@ impl Gui {
                     if let Some(d) = self.data_dir() {
                         ui.small(format!("{}: {}", t("ROM・ディスク置き場", "ROM / disk folder"), d.display()));
                     }
+                    if let Some(l) = crate::console::LOG_FILE.get() {
+                        ui.small(format!("{}: {}", t("ログ", "Log"), l.display()));
+                    }
                 });
             });
             self.about = open;
