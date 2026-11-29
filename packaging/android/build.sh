@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the Android app into dist/emu-<version>-android.apk: the browser version
-# (packaging/web/build.sh) inside a WebView (src/emu/android/MainActivity.java).
+# Builds the Android app (jp.wildtree.android.apps.emu) into
+# dist/emu-<version>-android.apk: the browser version (packaging/web/build.sh) in
+# a WebView (src/jp/wildtree/android/apps/emu/MainActivity.java).
 #   sh packaging/android/build.sh [--font <ttf/otf>] [--data <folder>] [--aab]
 #
 #   --font  Japanese interface font put in the APK. Without one, Japanese-language

@@ -5,7 +5,7 @@
 // picker for "open", a "save as" dialog for downloads, full screen, haptic ticks
 // for the on-screen keyboard, and a Japanese interface font (the system's Noto
 // Sans CJK) on a Japanese-language device.
-package emu.android;
+package jp.wildtree.android.apps.emu;
 
 import android.app.Activity;
 import android.content.Intent;
