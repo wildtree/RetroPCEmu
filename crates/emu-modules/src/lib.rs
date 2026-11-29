@@ -21,6 +21,13 @@ pub fn builtin_file(path: &str) -> Option<&'static [u8]> {
     BUILTIN_FILES.iter().find(|(p, _)| *p == norm).map(|(_, d)| *d)
 }
 
+/// The on-screen keyboard for a machine whose definition names none: the keys
+/// of a Japanese 106/109-key keyboard (machines/generic_keyboard.toml).
+pub fn generic_keyboard() -> emu_core::config::KeyboardLayout {
+    let text = std::str::from_utf8(builtin_file("generic_keyboard.toml").expect("built in")).expect("UTF-8");
+    emu_core::config::KeyboardLayout::parse(text).expect("generic_keyboard.toml is valid")
+}
+
 /// Stock machine definitions: (file name, `[machine] name`).
 pub fn builtin_machines() -> Vec<(&'static str, String)> {
     let mut v: Vec<_> = BUILTIN_FILES

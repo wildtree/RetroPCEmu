@@ -1,0 +1,33 @@
+# On-screen keyboard for a machine whose definition names none ([machine]
+# keyboard): the keys of a Japanese 106/109-key keyboard, which the machine's
+# keymap takes as it takes a hardware keyboard's. Format: pc88_keyboard.toml.
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "Esc", key = "Escape" },
+   { label = "F1", key = "F1", gap = 0.5 }, { label = "F2", key = "F2" }, { label = "F3", key = "F3" }, { label = "F4", key = "F4" }, { label = "F5", key = "F5" },
+   { label = "F6", key = "F6", gap = 0.5 }, { label = "F7", key = "F7" }, { label = "F8", key = "F8" }, { label = "F9", key = "F9" }, { label = "F10", key = "F10" },
+   { label = "Ins", key = "Insert", gap = 0.5 }, { label = "Del", key = "Delete" }, { label = "Home", key = "Home" }],
+  [{ label = "全角", label_en = "Zen", key = "Backquote" },
+   { label = "1", shift = "!", key = "Digit1" }, { label = "2", shift = "\"", key = "Digit2" }, { label = "3", shift = "#", key = "Digit3" },
+   { label = "4", shift = "$", key = "Digit4" }, { label = "5", shift = "%", key = "Digit5" }, { label = "6", shift = "&", key = "Digit6" },
+   { label = "7", shift = "'", key = "Digit7" }, { label = "8", shift = "(", key = "Digit8" }, { label = "9", shift = ")", key = "Digit9" },
+   "0", { label = "-", shift = "=", key = "Minus" }, { label = "^", shift = "~", key = "Equal" }, { label = "¥", shift = "|", key = "IntlYen" },
+   { label = "BS", key = "Backspace" }],
+  [{ label = "Tab", key = "Tab", w = 1.5 }, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+   { label = "@", shift = "`", key = "BracketLeft" }, { label = "[", shift = "{", key = "BracketRight" },
+   { label = "Enter", key = "Enter", w = 1.5 }],
+  [{ label = "Ctrl", key = "ControlLeft", mode = "sticky", w = 1.75 }, "A", "S", "D", "F", "G", "H", "J", "K", "L",
+   { label = ";", shift = "+", key = "Semicolon" }, { label = ":", shift = "*", key = "Quote" }, { label = "]", shift = "}", key = "Backslash" },
+   { label = "Ent", key = "Enter", w = 1.25 }],
+  [{ label = "Shift", key = "ShiftLeft", mode = "sticky", w = 2.25 }, "Z", "X", "C", "V", "B", "N", "M",
+   { label = ",", shift = "<", key = "Comma" }, { label = ".", shift = ">", key = "Period" }, { label = "/", shift = "?", key = "Slash" },
+   { label = "\\", shift = "_", key = "IntlRo" },
+   { label = "Shift", key = "ShiftRight", mode = "sticky", w = 1.75 }],
+  [{ label = "Caps", key = "CapsLock", mode = "lock", w = 1.25 }, { label = "Alt", key = "AltLeft", mode = "sticky", w = 1.25 },
+   { label = "無変換", label_en = "NConv", key = "NonConvert", w = 1.25 },
+   { label = "", key = "Space", w = 4.5 },
+   { label = "変換", label_en = "Conv", key = "Convert", w = 1.25 }, { label = "カナ", label_en = "Kana", key = "KanaMode", w = 1.25 },
+   { label = "←", key = "ArrowLeft", gap = 0.25 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }],
+]

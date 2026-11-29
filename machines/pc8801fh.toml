@@ -11,6 +11,7 @@
 name = "PC-8801FH"
 description = "NEC PC-8801FH: Z80 4/8MHz, YM2203, 2D floppy"
 rom_dir = "../ROM/PC-8801FH"
+keyboard = "pc88_keyboard.toml"   # on-screen keyboard
 
 [scheduler]
 quantum_us = 20

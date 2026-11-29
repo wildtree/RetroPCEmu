@@ -145,6 +145,7 @@ enum Action {
     RescanPads,
     TapeTurbo(bool),
     UiScale(f32),
+    SoftKeyboard(bool),
 }
 
 /// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
@@ -367,6 +368,10 @@ pub struct Gui {
     confirm_quit: bool,
     message: Option<(String, Instant)>,
     actions: Vec<Action>,
+    /// the on-screen keyboard (shown when settings.soft_keyboard), and the one for
+    /// machines whose definition has none
+    soft_kbd: emu_ui::SoftKeyboard,
+    generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
     shift: bool,
     alt: bool,
     /// character input mode (host layout characters → [chars] of the keymap)
@@ -573,6 +578,8 @@ impl Gui {
             confirm_quit: false,
             message: None,
             actions: vec![],
+            soft_kbd: Default::default(),
+            generic_kbd: emu_modules::generic_keyboard(),
             shift: false,
             alt: false,
             char_input,
@@ -786,6 +793,16 @@ impl Gui {
             .collect()
     }
 
+    /// Key events from the on-screen keyboard: the machine's own keys, by position
+    /// (whatever the key input setting), past the hotkeys.
+    fn soft_keys(&mut self, events: Vec<(String, bool)>) {
+        for (k, down) in events {
+            if let Some(code) = key_code(&k) {
+                self.m.key_event(code, down);
+            }
+        }
+    }
+
     fn load_machine(&mut self, path: PathBuf) {
         let built = crate::load_machine(&path);
         match built {
@@ -794,6 +811,7 @@ impl Gui {
                     self.write_back(&s.name);
                 }
                 self.release_pads();
+                let _ = self.soft_kbd.release_all();
                 self.m = m;
                 self.machine_path = if path.is_file() { clean_path(path.canonicalize().unwrap_or(path)) } else { path };
                 self.media_paths.clear();
@@ -965,6 +983,14 @@ impl Gui {
             Action::UiScale(z) => {
                 self.settings.ui_scale = Some(z);
                 self.settings.save();
+            }
+            Action::SoftKeyboard(on) => {
+                self.settings.soft_keyboard = Some(on);
+                self.settings.save();
+                if !on {
+                    let ev = self.soft_kbd.release_all();
+                    self.soft_keys(ev);
+                }
             }
             Action::TapeTurbo(on) => {
                 self.settings.tape_turbo = Some(on);
@@ -1189,9 +1215,9 @@ impl Gui {
         let mut toggle: Option<(Panel, f32)> = None;
         let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let w = emu_ui::tool_width(ui.available_width(), 7);
+            let w = emu_ui::tool_width(ui.available_width(), 8);
             let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
-            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
+            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 for (panel, icon, label) in [
                     (Panel::System, "⚙", t("システム", "System")),
@@ -1204,6 +1230,10 @@ impl Gui {
                     if r.clicked() {
                         toggle = Some((panel, r.rect.left()));
                     }
+                }
+                let kbd_on = self.settings.soft_keyboard.unwrap_or(false);
+                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, kbd_on).clicked() {
+                    acts.push(Action::SoftKeyboard(!kbd_on));
                 }
                 if tool_button(ui, w, pause_icon, pause_label, size, self.paused).clicked() {
                     acts.push(Action::Pause(!self.paused));
@@ -1287,6 +1317,19 @@ impl Gui {
         });
 
         // ---- the machine's screen
+        // ---- on-screen keyboard, above the status bar (at most half the window)
+        if self.settings.soft_keyboard.unwrap_or(false) {
+            let layout = self.m.keyboard().unwrap_or(&self.generic_kbd);
+            let max_h = ctx.screen_rect().height() * 0.5;
+            let kbd = &mut self.soft_kbd;
+            let (name, ja) = (&self.m.info.name, JA.load(Ordering::Relaxed));
+            let ev = egui::TopBottomPanel::bottom("soft_keyboard")
+                .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(2.0))
+                .show(ctx, |ui| kbd.show(ui, layout, name, ja, max_h))
+                .inner;
+            self.soft_keys(ev);
+        }
+
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.available_rect_before_wrap();
             if let (Some(tex), Some(f)) = (&self.tex, self.m.screen(0)) {
@@ -1807,6 +1850,10 @@ impl ApplicationHandler for Gui {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::DroppedFile(p) => self.dropped(p),
             WindowEvent::Focused(f) => {
+                if !f {
+                    let ev = self.soft_kbd.release_all();
+                    self.soft_keys(ev);
+                }
                 // some host gamepad APIs deliver input only to the window in front
                 if std::env::var_os("EMU_PAD_LOG").is_some() {
                     eprintln!("pads: window {}", if f { "focused" } else { "lost focus" });

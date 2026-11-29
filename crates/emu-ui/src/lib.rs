@@ -7,6 +7,9 @@
 
 use egui::{Context, Rect, Response, Ui};
 
+mod keyboard;
+pub use keyboard::SoftKeyboard;
+
 /// Height of the toolbar buttons (points).
 pub const TOOL_H: f32 = 52.0;
 /// Height of a button in a panel.

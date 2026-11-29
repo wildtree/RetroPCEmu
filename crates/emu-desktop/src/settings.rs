@@ -35,6 +35,8 @@ pub struct Settings {
     pub tape_turbo: Option<bool>,
     /// Size of the interface (toolbar, panels, dialogs): 1.0, 1.25, 1.5
     pub ui_scale: Option<f32>,
+    /// Show the on-screen keyboard (for touch screens)
+    pub soft_keyboard: Option<bool>,
     /// Where the GUI writes its messages: a file (relative: inside the settings
     /// folder), or "" for nowhere. Unset: `emu.log` there when started without a
     /// terminal (Windows), else the terminal.

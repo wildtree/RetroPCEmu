@@ -15,6 +15,8 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml` | キー配列 |
+| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml` | 画面キーボード (タッチパネル用) |
+| `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
 ```
 emu pc8801fh                               # 内蔵の定義で GUI 起動 (名前は pc8801fh / PC-8801FH どちらでも)
@@ -83,6 +85,7 @@ ROM はまずここを探し、無ければ定義ファイルの `rom_dir` (定�
 ```toml
 name = "PC-8801FH"
 rom_dir = "../ROM/PC-8801FH"   # ROM ファイルの場所 (定義ファイルからの相対)
+keyboard = "pc88_keyboard.toml" # 画面キーボード (省略時は generic_keyboard.toml)
 ```
 
 ### `[[module]]` — サブアセンブリ (部品の再利用)
@@ -357,3 +360,34 @@ Windows/Linux/Web 共通) をマトリクス位置 `[行, ビット]` に対応�
 PC-8801 のカーソルキーは上下左右とも独立 (↓ と ← はマトリクス行 A)。PC-8001 のキーボードには
 ↓ と ← が無いので (SHIFT+↑, SHIFT+→ で代用)、`pc8001_keymap.toml` ではホストの ↓ / ← を
 その組み合わせにしています。
+
+## 画面キーボード
+`[machine] keyboard` のファイルは、タッチパネル用の画面キーボード (ツールバーの ⌨ キー) の配列です。
+キーはホストのキー (キーマップと同じ W3C の名前) を送り、それをキーマップが機種のキーに変えるので、
+押される位置はキーマップだけで決まります。配列ファイルは見た目 (並び・刻印・幅) を決めるだけです。
+
+```toml
+[[page]]
+name = "main"                 # ページの名前 (goto で使う)
+rows = [                      # 上の段から。各段はキーの並び
+  [{ label = "ESC", key = "Escape" }, { label = "1", shift = "!", key = "Digit1" }, "Q", "W"],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 2.25 },
+   { label = "カナ", label_en = "KANA", key = "KanaMode", mode = "lock" },
+   { label = "", key = "Space", w = 5, gap = 0.5 },
+   { label = "テンキー", goto = "ten" }],
+]
+```
+
+| キー | 意味 |
+|---|---|
+| `label` | 刻印 (`
+` で 2 行) |
+| `label_en` | 日本語フォントが無いとき (英語表示) の刻印 |
+| `shift` | SHIFT 時の刻印 (左上に小さく。幅の狭いキーでは省略) |
+| `key` | 送るホストのキー。英字・数字 1 文字だけの `"Q"` `"7"` は `KeyQ` `Digit7` を送るキー |
+| `w` / `gap` | キーの幅と、キーの前の空き (キー 1 個分を 1 とする) |
+| `mode` | `"sticky"`: 1 回押すと次のキー 1 つの間押されたまま、2 回で固定 (SHIFT・CTRL など)。`"lock"`: 押すたびにロック / 解除 (カナ・CAPS) |
+| `goto` | キーを送らず、その名前のページに切り替える |
+
+ページはいちばん大きいページと同じキーの大きさで描かれます (ページを切り替えても高さが変わらない)。
+読み込み時に、`key` が知らないホストのキーや、存在しないページへの `goto` はエラーになります。

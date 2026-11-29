@@ -10,6 +10,7 @@
 name = "MZ-700"
 description = "Sharp MZ-700: Z80 3.5MHz, 40x25 colour text, 8253 sound"
 rom_dir = "../ROM/MZ-700"
+keyboard = "mz700_keyboard.toml"   # on-screen keyboard
 
 [[hotkey]]
 key = "F12"

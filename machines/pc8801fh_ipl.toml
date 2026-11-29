@@ -19,6 +19,7 @@
 name = "PC-8801FH-IPL"
 description = "PC-8801FH (V2) with built-in replacement ROMs: boots a disk's IPL, no BASIC"
 rom_dir = "roms/pc8801fh-ipl"
+keyboard = "pc88_keyboard.toml"   # on-screen keyboard
 
 [scheduler]
 quantum_us = 20

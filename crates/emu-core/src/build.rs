@@ -800,6 +800,11 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         }
         w.gamepad_keys.push(g.clone());
     }
+    if !cfg.machine.keyboard.is_empty() {
+        let f = &cfg.machine.keyboard;
+        let text = String::from_utf8(fs.read(f)?).map_err(|_| format!("{}: not UTF-8", f))?;
+        w.keyboard = Some(crate::config::KeyboardLayout::parse(&text).map_err(|e| format!("{}: {}", f, e))?);
+    }
 
     // undriven named signals are almost always typos
     for (i, n) in w.signals.names.iter().enumerate() {

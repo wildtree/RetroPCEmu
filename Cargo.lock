@@ -759,6 +759,7 @@ name = "emu-ui"
 version = "0.9.2"
 dependencies = [
  "egui",
+ "emu-core",
 ]
 
 [[package]]

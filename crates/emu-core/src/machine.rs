@@ -227,6 +227,11 @@ impl Machine {
         &self.w.gamepad_keys
     }
 
+    /// The definition's on-screen keyboard (`[machine] keyboard`), if any.
+    pub fn keyboard(&self) -> Option<&crate::config::KeyboardLayout> {
+        self.w.keyboard.as_ref()
+    }
+
     /// True when some keyboard has a character table (character input is useful).
     pub fn has_char_input(&self) -> bool {
         self.w.char_input

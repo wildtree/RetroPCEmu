@@ -84,6 +84,107 @@ pub struct GamepadCfg {
     pub buttons: Vec<String>,
 }
 
+/// An on-screen keyboard (for touch screens): the file named by `[machine]
+/// keyboard`. Pages of rows of keys; each key sends a host key (W3C code), which
+/// the machine's keymap turns into its own key, so the layout can show the
+/// machine's keys and legends while the keymap stays the one source of positions.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct KeyboardLayout {
+    pub page: Vec<KeyboardPage>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct KeyboardPage {
+    /// Name, for keys that switch to this page (`goto`)
+    pub name: String,
+    pub rows: Vec<Vec<SoftKey>>,
+}
+
+/// A key of an on-screen keyboard: a table, or just a letter or digit ("A", "7"),
+/// which sends that host key (KeyA, Digit7).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+pub enum SoftKey {
+    Short(String),
+    Full(SoftKeyCfg),
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SoftKeyCfg {
+    /// The legend (`\n` splits it into lines)
+    #[serde(default)]
+    pub label: String,
+    /// Legend for an interface without Japanese text (when `label` has some)
+    #[serde(default)]
+    pub label_en: String,
+    /// The shifted legend, drawn small in the corner
+    #[serde(default)]
+    pub shift: String,
+    /// Host key sent (W3C code, as in the keymap)
+    #[serde(default)]
+    pub key: String,
+    /// Width in key widths (default 1)
+    #[serde(default)]
+    pub w: Option<f32>,
+    /// Blank space before the key, in key widths
+    #[serde(default)]
+    pub gap: f32,
+    /// "" (held while touched), "sticky" (a modifier: a tap holds it down for the
+    /// next key; a second tap locks it) or "lock" (each tap presses or releases it)
+    #[serde(default)]
+    pub mode: String,
+    /// A key that shows another page (by name) instead of sending a key
+    #[serde(default)]
+    pub goto: String,
+}
+
+impl SoftKey {
+    /// The key with the shorthand expanded.
+    pub fn full(&self) -> SoftKeyCfg {
+        match self {
+            SoftKey::Full(k) => k.clone(),
+            SoftKey::Short(s) => {
+                let key = match s.chars().next() {
+                    Some(c) if s.len() == 1 && c.is_ascii_uppercase() => format!("Key{}", c),
+                    Some(c) if s.len() == 1 && c.is_ascii_digit() => format!("Digit{}", c),
+                    _ => String::new(),
+                };
+                SoftKeyCfg { label: s.clone(), key, ..Default::default() }
+            }
+        }
+    }
+}
+
+impl KeyboardLayout {
+    /// Read a layout file and check it: every key sends a known host key or goes
+    /// to a page that exists.
+    pub fn parse(text: &str) -> Result<KeyboardLayout, String> {
+        let k: KeyboardLayout = toml::from_str(text).map_err(|e| e.to_string())?;
+        if k.page.is_empty() {
+            return Err("no [[page]]".into());
+        }
+        for p in &k.page {
+            for key in p.rows.iter().flatten() {
+                let c = key.full();
+                if !c.goto.is_empty() {
+                    if !k.page.iter().any(|q| q.name == c.goto) {
+                        return Err(format!("page '{}': key '{}' goes to unknown page '{}'", p.name, c.label, c.goto));
+                    }
+                } else if crate::host::key_code(&c.key).is_none() {
+                    return Err(format!("page '{}': key '{}' sends unknown host key '{}'", p.name, c.label, c.key));
+                }
+                if !matches!(c.mode.as_str(), "" | "sticky" | "lock") {
+                    return Err(format!("page '{}': key '{}': unknown mode '{}'", p.name, c.label, c.mode));
+                }
+            }
+        }
+        Ok(k)
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct HotkeyCfg {
@@ -105,6 +206,8 @@ pub struct MachineInfo {
     pub description: String,
     /// Directory ROM files are loaded from (relative to the definition file).
     pub rom_dir: String,
+    /// On-screen keyboard layout file ([`KeyboardLayout`]); none: a generic one
+    pub keyboard: String,
 }
 
 #[derive(Deserialize, Debug)]

@@ -190,6 +190,8 @@ pub struct World {
     pub joysticks: u32,
     /// Gamepad-to-keyboard choices of the definition.
     pub gamepad_keys: Vec<crate::config::GamepadCfg>,
+    /// On-screen keyboard of the definition, if it has one.
+    pub keyboard: Option<crate::config::KeyboardLayout>,
     pub now: Time,
     pub pending: Vec<(DevId, u32, u32)>,
     pub dev_names: Vec<String>,

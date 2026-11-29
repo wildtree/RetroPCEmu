@@ -1,0 +1,30 @@
+# PC-6001mkII on-screen keyboard (touch screens; toolbar ⌨ キー).
+# Keys send host keys that p6_keymap.toml turns into the machine's keys; the
+# format is described in pc88_keyboard.toml and machines/README.md.
+# カナ switches kana input in the keyboard's sub-CPU: an ordinary key.
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "f･1", key = "F1", w = 1.25 }, { label = "f･2", key = "F2", w = 1.25 }, { label = "f･3", key = "F3", w = 1.25 },
+   { label = "f･4", key = "F4", w = 1.25 }, { label = "f･5", key = "F5", w = 1.25 },
+   { label = "STOP", key = "Pause", gap = 1 }, { label = "HOME\nCLR", key = "Home", gap = 0.5 }, { label = "INS", key = "Insert" }, { label = "DEL", key = "Backspace" }],
+  [{ label = "ESC", key = "Escape" },
+   { label = "1", shift = "!", key = "Digit1" }, { label = "2", shift = "\"", key = "Digit2" }, { label = "3", shift = "#", key = "Digit3" },
+   { label = "4", shift = "$", key = "Digit4" }, { label = "5", shift = "%", key = "Digit5" }, { label = "6", shift = "&", key = "Digit6" },
+   { label = "7", shift = "'", key = "Digit7" }, { label = "8", shift = "(", key = "Digit8" }, { label = "9", shift = ")", key = "Digit9" },
+   "0", { label = "-", shift = "=", key = "Minus" }, { label = "^", key = "Equal" }, { label = "¥", key = "IntlYen" }],
+  [{ label = "TAB", key = "Tab", w = 1.5 }, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+   { label = "@", key = "BracketLeft" }, { label = "[", key = "BracketRight" },
+   { label = "RETURN", key = "Enter", w = 1.5 }],
+  [{ label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.75 }, "A", "S", "D", "F", "G", "H", "J", "K", "L",
+   { label = ";", shift = "+", key = "Semicolon" }, { label = ":", shift = "*", key = "Quote" }, { label = "]", key = "Backslash" },
+   { label = "RET", key = "Enter", w = 1.25 }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 2.25 }, "Z", "X", "C", "V", "B", "N", "M",
+   { label = ",", shift = "<", key = "Comma" }, { label = ".", shift = ">", key = "Period" }, { label = "/", shift = "?", key = "Slash" },
+   { label = "_", key = "IntlRo" },
+   { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
+  [{ label = "GRAPH", key = "AltLeft", mode = "sticky", w = 1.5 }, { label = "カナ", label_en = "KANA", key = "KanaMode", w = 1.5 },
+   { label = "", key = "Space", w = 7, gap = 0.5 },
+   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }],
+]

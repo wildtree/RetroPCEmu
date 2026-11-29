@@ -160,6 +160,7 @@ enum Action {
     Gamepad(PadMode),
     TapeTurbo(bool),
     UiScale(f32),
+    SoftKeyboard(bool),
     AddRoms,
     DeleteRom(String),
     DeleteLibrary(String),
@@ -268,6 +269,11 @@ pub struct WebApp {
     fps_t: Instant,
     fps: f32,
     actions: Vec<Action>,
+    /// the on-screen keyboard (for touch screens), shown or not
+    soft_kbd: emu_ui::SoftKeyboard,
+    show_kbd: bool,
+    /// the keyboard for machines whose definition has none
+    generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
 }
 
 impl WebApp {
@@ -340,6 +346,9 @@ impl WebApp {
             fps_t: Instant::now(),
             fps: 0.0,
             actions: vec![],
+            soft_kbd: Default::default(),
+            show_kbd: glue::pref_get("soft_keyboard").as_deref() == Some("1"),
+            generic_kbd: emu_modules::generic_keyboard(),
         };
         // a saved user definition: load the list first, then that machine
         let inbox = app.inbox.clone();
@@ -742,6 +751,14 @@ impl WebApp {
                 self.ui_scale = z;
                 glue::pref_set("ui_scale", &z.to_string());
             }
+            Action::SoftKeyboard(on) => {
+                self.show_kbd = on;
+                glue::pref_set("soft_keyboard", if on { "1" } else { "0" });
+                if !on {
+                    let ev = self.soft_kbd.release_all();
+                    self.soft_keys(ev);
+                }
+            }
             Action::AddRoms => {
                 self.pick(Purpose::Roms, "", true);
             }
@@ -810,6 +827,8 @@ impl WebApp {
             }
         }
         self.release_pads();
+        let ev = self.soft_kbd.release_all();
+        self.soft_keys(ev);
         self.ctrl = false;
         self.alt = false;
         self.shift = false;
@@ -906,6 +925,17 @@ impl WebApp {
             m.char_event(code, if k.down { ch } else { None }, k.down);
         } else {
             m.key_event(code, k.down);
+        }
+    }
+
+    /// Key events from the on-screen keyboard: the machine's own keys, by position
+    /// (whatever the key input setting), past the hotkeys.
+    fn soft_keys(&mut self, events: Vec<(String, bool)>) {
+        let Some(m) = &mut self.m else { return };
+        for (k, down) in events {
+            if let Some(code) = key_code(&k) {
+                m.key_event(code, down);
+            }
         }
     }
 
@@ -1042,9 +1072,9 @@ impl WebApp {
         let mut toggle: Option<(Panel, f32)> = None;
         let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let w = emu_ui::tool_width(ui.available_width(), 7);
+            let w = emu_ui::tool_width(ui.available_width(), 8);
             let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
-            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
+            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 let open = self.panel.as_ref().map(|p| p.root());
                 for (panel, icon, label) in [
@@ -1057,6 +1087,9 @@ impl WebApp {
                     if r.clicked() {
                         toggle = Some((panel, r.rect.left()));
                     }
+                }
+                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, self.show_kbd).clicked() {
+                    acts.push(Action::SoftKeyboard(!self.show_kbd));
                 }
                 if tool_button(ui, w, pause_icon, pause_label, size, self.paused).clicked() {
                     acts.push(Action::Pause(!self.paused));
@@ -1145,6 +1178,21 @@ impl WebApp {
                 }
             });
         });
+
+        // ---- on-screen keyboard, above the status bar (at most half the window)
+        if self.show_kbd {
+            if let Some(m) = &self.m {
+                let layout = m.keyboard().unwrap_or(&self.generic_kbd);
+                let max_h = ctx.screen_rect().height() * 0.5;
+                let kbd = &mut self.soft_kbd;
+                let ja = JA.load(Ordering::Relaxed);
+                let ev = egui::TopBottomPanel::bottom("soft_keyboard")
+                    .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(2.0))
+                    .show(ctx, |ui| kbd.show(ui, layout, &m.info.name, ja, max_h))
+                    .inner;
+                self.soft_keys(ev);
+            }
+        }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.available_rect_before_wrap();

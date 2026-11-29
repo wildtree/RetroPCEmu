@@ -21,6 +21,7 @@
 name = "PC-8001"
 description = "NEC PC-8001: Z80 4MHz, N-BASIC, 32KB (+8KB at 6000h), PC-80S31, PCG-8100"
 rom_dir = "../ROM/PC-8001"
+keyboard = "pc8001_keyboard.toml"   # on-screen keyboard
 
 [[module]]
 file = "parts/pc80s31.toml"

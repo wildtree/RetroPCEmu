@@ -7,3 +7,4 @@ description = "Finger-sized egui widgets shared by the desktop and web front end
 
 [dependencies]
 egui = { version = "0.32", default-features = false }
+emu-core = { path = "../emu-core" }

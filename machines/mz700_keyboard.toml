@@ -1,0 +1,28 @@
+# MZ-700 on-screen keyboard (touch screens; toolbar ⌨ キー).
+# Keys send host keys that mz700_keymap.toml turns into the MZ-700's keys; the
+# format is described in pc88_keyboard.toml and machines/README.md.
+# ALPHA and GRAPH switch the input mode in software: they are ordinary keys.
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "F1", key = "F1", w = 1.5 }, { label = "F2", key = "F2", w = 1.5 }, { label = "F3", key = "F3", w = 1.5 },
+   { label = "F4", key = "F4", w = 1.5 }, { label = "F5", key = "F5", w = 1.5 },
+   { label = "INST", key = "Insert", gap = 1 }, { label = "DEL", key = "Backspace" },
+   { label = "BREAK", key = "Escape", gap = 1, w = 1.5 }],
+  ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+   { label = "-", key = "Minus" }, { label = "^", shift = "~", key = "Equal" }, { label = "\\", shift = "|", key = "IntlYen" },
+   { label = "£", key = "Backquote" }],
+  [{ label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.5 }, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+   { label = "@", key = "BracketLeft" }, { label = "[", key = "BracketRight" },
+   { label = "CR", key = "Enter", w = 1.5 }],
+  [{ label = "ALPHA", key = "KanaMode", w = 1.75 }, "A", "S", "D", "F", "G", "H", "J", "K", "L",
+   { label = ";", shift = "+", key = "Semicolon" }, { label = ":", shift = "*", key = "Quote" }, { label = "]", key = "Backslash" },
+   { label = "CR", key = "Enter", w = 1.25 }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 2.25 }, "Z", "X", "C", "V", "B", "N", "M",
+   { label = ",", key = "Comma" }, { label = ".", key = "Period" }, { label = "/", key = "Slash" }, { label = "?", key = "End" },
+   { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
+  [{ label = "GRAPH", key = "AltLeft", w = 1.5 }, { label = "_", key = "IntlRo" },
+   { label = "", key = "Space", w = 7, gap = 0.5 },
+   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }],
+]
