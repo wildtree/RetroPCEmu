@@ -378,6 +378,11 @@ fn namespace(mut t: toml::Table, prefix: &str, connect: &HashMap<String, String>
     for sec in ["switch", "latch", "region", "space", "iospace"] {
         each(&mut t, sec, &|e| set_str(e, "name", &|n| ren(n)));
     }
+    each(&mut t, "region", &|e| {
+        if let Some(Value::Table(fb)) = e.get_mut("fallback") {
+            set_str(fb, "region", &|n| ren(n));
+        }
+    });
     each(&mut t, "signal", &|e| {
         set_str(e, "name", &|n| ren(n));
         set_str(e, "expr", &|x| ren_expr(x));
@@ -479,6 +484,8 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
     }
 
     // memory
+    // regions whose files all loaded (what a later region may fall back on)
+    let mut loaded: HashMap<&str, RegionId> = HashMap::new();
     for r in &cfg.region {
         let size = r.size as u32;
         if size % 256 != 0 {
@@ -489,21 +496,50 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         if let Some(f) = &r.file {
             files.insert(0, (f.clone(), 0));
         }
-        for (f, off) in files {
-            match fs.read_rom(&cfg.machine.name, &rom_dir, &f) {
+        let mut missing = None;
+        for (f, off) in files.iter() {
+            match fs.read_rom(&cfg.machine.name, &rom_dir, f) {
                 Ok(data) => {
                     let dst = w.mem.region_mut(id);
-                    let off = off as usize;
+                    let off = *off as usize;
                     if off >= dst.len() {
                         return Err(format!("region '{}': offset {:#x} out of range", r.name, off));
                     }
                     let n = data.len().min(dst.len() - off);
                     dst[off..off + n].copy_from_slice(&data[..n]);
                 }
-                Err(e) if r.optional => eprintln!("note: region '{}': {}", r.name, e),
-                Err(e) => return Err(format!("region '{}': {}", r.name, e)),
+                // the files that are there still load (an optional region)
+                Err(e) => {
+                    missing.get_or_insert(e);
+                }
             }
         }
+        let Some(e) = missing else {
+            if !files.is_empty() {
+                loaded.insert(&r.name, id);
+            }
+            continue;
+        };
+        if let Some(fb) = &r.fallback {
+            if let Some(&src) = loaded.get(fb.region.as_str()) {
+                let off = fb.offset as usize;
+                let data = w.mem.region(src).get(off..).ok_or_else(|| format!("region '{}': fallback offset {:#x} out of range", r.name, off))?.to_vec();
+                let dst = w.mem.region_mut(id);
+                dst.fill(r.fill as u8);
+                let n = data.len().min(dst.len());
+                dst[..n].copy_from_slice(&data[..n]);
+                eprintln!("note: region '{}': {}; using region '{}' from {:#x}", r.name, e, fb.region, off);
+                loaded.insert(&r.name, id);
+                continue;
+            }
+            if !r.optional {
+                return Err(format!("region '{}': {} (and region '{}', which could stand in, is missing too)", r.name, e, fb.region));
+            }
+        }
+        if !r.optional {
+            return Err(format!("region '{}': {}", r.name, e));
+        }
+        eprintln!("note: region '{}': {}", r.name, e);
     }
     for s in &cfg.space {
         if s.page_bits == 0 || s.page_bits > s.addr_bits || s.addr_bits > 32 {
@@ -834,5 +870,54 @@ mod tests {
         assert!(s.contains("disk.clk"), "{}", s);
         assert!(s.contains("disk.ctl == 1"), "{}", s);
         assert!(s.contains("rw = \"disk.rom\""), "{}", s);
+    }
+
+    /// A machine whose 256-byte "font" comes from font.rom or, without it, from
+    /// 100h in an optional "kanji" region; `files` are the ROMs present.
+    fn font_machine(files: &[(&str, u8)]) -> Result<Machine, String> {
+        let def = r#"
+            [machine]
+            name = "t"
+            [[region]]
+            name = "kanji"
+            size = 0x200
+            file = "kanji.rom"
+            optional = true
+            [[region]]
+            name = "font"
+            size = 0x100
+            file = "font.rom"
+            fallback = { region = "kanji", offset = 0x100 }
+            [[space]]
+            name = "cg"
+            addr_bits = 8
+            [[map]]
+            space = "cg"
+            range = [0, 0xFF]
+            read = "font"
+        "#;
+        let mut fs = crate::host::MemFs::default();
+        fs.files.insert("m.toml".into(), def.as_bytes().to_vec());
+        for (f, v) in files {
+            let size = if f.starts_with("kanji") { 0x200 } else { 0x100 };
+            let mut d = vec![0u8; size];
+            d[size - 0x100] = *v;
+            fs.files.insert(f.to_string(), d);
+        }
+        build("m.toml", &fs, &Registry::new())
+    }
+
+    #[test]
+    fn region_fallback() {
+        let font = |m: &Machine| m.peek("cg", 0).unwrap();
+        // font.rom wins over the kanji ROM
+        assert_eq!(font(&font_machine(&[("font.rom", 0x11), ("kanji.rom", 0x22)]).unwrap()), 0x11);
+        // no font.rom: the kanji ROM's copy at 100h
+        assert_eq!(font(&font_machine(&[("kanji.rom", 0x22)]).unwrap()), 0x22);
+        // font.rom alone: the kanji ROM is optional
+        assert_eq!(font(&font_machine(&[("font.rom", 0x11)]).unwrap()), 0x11);
+        // neither: an error naming both
+        let e = font_machine(&[]).err().unwrap();
+        assert!(e.contains("font") && e.contains("kanji"), "{}", e);
     }
 }

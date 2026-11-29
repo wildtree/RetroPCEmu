@@ -173,6 +173,14 @@ files = [{ file = "n88_0.rom", offset = 0 }, { file = "n88_1.rom", offset = 0x20
 optional = false
 fill = 0x00
 ```
+ファイルがないとき、先に書いたリージョンの一部で代える (そのリージョンが読めたとき。例: 漢字 ROM の中の文字フォント)。
+```toml
+[[region]]
+name = "font"
+size = 0x800
+file = "font.rom"
+fallback = { region = "kanji1", offset = 0x1000 }
+```
 
 ### `[[space]]` / `[[iospace]]`
 ```toml

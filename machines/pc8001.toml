@@ -13,7 +13,8 @@
 #
 # ROM files (in <data dir>/PC-8001/ROM):
 #   nbasic.rom  N-BASIC (24KB; Ver 1.1 or later for disk boot)
-#   kanji1.rom  kanji ROM, whose 8x8 font at 1000h is the PC-8001 character generator
+#   font.rom    character generator: 8x8 text font (2KB)
+#   kanji1.rom  kanji ROM (optional), whose 8x8 font at 1000h stands in for font.rom
 #   disk.rom    PC-80S31 sub-system ROM (2KB)
 
 [machine]
@@ -114,9 +115,16 @@ size = 0x6000
 file = "nbasic.rom"
 
 [[region]]
-name = "kanji1"    # holds the 8x8 text font at 0x1000
+name = "kanji1"    # kanji ROM (optional): the text font at 1000h when there is no font.rom
 size = 0x20000
 file = "kanji1.rom"
+optional = true
+
+[[region]]
+name = "font"      # 8x8 text font (2KB): font.rom, or the copy in the kanji ROM
+size = 0x800
+file = "font.rom"
+fallback = { region = "kanji1", offset = 0x1000 }
 
 # character generator: the ROM font, and what the text screen reads (a PCG maps
 # its pattern RAM over the latter)
@@ -131,14 +139,12 @@ addr_bits = 11
 [[map]]
 space = "cgrom"
 range = [0x000, 0x7FF]
-read = "kanji1"
-offset = "0x1000"
+read = "font"
 
 [[map]]
 space = "cgfont"
 range = [0x000, 0x7FF]
-read = "kanji1"
-offset = "0x1000"
+read = "font"
 
 [[space]]
 name = "main"

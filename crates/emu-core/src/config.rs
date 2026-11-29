@@ -193,6 +193,19 @@ pub struct RegionCfg {
     /// Missing files are not an error.
     #[serde(default)]
     pub optional: bool,
+    /// Where the contents come from when a file is missing: part of a region
+    /// defined earlier, if that one loaded (e.g. the text font kept inside a
+    /// kanji ROM).
+    #[serde(default)]
+    pub fallback: Option<RegionFallback>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RegionFallback {
+    pub region: String,
+    #[serde(default)]
+    pub offset: i64,
 }
 
 fn d16() -> u32 {

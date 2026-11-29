@@ -118,11 +118,15 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 
 | 機種 | ROM ファイル |
 |---|---|
-| PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom |
-| PC-8001 | nbasic.rom (N-BASIC 24KB、ディスク起動には Ver 1.1 以降), kanji1.rom (文字フォントに使用), disk.rom |
-| PC-8001mkII | pc8001mk2.rom, kanji1.rom, disk.rom |
+| PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom (任意: font.rom) |
+| PC-8001 | nbasic.rom (N-BASIC 24KB、ディスク起動には Ver 1.1 以降), font.rom または kanji1.rom, disk.rom |
+| PC-8001mkII | pc8001mk2.rom, font.rom または kanji1.rom, disk.rom |
 | MZ-700 | ipl.rom, font.rom |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
+
+PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
+中のフォント (1000h から) を使います。PC-8801 では漢字 ROM (kanji1.rom) が必須、PC-8001 / PC-8001mkII では
+font.rom があれば漢字 ROM はなくてもかまいません。
 
 画面の上には、指でも押しやすい大きめのボタンが並びます (3.5 インチ 640x480 程度の画面でも使える大きさ)。
 ボタンを押すと大きなボタンの一覧 (パネル) が開き、「▶」の付いたものは次のパネルへ、「◀ 戻る」で前に

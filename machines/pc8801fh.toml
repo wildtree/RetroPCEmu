@@ -242,9 +242,15 @@ name = "gvram"     # B, R, G planes at 0x0000, 0x4000, 0x8000
 size = 0xC000
 
 [[region]]
-name = "kanji1"    # also holds the 8x8 text font at 0x1000
+name = "kanji1"    # kanji ROM; its 8x8 text font at 1000h stands in for font.rom
 size = 0x20000
 file = "kanji1.rom"
+
+[[region]]
+name = "font"      # 8x8 text font (2KB): font.rom, or the copy in the kanji ROM
+size = 0x800
+file = "font.rom"
+fallback = { region = "kanji1", offset = 0x1000 }
 
 [[region]]
 name = "kanji2"
@@ -265,14 +271,12 @@ addr_bits = 11
 [[map]]
 space = "cgrom"
 range = [0x000, 0x7FF]
-read = "kanji1"
-offset = "0x1000"
+read = "font"
 
 [[map]]
 space = "cgfont"
 range = [0x000, 0x7FF]
-read = "kanji1"
-offset = "0x1000"
+read = "font"
 
 [[space]]
 name = "main"
