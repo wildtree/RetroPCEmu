@@ -33,6 +33,8 @@ crates/
   emu-asm       互換 ROM のソース (machines/roms/*.asm) をビルド時に機械語にする小さな Z80 アセンブラ
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
   emu-web       ブラウザ用フロントエンド (WebAssembly + WebGL, js/glue.js がブラウザ機能の窓口)
+  emu-ui        デスクトップ版と Web 版が共有する、指で押せる大きさの部品 (ツールバー, 画面キーボード)
+packaging/      Windows / Linux / Web / Android (Web 版を WebView に入れた APK) のパッケージ作成
 machines/       マシン定義とその書式説明 (machines/README.md)、互換 ROM のソース (machines/roms/)
 tools/z80dis.py ROM 調査用の簡易逆アセンブラ
 ```
@@ -88,6 +90,26 @@ sh packaging/web/build.sh --font <日本語フォント>
   再配布できるものを指定します)。
 * キー入力の前に、日本語入力 (IME) をオフにしてください。音はページをクリックするかキーを押すと鳴り始めます。
 * ゲームパッドは、ブラウザの仕様上、ボタンを一度押すと認識されます。
+
+### Android
+Web 版を WebView に入れたアプリ (APK) です。Gradle は使わず、Android SDK のツールで直接作ります。
+```
+sh packaging/android/build.sh [--font <日本語フォント>] [--data <ROM フォルダ>]
+```
+`dist/emu-<版>-android.apk` ができます (Android 7.0 以降)。Web 版のビルドに必要なもの (上記) のほかに、
+JDK (javac・jar・keytool) と Android SDK の build-tools・platform (Android Studio が入れるもの) を使います。
+SDK は `ANDROID_HOME` か、いつもの場所 (`%LOCALAPPDATA%\Android\Sdk`, `~/Android/Sdk`) から探します。
+* 署名は Android のデバッグ鍵 (`~/.android/debug.keystore`、なければ作成) です。別の鍵は
+  `EMU_ANDROID_KEYSTORE` / `EMU_ANDROID_KEY_ALIAS` / `EMU_ANDROID_KEY_PASS` で指定します。
+  端末へは `adb install -r dist/emu-<版>-android.apk` か、APK を端末にコピーして開いて入れます。
+* 中身は Web 版と同じです (ROM・ディスク・テープはアプリの中に保存)。「開く…」は Android のファイル選択、
+  「ダウンロード」は保存先を選ぶ画面になります。ROM の追加も「ROM とブラウザ内のファイル」から。
+* 表示言語が日本語の端末では、端末の日本語フォント (Noto Sans CJK) で日本語表示になります。
+  `--font` を付けると、そのフォントを APK に入れて常に日本語表示にします。
+* 全画面・画面の自動回転に対応し、回転や外付けキーボードの抜き差しでマシンはリセットされません。
+  「戻る」ではアプリは終わらず、ホームに戻るのと同じく裏で状態を保ちます。
+* タッチ操作には画面キーボード (⌨ キー) を使います。
+* `--data` で ROM を APK に入れられますが、ROM は著作物なので、その APK は自分の端末だけで使ってください。
 
 ### GUI
 
@@ -201,6 +223,8 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   押したまま指を滑らせると隣のキーに移ります。SHIFT・CTRL・GRPH は 1 回押すと次のキー 1 つにかかり、
   2 回押すと固定、もう 1 回で解除 (別の指で押さえたままなら普通のキー)。カナ・CAPS は押すたびに
   ロック / 解除。PC-8801 と PC-8001 は右下のキーでテンキー・カーソルキーのページに切り替わります。
+  振動できる端末では、キーに触れると短く振動します (Android アプリは端末の「タップ時の振動」設定に
+  従います。ブラウザは Android の Chrome など Vibration API のあるものだけ)。
   配列はマシン定義の `[machine] keyboard` が指すファイル (`machines/README.md` の「画面キーボード」)。
 * **キー入力**: 「文字」はホストのキー配列どおりの文字を送ります (US 配列でも記号がキートップどおり)。
   「位置」は日本語キーボードの配置で対応付けます (ゲーム向き)。日本語配列のホストでは「位置」が既定。
@@ -303,6 +327,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 * Web: `sh packaging/web/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--zip]` で `dist/web/` ができます
   (上記「Web (ブラウザ)」)。`--zip` を付けると `emu-<版>-web.zip` にもまとめます。
   Windows では Git Bash から実行します。
+* Android: `sh packaging/android/build.sh [--font <フォント>] [--data <ROM フォルダ>]` で
+  `emu-<版>-android.apk` ができます (上記「Android」)。Windows では Git Bash から実行します。
 
 ## 未実装・要確認
 * コピープロテクト: D88 にはギャップや CRC が記録されていないため、READ DIAGNOSTIC などで生トラックを

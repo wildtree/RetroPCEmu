@@ -1190,6 +1190,9 @@ impl WebApp {
                     .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(2.0))
                     .show(ctx, |ui| kbd.show(ui, layout, &m.info.name, ja, max_h))
                     .inner;
+                if self.soft_kbd.take_touched() {
+                    glue::haptic();
+                }
                 self.soft_keys(ev);
             }
         }

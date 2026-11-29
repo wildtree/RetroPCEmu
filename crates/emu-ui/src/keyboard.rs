@@ -28,6 +28,8 @@ const MIN_KEY_H: f32 = 36.0;
 const MIN_SHIFT_W: f32 = 28.0;
 /// The finger id the mouse uses.
 const MOUSE: u64 = u64::MAX;
+/// A touch starting this soon after a mouse press is the same finger (seconds).
+const TOUCH_AFTER_MOUSE: f64 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Latch {
@@ -62,6 +64,10 @@ pub struct SoftKeyboard {
     sent_at: HashMap<String, f64>,
     /// no press is sent before this time
     gate: f64,
+    /// when the mouse last pressed a key
+    mouse_at: f64,
+    /// a finger came onto a key since [`SoftKeyboard::take_touched`]
+    touched: bool,
 }
 
 /// Keys of a page in reading order, with their places in key widths:
@@ -129,6 +135,12 @@ impl SoftKeyboard {
         v.into_iter().map(|c| (c, false)).collect()
     }
 
+    /// Whether a finger (or the mouse) came onto a key since the last call: the
+    /// moment for a haptic tick.
+    pub fn take_touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
+    }
+
     /// Draw the keyboard across the width of `ui`, at most `max_h` points high, and
     /// handle the touches on it. `layout_id` names the layout (the machine): a
     /// different one starts afresh. `cjk`: Japanese legends can be drawn (else
@@ -166,48 +178,10 @@ impl SoftKeyboard {
         let ctx = ui.ctx().clone();
         let ours = |p: Pos2| rect.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
         let events = ui.input(|i| i.events.clone());
-        let touching = events.iter().any(|e| matches!(e, Event::Touch { .. })) || self.fingers.keys().any(|&f| f != MOUSE);
-        let mut changed = false;
-        for e in &events {
-            let (finger, phase, pos) = match e {
-                Event::Touch { device_id, id, phase, pos, .. } => (id.0 ^ device_id.0.rotate_left(32), *phase, *pos),
-                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if !touching => {
-                    (MOUSE, if *pressed { TouchPhase::Start } else { TouchPhase::End }, *pos)
-                }
-                Event::PointerMoved(pos) if !touching => (MOUSE, TouchPhase::Move, *pos),
-                Event::PointerGone if !touching => (MOUSE, TouchPhase::Cancel, Pos2::ZERO),
-                _ => continue,
-            };
-            match phase {
-                TouchPhase::Start => {
-                    if let Some(i) = hit(pos).filter(|_| ours(pos)) {
-                        self.press(finger, i, &keys);
-                        changed = true;
-                    }
-                }
-                TouchPhase::Move => {
-                    // an ordinary key follows the finger onto another ordinary key
-                    let Some(f) = self.fingers.get(&finger).cloned() else { continue };
-                    let plain = |k: &SoftKeyCfg| k.mode.is_empty() && k.goto.is_empty();
-                    if let Some(i) = hit(pos) {
-                        if i != f.idx && f.page == self.page && plain(&keys[f.idx].0) && plain(&keys[i].0) {
-                            self.fingers.insert(finger, Finger { page: self.page, idx: i, used: false });
-                            changed = true;
-                        }
-                    }
-                }
-                TouchPhase::End | TouchPhase::Cancel => {
-                    if let Some(f) = self.fingers.remove(&finger) {
-                        self.lift(f, layout);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if changed {
+        let now = ui.input(|i| i.time);
+        if self.input(&events, now, &keys, layout, hit, ours) {
             self.update(layout);
         }
-        let now = ui.input(|i| i.time);
         let out = self.pump(now);
         if !self.queue.is_empty() {
             ui.ctx().request_repaint();
@@ -267,6 +241,73 @@ impl SoftKeyboard {
             }
         }
         out
+    }
+
+    /// Handle this frame's pointer events. `hit`: the key under a point; `ours`:
+    /// a press there is the keyboard's (no window over it). Whether the fingers
+    /// changed.
+    fn input(
+        &mut self,
+        events: &[Event],
+        now: f64,
+        keys: &[(SoftKeyCfg, f32, usize, f32)],
+        layout: &KeyboardLayout,
+        hit: impl Fn(Pos2) -> Option<usize>,
+        ours: impl Fn(Pos2) -> bool,
+    ) -> bool {
+        let touching = events.iter().any(|e| matches!(e, Event::Touch { .. })) || self.fingers.keys().any(|&f| f != MOUSE);
+        let mut changed = false;
+        for e in events {
+            let (finger, phase, pos) = match e {
+                Event::Touch { device_id, id, phase, pos, .. } => (id.0 ^ device_id.0.rotate_left(32), *phase, *pos),
+                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if !touching => {
+                    (MOUSE, if *pressed { TouchPhase::Start } else { TouchPhase::End }, *pos)
+                }
+                Event::PointerMoved(pos) if !touching => (MOUSE, TouchPhase::Move, *pos),
+                Event::PointerGone if !touching => (MOUSE, TouchPhase::Cancel, Pos2::ZERO),
+                _ => continue,
+            };
+            match phase {
+                TouchPhase::Start => {
+                    // A browser sends a pointer press for a finger before the touch
+                    // itself, and the page handles it at once, as the mouse's: the
+                    // touch takes that key over (or the touch's release would leave
+                    // the mouse's key down).
+                    if finger != MOUSE && self.fingers.contains_key(&MOUSE) && now - self.mouse_at < TOUCH_AFTER_MOUSE {
+                        let f = self.fingers.remove(&MOUSE).unwrap();
+                        self.fingers.insert(finger, f);
+                        continue;
+                    }
+                    if let Some(i) = hit(pos).filter(|_| ours(pos)) {
+                        if finger == MOUSE {
+                            self.mouse_at = now;
+                        }
+                        self.press(finger, i, keys);
+                        self.touched = true;
+                        changed = true;
+                    }
+                }
+                TouchPhase::Move => {
+                    // an ordinary key follows the finger onto another ordinary key
+                    let Some(f) = self.fingers.get(&finger).cloned() else { continue };
+                    let plain = |k: &SoftKeyCfg| k.mode.is_empty() && k.goto.is_empty();
+                    if let Some(i) = hit(pos) {
+                        if i != f.idx && f.page == self.page && plain(&keys[f.idx].0) && plain(&keys[i].0) {
+                            self.fingers.insert(finger, Finger { page: self.page, idx: i, used: false });
+                            self.touched = true;
+                            changed = true;
+                        }
+                    }
+                }
+                TouchPhase::End | TouchPhase::Cancel => {
+                    if let Some(f) = self.fingers.remove(&finger) {
+                        self.lift(f, layout);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     fn press(&mut self, finger: u64, idx: usize, keys: &[(SoftKeyCfg, f32, usize, f32)]) {
@@ -485,6 +526,47 @@ rows = [[{ label = "1", key = "Numpad1" }, { label = "ABC", goto = "main" }]]
         let at = |c: &str, d: bool| times.iter().find(|((k, x), _)| k == c && *x == d).unwrap().1;
         assert!(at("KeyA", false) - at("KeyA", true) >= MIN_HOLD - 1e-9);
         assert!(at("KeyB", true) - at("KeyA", false) >= GAP - 1e-9);
+    }
+
+    /// One frame of events at time `t` (key A at x < 10, B beyond).
+    fn frame(s: &mut SoftKeyboard, l: &KeyboardLayout, t: f64, events: &[Event]) {
+        let keys = keys_of(l, s.page);
+        let hit = |p: Pos2| Some(if p.x < 10.0 { 0 } else { 1 });
+        if s.input(events, t, &keys, l, hit, |_| true) {
+            s.update(l);
+        }
+    }
+
+    fn button(pressed: bool) -> Event {
+        Event::PointerButton { pos: Pos2::new(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    fn touch(phase: TouchPhase) -> Event {
+        Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(7), phase, pos: Pos2::new(5.0, 5.0), force: None }
+    }
+
+    #[test]
+    fn a_browser_tap_lets_go() {
+        // pointerdown (handled at once), touchstart, pointerup (at once), touchend
+        let (mut s, l) = kb();
+        frame(&mut s, &l, 0.0, &[button(true)]);
+        frame(&mut s, &l, 0.01, &[button(true), touch(TouchPhase::Start)]);
+        frame(&mut s, &l, 0.10, &[button(false)]);
+        frame(&mut s, &l, 0.11, &[button(false), Event::PointerGone, touch(TouchPhase::End)]);
+        assert!(s.fingers.is_empty() && s.down.is_empty());
+        assert!(s.take_touched() && !s.take_touched(), "one tap, one tick");
+        assert_eq!(drain(&mut s), ev(&[("KeyA", true), ("KeyA", false)]));
+    }
+
+    #[test]
+    fn the_mouse_presses_and_lets_go() {
+        let (mut s, l) = kb();
+        frame(&mut s, &l, 0.0, &[button(true)]);
+        assert!(s.down.contains("KeyA"));
+        frame(&mut s, &l, 0.5, &[Event::PointerMoved(Pos2::new(20.0, 5.0))]);
+        frame(&mut s, &l, 1.0, &[button(false)]);
+        assert!(s.fingers.is_empty() && s.down.is_empty());
+        assert_eq!(drain(&mut s), ev(&[("KeyA", true), ("KeyA", false), ("KeyB", true), ("KeyB", false)]));
     }
 
     #[test]

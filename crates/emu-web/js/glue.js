@@ -132,6 +132,13 @@ export function pickFiles(accept, multiple) {
 }
 
 export function download(name, data) {
+    if (window.EmuAndroid) {
+        // the Android app (packaging/android): its "save as" dialog
+        let bin = '';
+        for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
+        window.EmuAndroid.save(name, btoa(bin));
+        return;
+    }
     const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
     const a = document.createElement('a');
     a.href = url;
@@ -163,6 +170,20 @@ export function toggleFullscreen() {
     } else {
         document.documentElement.requestFullscreen().catch((e) => console.warn('emu: full screen refused:', e && e.message));
     }
+}
+
+/** A short tick under the finger (an on-screen key was touched): the Android
+ * app's own haptic feedback, which follows the system's touch-vibration
+ * setting, or the Vibration API where the browser has one (Android browsers;
+ * not iOS or desktops). */
+export function haptic() {
+    try {
+        if (window.EmuAndroid && window.EmuAndroid.haptic) {
+            window.EmuAndroid.haptic();
+        } else if (navigator.vibrate) {
+            navigator.vibrate(10);
+        }
+    } catch (e) { }
 }
 
 // ------------------------------------------------------------------ gamepads
