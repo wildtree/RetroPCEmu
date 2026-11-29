@@ -720,6 +720,7 @@ dependencies = [
  "egui_glow",
  "embed-resource",
  "emu-modules",
+ "emu-ui",
  "gilrs",
  "glow",
  "glutin",
@@ -749,12 +750,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu-ui"
+version = "0.9.1"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "emu-web"
 version = "0.9.1"
 dependencies = [
  "eframe",
  "egui",
  "emu-modules",
+ "emu-ui",
  "js-sys",
  "log",
  "wasm-bindgen",

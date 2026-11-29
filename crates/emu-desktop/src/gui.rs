@@ -328,35 +328,7 @@ impl Panel {
     }
 }
 
-/// Height of the toolbar buttons (points): big enough for a finger on a 3.5" screen.
-const TOOL_H: f32 = 52.0;
-/// Height of a button in a panel.
-const ROW_H: f32 = 44.0;
-
-/// A toolbar button: an icon above a short label, both centred.
-fn tool_button(ui: &mut egui::Ui, w: f32, icon: &str, label: &str, on: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TOOL_H), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let v = ui.style().interact_selectable(&resp, on);
-        let r = rect.expand(v.expansion);
-        ui.painter().rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
-        let p = ui.painter();
-        p.text(egui::pos2(r.center().x, r.top() + TOOL_H * 0.36), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), v.text_color());
-        p.text(egui::pos2(r.center().x, r.bottom() - 10.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), v.text_color());
-    }
-    resp
-}
-
-/// A full-width panel button.
-fn big(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
-    let w = ui.available_width();
-    ui.add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(text.into()).size(16.0)).wrap_mode(egui::TextWrapMode::Truncate))
-}
-
-/// A choice in a panel, marked when it is the current one.
-fn pick(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
-    big(ui, format!("{}  {}", if on { "✔" } else { "　" }, text))
-}
+use emu_ui::{big, pick, tool_button, TOOL_H};
 
 struct Gl {
     window: Rc<Window>,
@@ -1205,10 +1177,7 @@ impl Gui {
 
     fn ui(&mut self, ctx: &egui::Context) {
         // the size of the whole interface (Display panel; larger for small touch screens)
-        let zoom = self.settings.ui_scale.unwrap_or(1.0);
-        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
-            ctx.set_zoom_factor(zoom);
-        }
+        emu_ui::apply_zoom(ctx, self.settings.ui_scale.unwrap_or(1.0));
         self.update_texture(ctx);
         let slots = self.m.media_slots();
         let status: Vec<(String, MediaStatus)> = slots.iter().map(|s| (s.name.clone(), self.m.media_status(&s.name).unwrap_or_default())).collect();
@@ -1217,12 +1186,12 @@ impl Gui {
         let fit_h = (ctx.screen_rect().height() - 16.0).max(120.0);
 
         // ---- toolbar: large buttons that open panels of large buttons (finger-friendly)
-        let screen = ctx.screen_rect();
         let mut toggle: Option<(Panel, f32)> = None;
         let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let n = 7.0;
-            let w = ((ui.available_width() - 4.0 * (n - 1.0)) / n).clamp(52.0, 96.0);
+            let w = emu_ui::tool_width(ui.available_width(), 7);
+            let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
+            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 for (panel, icon, label) in [
                     (Panel::System, "⚙", t("システム", "System")),
@@ -1231,19 +1200,18 @@ impl Gui {
                     (Panel::Display, "🖥", t("表示", "View")),
                 ] {
                     let on = self.panel.as_ref().is_some_and(|p| *p == panel || p.parent().as_ref() == Some(&panel));
-                    let r = tool_button(ui, w, icon, label, on);
+                    let r = tool_button(ui, w, icon, label, size, on);
                     if r.clicked() {
                         toggle = Some((panel, r.rect.left()));
                     }
                 }
-                let (icon, label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
-                if tool_button(ui, w, icon, label, self.paused).clicked() {
+                if tool_button(ui, w, pause_icon, pause_label, size, self.paused).clicked() {
                     acts.push(Action::Pause(!self.paused));
                 }
-                if tool_button(ui, w, "⛶", t("全画面", "Full"), false).clicked() {
+                if tool_button(ui, w, "⛶", t("全画面", "Full"), size, false).clicked() {
                     acts.push(Action::Fullscreen);
                 }
-                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), self.panel == Some(Panel::Help));
+                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), size, self.panel == Some(Panel::Help));
                 if r.clicked() {
                     toggle = Some((Panel::Help, r.rect.left()));
                 }
@@ -1255,33 +1223,14 @@ impl Gui {
             self.panel_x = x;
         }
         if let Some(p) = self.panel.clone() {
-            let w = (screen.width() - 16.0).min(380.0);
-            let top = bar.response.rect.bottom() + 4.0;
-            // may cover the status bar, to show as much as fits
-            let max_h = (screen.bottom() - top - 8.0).max(120.0);
-            let x = self.panel_x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
             let mut nav: Option<Option<Panel>> = None;
-            // each page lays itself out afresh (a page must not keep the size of the one before)
-            let page = format!("{:?}", p);
-            let area = egui::Area::new(egui::Id::new(("panel", page.as_str()))).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, top)).show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(w);
-                    // a bar that is always drawn shows a finger there is more below
-                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                    egui::ScrollArea::vertical().id_salt(("panel", page.as_str())).max_height(max_h - 32.0).show(ui, |ui| {
-                        self.panel_ui(ui, &p, &slots, &status, &mut acts, &mut nav);
-                    });
-                });
+            let shown = emu_ui::show_panel(ctx, bar.response.rect, self.panel_x, &format!("{:?}", p), |ui| {
+                self.panel_ui(ui, &p, &slots, &status, &mut acts, &mut nav);
             });
             if let Some(n) = nav {
                 self.panel = n;
-            } else if ctx.input(|i| i.pointer.any_pressed()) {
-                // tapping anywhere else closes the panel
-                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                    if !area.response.rect.contains(pos) && !bar.response.rect.contains(pos) {
-                        self.panel = None;
-                    }
-                }
+            } else if shown.tapped_outside {
+                self.panel = None;
             }
         }
 
@@ -1460,22 +1409,11 @@ impl Gui {
         acts: &mut Vec<Action>,
         nav: &mut Option<Option<Panel>>,
     ) {
-        ui.spacing_mut().item_spacing.y = 4.0;
         // the first row: "back" (on a sub page) and the page's name, side by side to save height
         let parent = p.parent();
         let mut back = false;
         let mut title = |ui: &mut egui::Ui, text: &str| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(ROW_H);
-                if parent.is_some() {
-                    let b = egui::Button::new(egui::RichText::new(format!("◀ {}", t("戻る", "Back"))).size(16.0));
-                    if ui.add_sized([104.0, ROW_H], b).clicked() {
-                        back = true;
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.add(egui::Label::new(egui::RichText::new(text).size(17.0).strong()).truncate());
-            });
+            back |= emu_ui::header(ui, parent.as_ref().map(|_| t("戻る", "Back")), text);
         };
         match p {
             Panel::System => {
@@ -1557,22 +1495,11 @@ impl Gui {
                     MediaKind::Tape => {
                         let tp = st.tape.clone().unwrap_or_default();
                         ui.add_enabled_ui(st.loaded, |ui| {
-                            ui.columns(4, |c| {
-                                for (i, (lbl, cmd, on)) in [
-                                    ("▶", MediaCmd::Play, tp.state == TapeState::Playing),
-                                    ("■", MediaCmd::Stop, tp.state == TapeState::Stopped),
-                                    ("●", MediaCmd::Record, tp.state == TapeState::Recording),
-                                    ("⏮", MediaCmd::Rewind, false),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    let w = c[i].available_width();
-                                    if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(lbl).size(18.0)).selected(on)).clicked() {
-                                        acts.push(Action::Media(s.clone(), cmd));
-                                    }
-                                }
-                            });
+                            let row = [("▶", tp.state == TapeState::Playing), ("■", tp.state == TapeState::Stopped), ("●", tp.state == TapeState::Recording), ("⏮", false)];
+                            if let Some(i) = emu_ui::button_row(ui, &row, 18.0) {
+                                let cmd = [MediaCmd::Play, MediaCmd::Stop, MediaCmd::Record, MediaCmd::Rewind].into_iter().nth(i).unwrap_or(MediaCmd::Stop);
+                                acts.push(Action::Media(s.clone(), cmd));
+                            }
                         });
                         if big(ui, t("新しいテープ (録音)", "New tape (record)")).clicked() {
                             if st.loaded {
@@ -1747,14 +1674,9 @@ impl Gui {
                     }
                 }
                 ui.separator();
-                ui.columns(3, |c| {
-                    for (i, k) in (1..=3).enumerate() {
-                        let w = c[i].available_width();
-                        if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(format!("×{}", k)).size(16.0))).clicked() {
-                            acts.push(Action::WindowSize(k));
-                        }
-                    }
-                });
+                if let Some(i) = emu_ui::button_row(ui, &[("×1", false), ("×2", false), ("×3", false)], 16.0) {
+                    acts.push(Action::WindowSize(i as u32 + 1));
+                }
                 if big(ui, t("全画面", "Fullscreen")).clicked() {
                     acts.push(Action::Fullscreen);
                     *nav = Some(None);
@@ -1762,14 +1684,10 @@ impl Gui {
                 ui.separator();
                 ui.label(t("操作画面の大きさ", "Interface size"));
                 let zoom = self.settings.ui_scale.unwrap_or(1.0);
-                ui.columns(3, |c| {
-                    for (i, (z, l)) in [(1.0, t("標準", "Normal")), (1.25, t("大きめ", "Large")), (1.5, t("特大", "Huge"))].into_iter().enumerate() {
-                        let w = c[i].available_width();
-                        if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(l).size(16.0)).selected((zoom - z).abs() < 0.01)).clicked() {
-                            acts.push(Action::UiScale(z));
-                        }
-                    }
-                });
+                let row: Vec<(&str, bool)> = emu_ui::ZOOMS.iter().map(|(z, ja, en)| (t(ja, en), (zoom - z).abs() < 0.01)).collect();
+                if let Some(i) = emu_ui::button_row(ui, &row, 16.0) {
+                    acts.push(Action::UiScale(emu_ui::ZOOMS[i].0));
+                }
             }
             Panel::Help => {
                 title(ui, &format!("emu {}", env!("CARGO_PKG_VERSION")));

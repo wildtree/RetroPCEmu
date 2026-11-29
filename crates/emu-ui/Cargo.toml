@@ -1,0 +1,9 @@
+[package]
+name = "emu-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Finger-sized egui widgets shared by the desktop and web front ends"
+
+[dependencies]
+egui = { version = "0.32", default-features = false }

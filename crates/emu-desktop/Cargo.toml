@@ -16,6 +16,7 @@ embed-resource = "3"
 emu-modules = { path = "../emu-modules" }
 winit = "0.30"
 egui = "0.32"
+emu-ui = { path = "../emu-ui" }
 egui-winit = { version = "0.32", default-features = false, features = ["links", "clipboard", "x11", "wayland"] }
 egui_glow = { version = "0.32", features = ["winit"] }
 glow = "0.16"

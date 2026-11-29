@@ -1,0 +1,146 @@
+//! The touch-friendly parts of the user interface, shared by the desktop and web
+//! front ends: a toolbar of large icon buttons, each opening a panel of large
+//! buttons under it (sized for a finger on a 3.5" 640x480 screen or a phone).
+//!
+//! The front ends keep their own panel pages and actions; this crate draws the
+//! pieces and places the panel.
+
+use egui::{Context, Rect, Response, Ui};
+
+/// Height of the toolbar buttons (points).
+pub const TOOL_H: f32 = 52.0;
+/// Height of a button in a panel.
+pub const ROW_H: f32 = 44.0;
+/// Widest a panel gets.
+pub const PANEL_W: f32 = 380.0;
+
+/// Width of each of `n` toolbar buttons sharing `avail` points (a phone held
+/// upright gives them about 45 points each: still a finger's width).
+pub fn tool_width(avail: f32, n: usize) -> f32 {
+    let n = n.max(1) as f32;
+    ((avail - 4.0 * (n - 1.0)) / n).clamp(40.0, 96.0)
+}
+
+/// The label size at which every toolbar label fits a button `w` points wide:
+/// smaller on narrow buttons, `None` when only the icons fit. Decided for the
+/// whole bar, so the buttons look alike.
+pub fn label_size(ui: &Ui, w: f32, labels: &[&str]) -> Option<f32> {
+    [12.5, 10.5].into_iter().find(|&size| {
+        labels.iter().all(|l| ui.painter().layout_no_wrap(l.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE).size().x <= w - 4.0)
+    })
+}
+
+/// A toolbar button: an icon above a short label (in `size`, from
+/// [`label_size`]), both centred; without a size the icon stands alone, larger,
+/// with the label as a tooltip.
+pub fn tool_button(ui: &mut Ui, w: f32, icon: &str, label: &str, size: Option<f32>, on: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TOOL_H), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact_selectable(&resp, on);
+        let r = rect.expand(v.expansion);
+        ui.painter().rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        let p = ui.painter();
+        let color = v.text_color();
+        match size {
+            Some(size) => {
+                p.text(egui::pos2(r.center().x, r.top() + TOOL_H * 0.36), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), color);
+                p.text(egui::pos2(r.center().x, r.bottom() - 10.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(size), color);
+            }
+            None => {
+                p.text(r.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(26.0), color);
+            }
+        }
+    }
+    if size.is_none() { resp.on_hover_text(label) } else { resp }
+}
+
+/// A full-width panel button.
+pub fn big(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let w = ui.available_width();
+    ui.add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(text.into()).size(16.0)).wrap_mode(egui::TextWrapMode::Truncate))
+}
+
+/// A choice in a panel, marked when it is the current one.
+pub fn pick(ui: &mut Ui, on: bool, text: &str) -> Response {
+    big(ui, format!("{}  {}", if on { "✔" } else { "　" }, text))
+}
+
+/// A row of equal buttons (e.g. tape controls, sizes); returns the index tapped.
+pub fn button_row(ui: &mut Ui, items: &[(&str, bool)], text_size: f32) -> Option<usize> {
+    let mut hit = None;
+    ui.columns(items.len().max(1), |c| {
+        for (i, (label, on)) in items.iter().enumerate() {
+            let w = c[i].available_width();
+            if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(*label).size(text_size)).selected(*on)).clicked() {
+                hit = Some(i);
+            }
+        }
+    });
+    hit
+}
+
+/// The first row of a page: a "back" button (when `back` names it) and the page's
+/// name, side by side to save height. True when "back" was tapped.
+pub fn header(ui: &mut Ui, back: Option<&str>, title: &str) -> bool {
+    let mut tapped = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(ROW_H);
+        if let Some(b) = back {
+            if ui.add_sized([104.0, ROW_H], egui::Button::new(egui::RichText::new(format!("◀ {}", b)).size(16.0))).clicked() {
+                tapped = true;
+            }
+            ui.add_space(4.0);
+        }
+        ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).strong()).truncate());
+    });
+    tapped
+}
+
+/// What [`show_panel`] reports.
+pub struct Shown {
+    /// where the panel was drawn
+    pub rect: Rect,
+    /// a tap (or click) landed outside both the panel and the toolbar: close it
+    pub tapped_outside: bool,
+}
+
+/// Show a panel under the toolbar (`bar`), starting at `x` (the left of the
+/// button that opened it) and kept on screen. `page` names the page shown: each
+/// page lays itself out afresh, so it never keeps the size of the one before,
+/// and it takes the whole height below the toolbar when its contents need it
+/// (scrolling, with a bar always drawn, when even that is not enough).
+pub fn show_panel(ctx: &Context, bar: Rect, x: f32, page: &str, contents: impl FnOnce(&mut Ui)) -> Shown {
+    let screen = ctx.screen_rect();
+    let w = (screen.width() - 16.0).min(PANEL_W);
+    let top = bar.bottom() + 4.0;
+    // may cover the status bar, to show as much as fits
+    let max_h = (screen.bottom() - top - 8.0).max(120.0);
+    let x = x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
+    // an area starts at a default size (600x400) and then keeps the size it had,
+    // so it is told the room it really has, every frame
+    let area = egui::Area::new(egui::Id::new(("panel", page))).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, top)).default_size([w, max_h]).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(w);
+            ui.set_max_height(max_h - 16.0);
+            // a bar that is always drawn shows a finger there is more below
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            egui::ScrollArea::vertical().id_salt(("panel", page)).max_height(max_h - 32.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                contents(ui);
+            });
+        });
+    });
+    let rect = area.response.rect;
+    let tapped_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !bar.contains(p)));
+    Shown { rect, tapped_outside }
+}
+
+/// Apply the interface size (1.0, 1.25, 1.5) chosen by the user.
+pub fn apply_zoom(ctx: &Context, zoom: f32) {
+    if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+        ctx.set_zoom_factor(zoom);
+    }
+}
+
+/// The interface sizes offered, with Japanese and English names.
+pub const ZOOMS: [(f32, &str, &str); 3] = [(1.0, "標準", "Normal"), (1.25, "大きめ", "Large"), (1.5, "特大", "Huge")];
