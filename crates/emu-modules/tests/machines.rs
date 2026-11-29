@@ -495,6 +495,55 @@ fn mz700_saves_to_tape_and_loads_back() {
     assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "saved program did not run after loading");
 }
 
+/// PLAY pressed straight after recording (no STOP first) plays what was just
+/// recorded, which follows the files already on the tape.
+#[test]
+fn mz700_plays_back_right_after_recording() {
+    let Some(mut m) = load("mz700.toml", "MZ-700") else { return };
+    let mut first = vec![0u8; 128];
+    first[0] = 1;
+    first[1..7].copy_from_slice(b"FIRST\r");
+    first[0x12] = 4;
+    first[0x14..0x16].copy_from_slice(&0x2000u16.to_le_bytes());
+    first.extend_from_slice(&[1, 2, 3, 4]);
+    m.insert_media("tape", first.clone(), "first.mzt").unwrap();
+    m.media_command("tape", emu_core::MediaCmd::Stop).unwrap();
+    m.run_for(2 * SEC);
+    // the monitor's WRINF + WRDAT write 32 bytes from 1380h as "REC"
+    let code = [
+        0x21, 0x00, 0x13, 0x11, 0xF0, 0x10, 0x01, 0x80, 0x00, 0xED, 0xB0, // LD HL/DE/BC, LDIR
+        0xCD, 0x21, 0x00, 0xCD, 0x24, 0x00, 0xC3, 0x11, 0x12, // CALL WRINF, CALL WRDAT, JP $
+    ];
+    let mut hdr = vec![0u8; 128];
+    hdr[0] = 1;
+    hdr[1..5].copy_from_slice(b"REC\r");
+    hdr[0x12] = 32;
+    hdr[0x14..0x16].copy_from_slice(&0x1380u16.to_le_bytes());
+    let body: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(37) ^ 0x5A).collect();
+    let ram = m.w.mem.find("ram").unwrap();
+    {
+        let r = m.w.mem.region_mut(ram);
+        r[0x1200..0x1200 + code.len()].copy_from_slice(&code);
+        r[0x1300..0x1380].copy_from_slice(&hdr);
+        r[0x1380..0x13A0].copy_from_slice(&body);
+    }
+    m.media_command("tape", emu_core::MediaCmd::Record).unwrap();
+    type_text(&mut m, "J1200\n");
+    m.run_for(20 * SEC);
+    m.media_command("tape", emu_core::MediaCmd::Play).unwrap();
+    let tape = m.save_media("tape").unwrap();
+    assert_eq!(&tape[..first.len()], &first[..], "the file already on the tape is kept");
+    assert_eq!(&tape[tape.len() - 32..], &body[..], "the recording follows it");
+    // the monitor's L reads the next file on the tape: the one just recorded
+    m.reset();
+    m.w.mem.region_mut(ram)[0x1380..0x13A0].fill(0);
+    m.run_for(2 * SEC);
+    type_text(&mut m, "L\n");
+    m.run_for(25 * SEC);
+    let got = m.w.mem.region_mut(ram)[0x1380..0x13A0].to_vec();
+    assert_eq!(got, body, "the recording did not play back: {}", m.debug_state("cmt").unwrap_or_default());
+}
+
 #[test]
 fn pc6001mk2_talk_speaks_and_returns() {
     let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };

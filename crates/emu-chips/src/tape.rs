@@ -698,6 +698,9 @@ impl Device for PulseTape {
                 if !self.loaded {
                     return Err("no tape".into());
                 }
+                // straight from recording: what was recorded becomes part of the
+                // tape, and it plays from the start of that (where recording began)
+                self.flush_recording();
                 if self.pos >= self.edges.len() {
                     self.pos = 0;
                     self.pos_us = 0;

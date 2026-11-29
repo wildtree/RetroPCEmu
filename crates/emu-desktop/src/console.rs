@@ -100,6 +100,18 @@ pub fn log_to_file(path: &Path) -> std::io::Result<()> {
 
 /// The current time as "YYYY-MM-DD hh:mm:ss UTC".
 fn utc_now() -> String {
+    let (y, m, d, h, mi, s) = utc_fields();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, m, d, h, mi, s)
+}
+
+/// The current time as "YYYYMMDD-hhmmss" (UTC), for file names.
+pub fn utc_stamp() -> String {
+    let (y, m, d, h, mi, s) = utc_fields();
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", y, m, d, h, mi, s)
+}
+
+/// Year, month, day, hour, minute, second (UTC) now.
+fn utc_fields() -> (i64, i64, i64, i64, i64, i64) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
@@ -112,7 +124,7 @@ fn utc_now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, m, d, rem / 3600, rem / 60 % 60, rem % 60)
+    (y, m, d, rem / 3600, rem / 60 % 60, rem % 60)
 }
 
 /// Apply the settings: environment switches first, then the log file for the GUI.

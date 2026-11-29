@@ -146,6 +146,9 @@ enum Action {
     TapeTurbo(bool),
     UiScale(f32),
     SoftKeyboard(bool),
+    /// a new tape (MediaCmd::Record) or blank disk (NewBlank) in place of what is
+    /// in the slot, named in the machine's TAPE / DISK folder
+    NewMedia(String, MediaCmd),
 }
 
 /// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
@@ -737,6 +740,15 @@ impl Gui {
         }
     }
 
+    /// The name shown for the slot's media: the file it is saved to, when the
+    /// device has no name for it (a new tape or blank disk).
+    fn shown_name(&self, slot: &str, st: &MediaStatus) -> String {
+        match self.media_paths.get(slot).and_then(|p| p.file_name()) {
+            Some(f) if st.name.is_empty() || st.name == "(blank)" || st.name == "(new tape)" => f.to_string_lossy().to_string(),
+            _ => st.name.clone(),
+        }
+    }
+
     /// This machine's user data folder (ROM / DISK / TAPE / SLOT).
     fn data_dir(&self) -> Option<PathBuf> {
         Some(crate::paths::data_layout()?.machine_dir(&self.m.info.name))
@@ -771,8 +783,15 @@ impl Gui {
                 self.backed_up.push(path.clone());
             }
         }
+        let new_file = !path.exists();
         match self.m.save_media(slot).map(|d| std::fs::write(&path, d)) {
             Some(Ok(())) => {
+                // a new tape or blank disk, written for the first time: offer it again
+                if new_file {
+                    if let Some(info) = self.slot_info(slot) {
+                        self.settings.machine(&self.machine_path).add_recent(kind_key(info.kind), &path);
+                    }
+                }
                 self.notify(format!("{} → {}", slot, path.display()));
                 true
             }
@@ -873,6 +892,17 @@ impl Gui {
         }
     }
 
+    /// A file name not taken yet for a new image in the slot, in the machine's
+    /// folder for that kind of media (TAPE/new-20261129-143000.mzt).
+    fn new_media_path(&self, slot: &str) -> Option<PathBuf> {
+        let info = self.slot_info(slot)?;
+        let ext = info.extensions.first()?.clone();
+        let dir = crate::paths::data_layout()?.media_dir(&self.m.info.name, info.kind);
+        std::fs::create_dir_all(&dir).ok()?;
+        let base = format!("new-{}", crate::console::utc_stamp());
+        (1..100).map(|i| dir.join(if i == 1 { format!("{}.{}", base, ext) } else { format!("{}-{}.{}", base, i, ext) })).find(|p| !p.exists())
+    }
+
     fn slot_info(&self, slot: &str) -> Option<emu_modules::emu_core::MediaInfo> {
         self.m.media_slots().into_iter().find(|s| s.name == slot).map(|s| s.info)
     }
@@ -934,6 +964,30 @@ impl Gui {
             Action::Media(slot, cmd) => {
                 if let Err(e) = self.m.media_command(&slot, cmd) {
                     self.notify(e);
+                }
+            }
+            Action::NewMedia(slot, cmd) => {
+                if self.m.media_status(&slot).is_some_and(|s| s.loaded) {
+                    if !self.write_back(&slot) {
+                        self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
+                        return;
+                    }
+                    self.m.eject_media(&slot);
+                    self.media_paths.remove(&slot);
+                }
+                if let Err(e) = self.m.media_command(&slot, cmd) {
+                    self.notify(e);
+                    return;
+                }
+                // named at once, so what gets written is saved like any image: on
+                // eject, when another one goes in, on a machine change and at exit
+                match self.new_media_path(&slot) {
+                    Some(p) => {
+                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        self.media_paths.insert(slot.clone(), p);
+                        self.notify(format!("{} ← {} ({})", slot, name, t("書き込むと保存されます", "saved once written")));
+                    }
+                    None => self.notify(t("保存先のフォルダがありません。「名前を付けて保存」で保存してください", "No folder to save it in: use Save As")),
                 }
             }
             Action::SetSwitch(name, v) => {
@@ -1299,11 +1353,11 @@ impl Gui {
                             };
                             let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
                             ui.colored_label(col, sym);
-                            ui.label(if st.loaded { format!("{} {}/{}", st.name, fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                            ui.label(if st.loaded { format!("{} {}/{}", self.shown_name(slot, st), fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
                         }
                         None => {
                             ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
-                            ui.label(if st.loaded { st.name.clone() } else { slot_label(&slots, slot) });
+                            ui.label(if st.loaded { self.shown_name(slot, st) } else { slot_label(&slots, slot) });
                         }
                     }
                 }
@@ -1545,18 +1599,12 @@ impl Gui {
                             }
                         });
                         if big(ui, t("新しいテープ (録音)", "New tape (record)")).clicked() {
-                            if st.loaded {
-                                acts.push(Action::Eject(s.clone()));
-                            }
-                            acts.push(Action::Media(s.clone(), MediaCmd::Record));
+                            acts.push(Action::NewMedia(s.clone(), MediaCmd::Record));
                         }
                     }
                     _ => {
                         if big(ui, t("新しいブランクディスク", "New blank disk")).clicked() {
-                            if st.loaded {
-                                acts.push(Action::Eject(s.clone()));
-                            }
-                            acts.push(Action::Media(s.clone(), MediaCmd::NewBlank));
+                            acts.push(Action::NewMedia(s.clone(), MediaCmd::NewBlank));
                         }
                         if st.images.len() > 1 {
                             for (i, n) in st.images.iter().enumerate() {
