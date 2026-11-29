@@ -10,3 +10,9 @@ emu-z80 = { path = "../emu-z80" }
 emu-chips = { path = "../emu-chips" }
 emu-pc88 = { path = "../emu-pc88" }
 toml = "0.8"
+
+[build-dependencies]
+emu-asm = { path = "../emu-asm" }
+
+[dev-dependencies]
+emu-asm = { path = "../emu-asm" }

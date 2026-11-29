@@ -74,9 +74,12 @@ impl FileSystem for WebFs<'_> {
         emu_modules::builtin_file(path).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not found", path))
     }
 
-    fn read_rom(&self, machine: &str, _rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+    fn read_rom(&self, machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        // the emulator's own replacement ROMs, built in beside the stock definitions
+        let builtin = if rom_dir.is_empty() { file.to_string() } else { format!("{}/{}", rom_dir.trim_end_matches('/'), file) };
         match self.roms.get(&(machine.to_string(), file.to_lowercase())) {
             Some(Some((d, _))) => Ok(d.clone()),
+            _ if emu_modules::builtin_file(&builtin).is_some() => Ok(emu_modules::builtin_file(&builtin).unwrap().to_vec()),
             Some(None) => Err(format!("ROM '{}' not found", file)),
             None => {
                 self.asked.borrow_mut().push((machine.to_string(), file.to_string()));

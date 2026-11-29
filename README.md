@@ -6,6 +6,7 @@
 | マシン | 定義 | 状態 |
 |---|---|---|
 | NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 起動・入力・グラフィック・OPN 発音を確認 |
+| PC-8801FH-IPL | `machines/pc8801fh_ipl.toml` | PC-8801FH (V2) に内蔵の互換 ROM を載せたもの。NEC の ROM なしで、BASIC を使わないディスクのゲームを起動 (SHIBA JINTORI で確認) |
 | NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
@@ -28,10 +29,11 @@ crates/
                 テープ, PCG-8100/8200/8800, PC-6001 サブ CPU・画面,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
-  emu-modules   全部品を登録したレジストリと、内蔵するマシン定義 (各フロントエンドが共有)
+  emu-modules   全部品を登録したレジストリと、内蔵するマシン定義・互換 ROM (各フロントエンドが共有)
+  emu-asm       互換 ROM のソース (machines/roms/*.asm) をビルド時に機械語にする小さな Z80 アセンブラ
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
   emu-web       ブラウザ用フロントエンド (WebAssembly + WebGL, js/glue.js がブラウザ機能の窓口)
-machines/       マシン定義とその書式説明 (machines/README.md)
+machines/       マシン定義とその書式説明 (machines/README.md)、互換 ROM のソース (machines/roms/)
 tools/z80dis.py ROM 調査用の簡易逆アセンブラ
 ```
 
@@ -121,12 +123,48 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom (任意: font.rom) |
 | PC-8001 | nbasic.rom (N-BASIC 24KB、ディスク起動には Ver 1.1 以降), font.rom または kanji1.rom, disk.rom |
 | PC-8001mkII | pc8001mk2.rom, font.rom または kanji1.rom, disk.rom |
+| PC-8801FH-IPL | なし (本体・ディスクユニットの ROM、文字フォント、漢字 ROM はすべて内蔵) |
 | MZ-700 | ipl.rom, font.rom |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 
 PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
 中のフォント (1000h から) を使います。PC-8801 では漢字 ROM (kanji1.rom) が必須、PC-8001 / PC-8001mkII では
 font.rom があれば漢字 ROM はなくてもかまいません。
+
+### PC-8801FH-IPL (互換 ROM)
+PC-8801FH と同じハードウェアを V2 モード固定で動かし、本体 ROM とディスクユニットの ROM には
+このエミュレータ独自のもの (公開されている仕様から書いたもの。NEC の ROM のコードは含みません) を
+使います。BIOS や BASIC の機能を呼ばず、ハードウェアを直接扱うディスクのゲーム向けです。
+* 本体 ROM (`machines/roms/pc8801fh-ipl/n88.asm`): N88-BASIC V2 がディスクを起動するときと同じ状態
+  (80x20 のテキスト、標準 8 色のアナログパレット、テキスト DMA、C000h 以降はメイン RAM、割り込み禁止) に
+  してから、ドライブ 1 のトラック 0 セクタ 1 (256 バイト) を C000h に読み込んで実行します。ディスクが
+  ないとき・読めないときは、その旨を表示して待ち、入れ替えれば起動します。BASIC はありません。
+* ディスクユニット ROM (`machines/roms/pc8801fh-ipl/disk.asm`): PC-80S31 のコマンド 00h〜24h
+  (読み書き、データ送信、高速送信、コピー、フォーマット、状態、メモリの送受信と実行、片面/両面など)。
+  デバッガ用のコマンド (1Bh〜1Eh) は受け取るだけで、ベリファイ指定 (19h) は覚えるだけです。
+* CPU クロック (4/8MHz) とモニタ (15/24kHz) の切り替え、ディスクの入れ替えはそのまま使えます。
+  テープ・N-BASIC・拡張 ROM はありません。ディップスイッチは出荷時の値に固定です。
+* 文字フォント (font.rom) と漢字 ROM (kanji1.rom・kanji2.rom) も、フリーフォントから作ったものを
+  内蔵しています (下の「フリーフォントから作るフォント ROM」)。データ置き場の `PC-8801FH-IPL/ROM` に
+  同じ名前の ROM を置くと、内蔵のものの代わりにそれを使います。
+* 動かないもの: N88-BASIC や ROM 内のルーチン (BIOS) を呼ぶソフト、BASIC で書かれたソフト。
+  起動プログラムが本体 ROM のディスク読み込みルーチンを呼ぶゲームや、ディスクユニットに送ったコードから
+  元のディスク ROM の内部ルーチンを呼ぶゲームも多く、それらも動きません (手元の 12 本ではすべてこの
+  どちらか)。ディスクユニットのコマンドとハードウェアだけで読み込むソフト向けです。
+
+### フリーフォントから作るフォント ROM
+`tools/make_font_roms.py` は、フリーのビットマップフォントから NEC の ROM と同じ配置の font.rom (8x8 の
+文字フォント、2KB)・kanji1.rom・kanji2.rom (漢字 ROM、各 128KB) を作ります。NEC の ROM のデータは
+含みません。
+```
+python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a16 shnm8x16r.bdf --out <フォルダ>
+```
+* 8x8 の英数字・かな・漢字 (円年月日時分秒) は美咲ゴシック (門真なむ氏、https://littlelimit.net/misaki.htm 、
+  改変・再配布自由)、漢字 ROM の 16x16 と 8x16 の文字は東雲フォント (The Electronic Font Open Laboratory、
+  パブリックドメイン) から取ります。ブロック・罫線・トランプ・制御コード名などの記号はスクリプトで描きます。
+* 作ったものは PC-8801FH-IPL に内蔵しています (`machines/roms/pc8801fh-ipl/`、出典は同じ場所の FONTS.txt)。
+* ほかの機種でも使えます。データ置き場の `<機種名>/ROM` に置けば、PC-8001 / PC-8001mkII は font.rom
+  だけで、PC-8801FH は kanji1.rom (と kanji2.rom) で文字が出ます。字形は NEC のものとは違います。
 
 画面の上には、指でも押しやすい大きめのボタンが並びます (3.5 インチ 640x480 程度の画面でも使える大きさ)。
 ボタンを押すと大きなボタンの一覧 (パネル) が開き、「▶」の付いたものは次のパネルへ、「◀ 戻る」で前に
@@ -234,7 +272,8 @@ Z80 には、指定アドレスに最初に来た時点で実行履歴を止め�
 cargo test --release
 ```
 ROM がある機種は、起動して BASIC/モニタが出ること、実行中のクロック切替、
-宣言的バンク切替も確認します。
+宣言的バンク切替も確認します。PC-8801FH-IPL は ROM がなくても、テスト用のディスクを起動して
+ディスクユニットのコマンド (読み書き・高速送信・メモリ転送と実行・状態) を確認します。
 
 ### パッケージ
 バージョン番号は `Cargo.toml` の `[workspace.package] version` で決まり、パッケージ名にも使われます。

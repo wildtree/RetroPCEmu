@@ -162,6 +162,10 @@ impl FileSystem for HostFs {
                 return std::fs::read(&p).map_err(|e| format!("{}: {}", p.display(), e));
             }
         }
+        // the emulator's own replacement ROMs, built in beside the stock definitions
+        if let Some(d) = emu_modules::builtin_file(&fallback) {
+            return Ok(d.to_vec());
+        }
         Err(match &self.data {
             Some(d) => format!("ROM '{}' not found in {}", file, d.rom_dir(machine).display()),
             None => format!("ROM '{}' not found", file),

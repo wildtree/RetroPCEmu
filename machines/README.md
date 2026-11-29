@@ -181,6 +181,12 @@ size = 0x800
 file = "font.rom"
 fallback = { region = "kanji1", offset = 0x1000 }
 ```
+`fallback` もないときに `optional = true` なら、`fill` の値のまま進みます。
+
+ROM ファイルは、データ置き場の `<機種名>/ROM`、定義の `rom_dir`、内蔵のもの (`machines/` の下の
+`*.rom` と、`*.asm` をビルド時にアセンブルしたもの。`roms/x/y.asm` は `roms/x/y.rom` として見える) の
+順に探します。
+`machines/roms/` のソースは `emu-asm` の書式 (crates/emu-asm/src/lib.rs の先頭) で書きます。
 
 ### `[[space]]` / `[[iospace]]`
 ```toml

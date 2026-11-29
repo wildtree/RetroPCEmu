@@ -693,6 +693,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu-asm"
+version = "0.9.1"
+
+[[package]]
 name = "emu-chips"
 version = "0.9.1"
 dependencies = [
@@ -735,6 +739,7 @@ dependencies = [
 name = "emu-modules"
 version = "0.9.1"
 dependencies = [
+ "emu-asm",
  "emu-chips",
  "emu-core",
  "emu-pc88",

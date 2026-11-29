@@ -1,0 +1,29 @@
+font.rom, kanji1.rom, kanji2.rom in this folder
+=================================================
+
+Font ROM images in the layout of NEC's PC-8801 / PC-8001 ROMs, made from free
+fonts by tools/make_font_roms.py. They contain no data from NEC's ROMs.
+
+  font.rom    8x8 character generator (256 characters)
+  kanji1.rom  8x16 characters (0000h), 8x8 characters (1000h), JIS rows 21h-28h,
+              level-1 kanji
+  kanji2.rom  level-2 kanji
+
+Glyphs:
+  * Misaki Gothic (美咲ゴシック) by Num Kadoma, misaki_bdf_2021-05-05:
+    the 8x8 letters, digits, kana and the kanji 円年月日時分秒.
+    https://littlelimit.net/misaki.htm
+    License: "These fonts are free software. Unlimited permission is granted to
+    use, copy, and distribute them, with or without modification, either
+    commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
+    WARRANTY."
+  * Shinonome (東雲フォント) 0.9.11, shnmk16.bdf and shnm8x16r.bdf, by The
+    Electronic Font Open Laboratory: the 16x16 kanji ROM glyphs and the 8x16
+    characters. http://openlab.ring.gr.jp/efont/shinonome/
+    License: public domain.
+  * tools/make_font_roms.py: the block, line, card and control-code symbols of
+    the PC-8001/8801 character set.
+
+To make them again:
+  python tools/make_font_roms.py --misaki misaki_gothic.bdf \
+      --k16 shnmk16.bdf --a16 shnm8x16r.bdf --out machines/roms/pc8801fh-ipl
