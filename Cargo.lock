@@ -694,11 +694,11 @@ dependencies = [
 
 [[package]]
 name = "emu-asm"
-version = "0.9.1"
+version = "0.9.2"
 
 [[package]]
 name = "emu-chips"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "chrono",
  "emu-core",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "emu-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "serde",
  "toml 0.8.23",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "emu-desktop"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "cpal",
  "egui",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "emu-modules"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "emu-asm",
  "emu-chips",
@@ -749,21 +749,21 @@ dependencies = [
 
 [[package]]
 name = "emu-pc88"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "emu-core",
 ]
 
 [[package]]
 name = "emu-ui"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "emu-web"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "eframe",
  "egui",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "emu-z80"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "emu-core",
 ]
