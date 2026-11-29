@@ -57,6 +57,17 @@ pub fn tool_button(ui: &mut Ui, w: f32, icon: &str, label: &str, size: Option<f3
     if size.is_none() { resp.on_hover_text(label) } else { resp }
 }
 
+/// The sound switch at the start of the status bar: 🔊, or a red 🔇 while
+/// muted. `tip` names what a click does.
+pub fn mute_button(ui: &mut Ui, muted: bool, tip: &str) -> Response {
+    let icon = if muted { "🔇" } else { "🔊" };
+    let mut text = egui::RichText::new(icon).size(16.0);
+    if muted {
+        text = text.color(egui::Color32::from_rgb(255, 110, 90));
+    }
+    ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 0.0))).on_hover_text(tip)
+}
+
 /// A full-width panel button.
 pub fn big(ui: &mut Ui, text: impl Into<String>) -> Response {
     let w = ui.available_width();

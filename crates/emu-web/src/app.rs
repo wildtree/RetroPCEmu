@@ -274,6 +274,10 @@ pub struct WebApp {
     show_kbd: bool,
     /// the keyboard for machines whose definition has none
     generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
+    /// no sound (the status bar's 🔊 / 🔇)
+    muted: bool,
+    /// the update notice was put off for this visit
+    update_later: bool,
 }
 
 impl WebApp {
@@ -349,7 +353,10 @@ impl WebApp {
             soft_kbd: Default::default(),
             show_kbd: glue::pref_get("soft_keyboard").as_deref() == Some("1"),
             generic_kbd: emu_modules::generic_keyboard(),
+            muted: glue::pref_get("muted").as_deref() == Some("1"),
+            update_later: false,
         };
+        glue::set_muted(app.muted);
         // a saved user definition: load the list first, then that machine
         let inbox = app.inbox.clone();
         let want_user = saved.as_deref().and_then(|k| k.strip_prefix("user:")).map(|s| s.to_string());
@@ -1030,7 +1037,7 @@ impl WebApp {
             }
         }
         let samples = m.take_audio();
-        if speed == Speed::X1 && glue::audio_running() {
+        if speed == Speed::X1 && !self.muted && glue::audio_running() {
             glue::audio_push(&samples);
         }
     }
@@ -1103,6 +1110,23 @@ impl WebApp {
                 }
             });
         });
+        // ---- a newer version is ready (installed page: its service worker found it)
+        if !self.update_later {
+            let v = glue::update_ready();
+            if !v.is_empty() {
+                egui::TopBottomPanel::top("update").show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} {} {}", t("新しいバージョン", "Version"), v, t("があります", "is out")));
+                        if ui.button(t("更新して再読み込み", "Update and reload")).clicked() {
+                            glue::apply_update();
+                        }
+                        if ui.button(t("あとで", "Later")).clicked() {
+                            self.update_later = true;
+                        }
+                    });
+                });
+            }
+        }
         if let Some((p, x)) = toggle {
             let same = self.panel.as_ref().is_some_and(|cur| cur.root() == p);
             self.panel = if same { None } else { Some(p) };
@@ -1122,6 +1146,12 @@ impl WebApp {
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let tip = if self.muted { t("音を出す", "Sound on") } else { t("消音", "Mute") };
+                if emu_ui::mute_button(ui, self.muted, tip).clicked() {
+                    self.muted = !self.muted;
+                    glue::set_muted(self.muted);
+                    glue::pref_set("muted", if self.muted { "1" } else { "0" });
+                }
                 let Some(m) = &self.m else {
                     ui.label(if self.loading { t("読み込み中…", "Loading…") } else { "" });
                     return;

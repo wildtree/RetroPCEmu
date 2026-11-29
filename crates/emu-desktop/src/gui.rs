@@ -814,6 +814,16 @@ impl Gui {
 
     /// Key events from the on-screen keyboard: the machine's own keys, by position
     /// (whatever the key input setting), past the hotkeys.
+    /// Sound off or on (remembered). The machine keeps making it, so turning it
+    /// back on changes nothing else; what is queued is dropped at once.
+    fn set_muted(&mut self, on: bool) {
+        self.settings.muted = Some(on);
+        self.settings.save();
+        if on {
+            self.audio.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+    }
+
     fn soft_keys(&mut self, events: Vec<(String, bool)>) {
         for (k, down) in events {
             if let Some(code) = key_code(&k) {
@@ -1180,7 +1190,7 @@ impl Gui {
                 let _ = writeln!(f, "{:?} dt={:.1}ms samples={} queue={} speed={:?}", self.start.elapsed(), dt.as_secs_f64() * 1000.0, samples.len(), q, speed);
             }
         }
-        if self._out.is_none() || speed != Speed::X1 {
+        if self._out.is_none() || speed != Speed::X1 || self.settings.muted.unwrap_or(false) {
             return;
         }
         let mut b = self.audio.lock().unwrap_or_else(|p| p.into_inner());
@@ -1321,6 +1331,10 @@ impl Gui {
         // ---- status bar
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let muted = self.settings.muted.unwrap_or(false);
+                if emu_ui::mute_button(ui, muted, if muted { t("音を出す", "Sound on") } else { t("消音", "Mute") }).clicked() {
+                    self.set_muted(!muted);
+                }
                 ui.label(&self.m.info.name);
                 if let Some((_, hz)) = self.m.cpus().first() {
                     ui.label(format!("{:.2}MHz", hz / 1e6));

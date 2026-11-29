@@ -37,6 +37,8 @@ pub struct Settings {
     pub ui_scale: Option<f32>,
     /// Show the on-screen keyboard (for touch screens)
     pub soft_keyboard: Option<bool>,
+    /// No sound (the status bar's 🔊 / 🔇)
+    pub muted: Option<bool>,
     /// Where the GUI writes its messages: a file (relative: inside the settings
     /// folder), or "" for nowhere. Unset: `emu.log` there when started without a
     /// terminal (Windows), else the terminal.

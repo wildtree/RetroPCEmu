@@ -90,6 +90,14 @@ sh packaging/web/build.sh --font <日本語フォント>
   再配布できるものを指定します)。
 * キー入力の前に、日本語入力 (IME) をオフにしてください。音はページをクリックするかキーを押すと鳴り始めます。
 * ゲームパッドは、ブラウザの仕様上、ボタンを一度押すと認識されます。
+* PWA: https (か localhost) で開くと、アプリとしてインストールできます (Chrome・Edge のアドレスバーの
+  インストールボタン、Android の「アプリをインストール」/「ホーム画面に追加」、iPhone の「ホーム画面に追加」)。
+  一度開いたページはオフラインでも起動します。サーバー上の ROM (`data/`) も、一度読んだものは手元に残ります。
+* 更新: サーバーの `dist/web/` を新しいビルドで置き換えると、開いているページ (インストールしたアプリも)
+  が次に開いたときか 1 時間ごとの確認で気づき、ツールバーの下に「新しいバージョン <版> があります」と
+  「更新して再読み込み」「あとで」を出します。更新すると新しい版でページを読み込み直します
+  (マシンの状態はリセットされます。ブラウザ内のディスク・テープ・ROM はそのまま)。
+  新しいビルドかどうかは、ページのファイルの中身で決まります (同じ版番号でも、ビルドし直せば更新扱い)。
 
 ### Android
 Web 版を WebView に入れたアプリ (APK) です。Gradle は使わず、Android SDK のツールで直接作ります。
@@ -99,9 +107,23 @@ sh packaging/android/build.sh [--font <日本語フォント>] [--data <ROM フ�
 `dist/emu-<版>-android.apk` ができます (Android 7.0 以降)。Web 版のビルドに必要なもの (上記) のほかに、
 JDK (javac・jar・keytool) と Android SDK の build-tools・platform (Android Studio が入れるもの) を使います。
 SDK は `ANDROID_HOME` か、いつもの場所 (`%LOCALAPPDATA%\Android\Sdk`, `~/Android/Sdk`) から探します。
-* 署名は Android のデバッグ鍵 (`~/.android/debug.keystore`、なければ作成) です。別の鍵は
-  `EMU_ANDROID_KEYSTORE` / `EMU_ANDROID_KEY_ALIAS` / `EMU_ANDROID_KEY_PASS` で指定します。
+* 署名は、何も指定しなければ Android のデバッグ鍵 (`~/.android/debug.keystore`、なければ作成) です。
+  手元の端末に入れるだけならこれで十分ですが、デバッグ鍵は PC ごとに違うので、別の PC でビルドした APK は
+  上書きインストールできません (いったんアンインストールが必要で、アプリ内のファイルも消えます)。
+  人に配るなら、自分の鍵を一度作り、以後ずっと同じ鍵で署名します (鍵をなくすと更新版を出せません)。
+  ```
+  keytool -genkeypair -keystore emu-release.jks -alias emu -keyalg RSA -keysize 4096 -validity 10000
+  EMU_ANDROID_KEYSTORE=emu-release.jks EMU_ANDROID_KEY_ALIAS=emu EMU_ANDROID_KEY_PASS=<パスワード> \
+    sh packaging/android/build.sh
+  ```
+  鍵ファイルとパスワードはリポジトリに入れないでください。
   端末へは `adb install -r dist/emu-<版>-android.apk` か、APK を端末にコピーして開いて入れます。
+* `--aab` を付けると、Google Play に出す形式の `dist/emu-<版>-android.aab` (Android App Bundle) も作ります。
+  [bundletool](https://github.com/google/bundletool/releases) の `bundletool-all-<版>.jar` を取ってきて
+  `BUNDLETOOL=<その jar>` で指定します。AAB は同じ鍵で jarsigner 署名します。Google Play では
+  これが「アップロード鍵」になり (デバッグ鍵は受け付けられません)、配布用の署名は Google Play がします。
+  手元で AAB から APK を作って確かめるなら
+  `java -jar <bundletool> build-apks --bundle=<aab> --output=emu.apks --mode=universal` です。
 * 中身は Web 版と同じです (ROM・ディスク・テープはアプリの中に保存)。「開く…」は Android のファイル選択、
   「ダウンロード」は保存先を選ぶ画面になります。ROM の追加も「ROM とブラウザ内のファイル」から。
 * 表示言語が日本語の端末では、端末の日本語フォント (Noto Sans CJK) で日本語表示になります。
@@ -203,6 +225,8 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 | ⛶ 全画面 | 全画面の切り替え |
 | ❓ ヘルプ | キー割り当てとこのソフトについて |
 
+* ステータスバーの左端の 🔊 を押すと消音 (赤い 🔇)、もう一度で元に戻ります。設定は次回の起動にも残ります
+  (デスクトップ・Web・Android 共通)。消音中もマシンは音を出し続けているので、動きは変わりません。
 * ファイルをウィンドウにドロップすると、拡張子に合うドライブ/テープに入ります (Shift で 2 台目)。
 * 書き込みのあったディスクは、取り出し・マシン切替・終了時に元のファイルへ書き戻します。
   その前に、セッションごとに最初の 1 回だけ `ファイル名.bak` を作ります。
@@ -327,8 +351,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 * Web: `sh packaging/web/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--zip]` で `dist/web/` ができます
   (上記「Web (ブラウザ)」)。`--zip` を付けると `emu-<版>-web.zip` にもまとめます。
   Windows では Git Bash から実行します。
-* Android: `sh packaging/android/build.sh [--font <フォント>] [--data <ROM フォルダ>]` で
-  `emu-<版>-android.apk` ができます (上記「Android」)。Windows では Git Bash から実行します。
+* Android: `sh packaging/android/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--aab]` で
+  `emu-<版>-android.apk` (`--aab` なら `.aab` も) ができます (上記「Android」)。Windows では Git Bash から実行します。
 
 ## 未実装・要確認
 * コピープロテクト: D88 にはギャップや CRC が記録されていないため、READ DIAGNOSTIC などで生トラックを

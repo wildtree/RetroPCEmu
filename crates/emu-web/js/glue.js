@@ -32,6 +32,7 @@ export function setup(canvasId) {
     window.addEventListener('beforeunload', (e) => {
         if (unsaved) { e.preventDefault(); e.returnValue = ''; }
     });
+    watchUpdates();
 }
 
 /** Key events since the last call: code, key, down, repeat (flat). */
@@ -48,12 +49,24 @@ export function dataBase() { return (window.EMU_CONFIG && window.EMU_CONFIG.data
 
 let ac = null;
 let next = 0;
+/** everything queued goes through this, so muting silences it at once */
+let master = null;
+let muted = false;
 
 export function audioRate() {
     if (!ac) {
         try { ac = new AudioContext({ latencyHint: 'interactive' }); } catch (e) { return 0; }
+        master = ac.createGain();
+        master.gain.value = muted ? 0 : 1;
+        master.connect(ac.destination);
     }
     return ac.sampleRate;
+}
+
+/** Sound off or on, including what is already queued. */
+export function setMuted(on) {
+    muted = on;
+    if (master) master.gain.value = on ? 0 : 1;
 }
 
 /** Queue interleaved stereo samples right after what is already queued. */
@@ -69,7 +82,7 @@ export function audioPush(buf) {
     for (let i = 0; i < n; i++) { l[i] = buf[2 * i]; r[i] = buf[2 * i + 1]; }
     const s = ac.createBufferSource();
     s.buffer = b;
-    s.connect(ac.destination);
+    s.connect(master);
     s.start(next);
     next += n / ac.sampleRate;
 }
@@ -184,6 +197,55 @@ export function haptic() {
             navigator.vibrate(10);
         }
     } catch (e) { }
+}
+
+// ------------------------------------------------------------------ updates
+
+// The service worker (sw.js, made by packaging/web/build.sh) keeps the page's
+// files for use offline and as an installed app. A new build on the server
+// installs beside the running one and waits; the page offers to switch.
+
+let swReg = null;
+let waitingVersion = '';
+let switching = false;
+
+function watchUpdates() {
+    // not in the Android app (its page comes with the APK) or on plain http
+    if (window.EmuAndroid || !window.isSecureContext || !('serviceWorker' in navigator)) return;
+    const found = (w) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = (e) => { waitingVersion = String(e.data || '?'); };
+        w.postMessage('version', [ch.port2]);
+    };
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => {
+        swReg = r;
+        // only an update when a version already runs the page (not the first visit)
+        if (r.waiting && navigator.serviceWorker.controller) found(r.waiting);
+        r.addEventListener('updatefound', () => {
+            const w = r.installing;
+            if (!w) return;
+            w.addEventListener('statechange', () => {
+                if (w.state === 'installed' && navigator.serviceWorker.controller) found(w);
+            });
+        });
+        const check = () => r.update().catch(() => { });
+        setInterval(check, 60 * 60 * 1000);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    }).catch((e) => console.warn('emu: no service worker:', e && e.message));
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (switching) location.reload();
+    });
+}
+
+/** The version waiting to take over the page, or "". */
+export function updateReady() { return waitingVersion; }
+
+/** Switch to the waiting version: it takes over, then the page reloads. */
+export function applyUpdate() {
+    if (swReg && swReg.waiting) {
+        switching = true;
+        swReg.waiting.postMessage('activate');
+    }
 }
 
 // ------------------------------------------------------------------ gamepads

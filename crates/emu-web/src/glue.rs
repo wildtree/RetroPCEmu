@@ -23,6 +23,8 @@ extern "C" {
     pub fn audio_push(buf: &[f32]);
     #[wasm_bindgen(js_name = audioRunning)]
     pub fn audio_running() -> bool;
+    #[wasm_bindgen(js_name = setMuted)]
+    pub fn set_muted(on: bool);
 
     #[wasm_bindgen(js_name = dbPut)]
     fn db_put_raw(key: &str, data: &[u8]) -> Promise;
@@ -46,6 +48,12 @@ extern "C" {
     pub fn toggle_fullscreen();
     /// A short tick under the finger, where the device can (an on-screen key).
     pub fn haptic();
+    /// The version a newer page waiting to take over says it is ("" for none).
+    #[wasm_bindgen(js_name = updateReady)]
+    pub fn update_ready() -> String;
+    /// Let the waiting page take over and reload into it.
+    #[wasm_bindgen(js_name = applyUpdate)]
+    pub fn apply_update();
 
     #[wasm_bindgen(js_name = pollPads)]
     fn poll_pads_raw() -> Array;

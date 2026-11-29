@@ -22,3 +22,7 @@ test/
 *.mzf
 *.m12
 *.bak
+
+# signing keys (Android release keystores)
+*.jks
+*.keystore

@@ -75,6 +75,14 @@ that you alone can reach.
 EOF
 echo "emu $version" > "$out/VERSION"
 
+# the service worker: keeps the page's files (offline, installed app); a build
+# whose files differ is a new version, which the open page offers to switch to
+files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js | sed 's|^\./||' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+build=$(cd "$out" && cat $files | cksum | awk '{print $1}')
+list=$(for f in ./ $files; do printf "'%s', " "$f"; done | sed 's/, $//')
+sed -e "s|@VERSION@|$version|" -e "s|@BUILD@|$version-$build|" -e "s|@FILES@|$list|" packaging/web/sw.js > "$out/sw.js"
+
 if [ "$zip" = 1 ]; then
     z="$root/dist/emu-$version-web.zip"
     rm -f "$z"
