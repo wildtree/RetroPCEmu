@@ -144,6 +144,7 @@ enum Action {
     Gamepad(PadMode),
     RescanPads,
     TapeTurbo(bool),
+    UiScale(f32),
 }
 
 /// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
@@ -299,6 +300,64 @@ impl PadMode {
     }
 }
 
+/// Toolbar panels: each a page of large buttons; the deeper ones lead back to their
+/// parent.
+#[derive(Clone, PartialEq, Debug)]
+enum Panel {
+    System,
+    Machines,
+    Media,
+    Slot(String),
+    Settings,
+    Choice(String),
+    Speed,
+    Gamepad,
+    KeyInput,
+    Display,
+    Help,
+}
+
+impl Panel {
+    fn parent(&self) -> Option<Panel> {
+        match self {
+            Panel::Machines => Some(Panel::System),
+            Panel::Slot(_) => Some(Panel::Media),
+            Panel::Choice(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput => Some(Panel::Settings),
+            _ => None,
+        }
+    }
+}
+
+/// Height of the toolbar buttons (points): big enough for a finger on a 3.5" screen.
+const TOOL_H: f32 = 52.0;
+/// Height of a button in a panel.
+const ROW_H: f32 = 44.0;
+
+/// A toolbar button: an icon above a short label, both centred.
+fn tool_button(ui: &mut egui::Ui, w: f32, icon: &str, label: &str, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TOOL_H), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact_selectable(&resp, on);
+        let r = rect.expand(v.expansion);
+        ui.painter().rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        let p = ui.painter();
+        p.text(egui::pos2(r.center().x, r.top() + TOOL_H * 0.36), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), v.text_color());
+        p.text(egui::pos2(r.center().x, r.bottom() - 10.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), v.text_color());
+    }
+    resp
+}
+
+/// A full-width panel button.
+fn big(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
+    let w = ui.available_width();
+    ui.add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(text.into()).size(16.0)).wrap_mode(egui::TextWrapMode::Truncate))
+}
+
+/// A choice in a panel, marked when it is the current one.
+fn pick(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
+    big(ui, format!("{}  {}", if on { "✔" } else { "　" }, text))
+}
+
 struct Gl {
     window: Rc<Window>,
     surface: Surface<WindowSurface>,
@@ -329,6 +388,9 @@ pub struct Gui {
     browser: FileBrowser,
     purpose: Option<Purpose>,
     dip: Option<(String, u32)>,
+    /// the toolbar panel that is open, and where it opens (x)
+    panel: Option<Panel>,
+    panel_x: f32,
     about: bool,
     confirm_quit: bool,
     message: Option<(String, Instant)>,
@@ -521,6 +583,20 @@ impl Gui {
             browser: FileBrowser::default(),
             purpose: None,
             dip: None,
+            // EMU_PANEL=<name>: open a toolbar panel at start (screenshots, testing)
+            panel: std::env::var("EMU_PANEL").ok().and_then(|v| match v.as_str() {
+                "system" => Some(Panel::System),
+                "machines" => Some(Panel::Machines),
+                "media" => Some(Panel::Media),
+                "settings" => Some(Panel::Settings),
+                "speed" => Some(Panel::Speed),
+                "gamepad" => Some(Panel::Gamepad),
+                "keys" => Some(Panel::KeyInput),
+                "display" => Some(Panel::Display),
+                "help" => Some(Panel::Help),
+                v => v.strip_prefix("slot:").map(|s| Panel::Slot(s.into())).or_else(|| v.strip_prefix("switch:").map(|s| Panel::Choice(s.into()))),
+            }),
+            panel_x: 0.0,
             about: false,
             confirm_quit: false,
             message: None,
@@ -898,7 +974,8 @@ impl Gui {
                     let w = f.width as f32;
                     let h = w / if f.aspect > 0.0 { f.aspect } else { 4.0 / 3.0 };
                     let k = k as f32 * if w < 400.0 { 2.0 } else { 1.0 };
-                    let _ = gl.window.request_inner_size(winit::dpi::LogicalSize::new(w * k, h * k + 52.0));
+                    let z = self.settings.ui_scale.unwrap_or(1.0);
+                    let _ = gl.window.request_inner_size(winit::dpi::LogicalSize::new(w * k, h * k + (TOOL_H + 40.0) * z));
                 }
             }
             Action::Speed(s) => self.speed = s,
@@ -911,6 +988,10 @@ impl Gui {
                 self.release_pads();
                 self.pad_mode = mode;
                 self.settings.machine(&self.machine_path).gamepad = Some(mode.key());
+                self.settings.save();
+            }
+            Action::UiScale(z) => {
+                self.settings.ui_scale = Some(z);
                 self.settings.save();
             }
             Action::TapeTurbo(on) => {
@@ -1123,6 +1204,11 @@ impl Gui {
     }
 
     fn ui(&mut self, ctx: &egui::Context) {
+        // the size of the whole interface (Display panel; larger for small touch screens)
+        let zoom = self.settings.ui_scale.unwrap_or(1.0);
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
         self.update_texture(ctx);
         let slots = self.m.media_slots();
         let status: Vec<(String, MediaStatus)> = slots.iter().map(|s| (s.name.clone(), self.m.media_status(&s.name).unwrap_or_default())).collect();
@@ -1130,187 +1216,74 @@ impl Gui {
         // dialogs taller than the window scroll instead of running off it
         let fit_h = (ctx.screen_rect().height() - 16.0).max(120.0);
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                // ---- File
-                ui.menu_button(t("ファイル", "File"), |ui| {
-                    ui.menu_button(t("マシン", "Machine"), |ui| {
-                        for (name, p) in crate::paths::list_machines(&self.machine_path) {
-                            let cur = p == self.machine_path || (p.is_file() && p.canonicalize().ok() == self.machine_path.canonicalize().ok());
-                            if ui.radio(cur, name).clicked() {
-                                acts.push(Action::LoadMachine(p));
-                            }
-                        }
-                        ui.separator();
-                        if ui.button(t("定義ファイルを開く…", "Open definition…")).clicked() {
-                            acts.push(Action::OpenMachineDialog);
-                        }
-                    });
-                    if ui.button(t("リセット", "Reset")).clicked() {
-                        acts.push(Action::Reset);
+        // ---- toolbar: large buttons that open panels of large buttons (finger-friendly)
+        let screen = ctx.screen_rect();
+        let mut toggle: Option<(Panel, f32)> = None;
+        let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let n = 7.0;
+            let w = ((ui.available_width() - 4.0 * (n - 1.0)) / n).clamp(52.0, 96.0);
+            ui.horizontal(|ui| {
+                for (panel, icon, label) in [
+                    (Panel::System, "⚙", t("システム", "System")),
+                    (Panel::Media, "💾", t("メディア", "Media")),
+                    (Panel::Settings, "🔧", t("設定", "Settings")),
+                    (Panel::Display, "🖥", t("表示", "View")),
+                ] {
+                    let on = self.panel.as_ref().is_some_and(|p| *p == panel || p.parent().as_ref() == Some(&panel));
+                    let r = tool_button(ui, w, icon, label, on);
+                    if r.clicked() {
+                        toggle = Some((panel, r.rect.left()));
                     }
-                    if ui
-                        .button(t("ROM・ディスク置き場を開く", "Open ROM / disk folder"))
-                        .on_hover_text(self.data_dir().map(|d| d.display().to_string()).unwrap_or_default())
-                        .clicked()
-                    {
-                        if let Some(d) = self.data_dir() {
-                            open_folder(&d);
-                        }
-                    }
-                    ui.separator();
-                    if ui.button(t("終了", "Quit")).clicked() {
-                        acts.push(Action::Quit);
-                    }
-                });
-                // ---- media menus, one per kind present
-                for (kind, title) in [(MediaKind::Floppy, t("ディスク", "Disk")), (MediaKind::Tape, t("テープ", "Tape")), (MediaKind::Other, t("メディア", "Media"))] {
-                    let these: Vec<_> = slots.iter().filter(|s| s.info.kind == kind).collect();
-                    if these.is_empty() {
-                        continue;
-                    }
-                    ui.menu_button(title, |ui| {
-                        for s in these {
-                            let st = status.iter().find(|x| x.0 == s.name).map(|x| x.1.clone()).unwrap_or_default();
-                            let lbl = slot_label(&slots, &s.name);
-                            let head = if st.loaded {
-                                format!("{}: {}{}", lbl, st.name, if st.modified { " *" } else { "" })
-                            } else {
-                                format!("{}: {}", lbl, t("(空)", "(empty)"))
-                            };
-                            ui.menu_button(head, |ui| self.media_menu(ui, &s.name, kind, &st, &mut acts));
-                        }
-                    });
                 }
-                // ---- Machine settings
-                ui.menu_button(t("設定", "Settings"), |ui| {
-                    let mut any_reset = false;
-                    for sw in self.m.switches() {
-                        let cur = self.m.switch_value(&sw.name).unwrap_or(0);
-                        let base = ja_or(&sw.label_ja, &sw.label).to_string();
-                        let label = if sw.reset {
-                            any_reset = true;
-                            format!("{} ※", base)
-                        } else {
-                            base
-                        };
-                        if sw.choices.is_empty() {
-                            if ui.button(format!("{} = {:#04X}…", label, cur)).clicked() {
-                                acts.push(Action::EditDip(sw.name.clone()));
-                            }
-                        } else {
-                            ui.menu_button(label, |ui| {
-                                for (k, (cl, cv)) in sw.choices.iter().enumerate() {
-                                    let cl = ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), cl);
-                                    if ui.radio(cur == *cv, cl).clicked() {
-                                        acts.push(Action::SetSwitch(sw.name.clone(), *cv));
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    if any_reset {
-                        ui.small(t("※ 変更するとリセットされます", "※ changing resets the machine"));
-                    }
-                    ui.separator();
-                    ui.menu_button(t("速度", "Speed"), |ui| {
-                        for (s, l) in [(Speed::X1, t("等速", "Normal")), (Speed::X2, "×2"), (Speed::X4, "×4"), (Speed::Max, t("最大", "Maximum"))] {
-                            if ui.radio(self.speed == s, l).clicked() {
-                                acts.push(Action::Speed(s));
-                            }
-                        }
-                    });
-                    let mut p = self.paused;
-                    if ui.checkbox(&mut p, t("一時停止", "Pause")).changed() {
-                        acts.push(Action::Pause(p));
-                    }
-                    let mut tt = self.settings.tape_turbo.unwrap_or(true);
-                    if ui
-                        .checkbox(&mut tt, t("テープ動作中は最高速で実行", "Full speed while a tape moves"))
-                        .on_hover_text(t("テープの読み書き中だけ速度制限を外します", "Removes the speed limit while the tape is reading or writing"))
-                        .changed()
-                    {
-                        acts.push(Action::TapeTurbo(tt));
-                    }
-                    ui.separator();
-                    ui.menu_button(t("ゲームパッド", "Gamepad"), |ui| {
-                        if self.pad_slots.is_empty() {
-                            ui.label(t("(接続されていません)", "(none connected)"));
-                        }
-                        for p in &self.pad_slots {
-                            let to = match (self.pad_mode, p.port) {
-                                (PadMode::Joystick, Some(n)) => format!("{} {}", t("→ ジョイスティック", "→ joystick"), n + 1),
-                                (PadMode::Joystick, None) => t("(ボタンを押すと割り当て)", "(press a button to assign)").to_string(),
-                                _ => String::new(),
-                            };
-                            ui.label(format!("{} {}  [{}]", p.name, to, pad_state_text(p.cur)));
-                        }
-                        ui.separator();
-                        if self.m.joysticks() > 0 && ui.radio(self.pad_mode == PadMode::Joystick, t("ジョイスティックとして", "As joystick")).clicked() {
-                            acts.push(Action::Gamepad(PadMode::Joystick));
-                        }
-                        for (i, g) in self.m.gamepad_keys().iter().enumerate() {
-                            let label = format!("{}: {}", t("キーボード", "Keyboard"), ja_or(&g.label_ja, &g.label));
-                            if ui.radio(self.pad_mode == PadMode::Keys(i), label).clicked() {
-                                acts.push(Action::Gamepad(PadMode::Keys(i)));
-                            }
-                        }
-                        if ui.radio(self.pad_mode == PadMode::Off, t("使わない", "Off")).clicked() {
-                            acts.push(Action::Gamepad(PadMode::Off));
-                        }
-                        ui.separator();
-                        if ui
-                            .button(t("ゲームパッドを探し直す", "Re-scan gamepads"))
-                            .on_hover_text(t("つないだのに反応しないときに", "When a connected pad does not respond"))
-                            .clicked()
-                        {
-                            acts.push(Action::RescanPads);
-                        }
-                    });
-                    ui.add_enabled_ui(self.m.has_char_input(), |ui| {
-                        ui.menu_button(t("キー入力", "Keyboard input"), |ui| {
-                            if ui
-                                .radio(self.char_input, t("文字 (ホストのキー配列どおり)", "Characters (host layout)"))
-                                .on_hover_text(t("US 配列などでも、キートップの記号がそのまま入力されます", "Symbols arrive as printed on your keyboard, whatever its layout"))
-                                .clicked()
-                            {
-                                acts.push(Action::CharInput(true));
-                            }
-                            if ui
-                                .radio(!self.char_input, t("位置 (日本語キーボードの配置)", "Key positions (Japanese layout)"))
-                                .on_hover_text(t("キーの位置で対応付けます。ゲーム向き", "Keys map by position; best for games"))
-                                .clicked()
-                            {
-                                acts.push(Action::CharInput(false));
-                            }
-                        });
-                    });
-                });
-                // ---- View
-                ui.menu_button(t("表示", "View"), |ui| {
-                    for (s, l) in [(Scale::Smooth, t("なめらか", "Smooth")), (Scale::Sharp, t("くっきり", "Sharp")), (Scale::Integer, t("整数倍", "Integer"))] {
-                        if ui.radio(self.scale == s, l).clicked() {
-                            acts.push(Action::Scale(s));
-                        }
-                    }
-                    ui.separator();
-                    for k in 1..=3 {
-                        if ui.button(format!("{} ×{}", t("ウィンドウ", "Window"), k)).clicked() {
-                            acts.push(Action::WindowSize(k));
-                        }
-                    }
-                    if ui.button(t("全画面", "Fullscreen")).clicked() {
-                        acts.push(Action::Fullscreen);
-                    }
-                });
-                // ---- Help
-                ui.menu_button(t("ヘルプ", "Help"), |ui| {
-                    if ui.button(t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
-                        self.about = true;
-                    }
-                });
+                let (icon, label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
+                if tool_button(ui, w, icon, label, self.paused).clicked() {
+                    acts.push(Action::Pause(!self.paused));
+                }
+                if tool_button(ui, w, "⛶", t("全画面", "Full"), false).clicked() {
+                    acts.push(Action::Fullscreen);
+                }
+                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), self.panel == Some(Panel::Help));
+                if r.clicked() {
+                    toggle = Some((Panel::Help, r.rect.left()));
+                }
             });
         });
+        if let Some((p, x)) = toggle {
+            let same = self.panel.as_ref().is_some_and(|cur| *cur == p || cur.parent().as_ref() == Some(&p));
+            self.panel = if same { None } else { Some(p) };
+            self.panel_x = x;
+        }
+        if let Some(p) = self.panel.clone() {
+            let w = (screen.width() - 16.0).min(380.0);
+            let top = bar.response.rect.bottom() + 4.0;
+            // may cover the status bar, to show as much as fits
+            let max_h = (screen.bottom() - top - 8.0).max(120.0);
+            let x = self.panel_x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
+            let mut nav: Option<Option<Panel>> = None;
+            // each page lays itself out afresh (a page must not keep the size of the one before)
+            let page = format!("{:?}", p);
+            let area = egui::Area::new(egui::Id::new(("panel", page.as_str()))).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, top)).show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(w);
+                    // a bar that is always drawn shows a finger there is more below
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical().id_salt(("panel", page.as_str())).max_height(max_h - 32.0).show(ui, |ui| {
+                        self.panel_ui(ui, &p, &slots, &status, &mut acts, &mut nav);
+                    });
+                });
+            });
+            if let Some(n) = nav {
+                self.panel = n;
+            } else if ctx.input(|i| i.pointer.any_pressed()) {
+                // tapping anywhere else closes the panel
+                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                    if !area.response.rect.contains(pos) && !bar.response.rect.contains(pos) {
+                        self.panel = None;
+                    }
+                }
+            }
+        }
 
         // ---- status bar
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -1477,82 +1450,338 @@ impl Gui {
         self.actions.extend(acts);
     }
 
-    fn media_menu(&self, ui: &mut egui::Ui, slot: &str, kind: MediaKind, st: &MediaStatus, acts: &mut Vec<Action>) {
-        let s = slot.to_string();
-        if ui.button(t("開く…", "Open…")).clicked() {
-            acts.push(Action::InsertDialog(s.clone()));
-        }
-        let recent = self.settings.machines.get(&self.machine_path.to_string_lossy().to_string()).and_then(|m| m.recent.get(kind_key(kind))).cloned().unwrap_or_default();
-        ui.add_enabled_ui(!recent.is_empty(), |ui| {
-            ui.menu_button(t("最近使ったファイル", "Recent"), |ui| {
-                for r in recent {
-                    let name = Path::new(&r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(r.clone());
-                    if ui.button(name).on_hover_text(&r).clicked() {
-                        acts.push(Action::Insert(s.clone(), PathBuf::from(r)));
+    /// One toolbar panel. `nav`: Some(None) closes it, Some(Some(p)) opens another.
+    fn panel_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Panel,
+        slots: &[emu_modules::emu_core::machine::MediaSlot],
+        status: &[(String, MediaStatus)],
+        acts: &mut Vec<Action>,
+        nav: &mut Option<Option<Panel>>,
+    ) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        // the first row: "back" (on a sub page) and the page's name, side by side to save height
+        let parent = p.parent();
+        let mut back = false;
+        let mut title = |ui: &mut egui::Ui, text: &str| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(ROW_H);
+                if parent.is_some() {
+                    let b = egui::Button::new(egui::RichText::new(format!("◀ {}", t("戻る", "Back"))).size(16.0));
+                    if ui.add_sized([104.0, ROW_H], b).clicked() {
+                        back = true;
                     }
+                    ui.add_space(4.0);
                 }
+                ui.add(egui::Label::new(egui::RichText::new(text).size(17.0).strong()).truncate());
             });
-        });
-        match kind {
-            MediaKind::Tape => {
-                if ui.button(t("新しいテープ (録音)", "New tape (record)")).clicked() {
-                    if st.loaded {
-                        acts.push(Action::Eject(s.clone()));
+        };
+        match p {
+            Panel::System => {
+                title(ui, t("システム", "System"));
+                if big(ui, format!("{}  ▶", t("機種の選択", "Machine"))).clicked() {
+                    *nav = Some(Some(Panel::Machines));
+                }
+                if big(ui, t("リセット", "Reset")).clicked() {
+                    acts.push(Action::Reset);
+                    *nav = Some(None);
+                }
+                if big(ui, t("定義ファイルを開く…", "Open definition…")).clicked() {
+                    acts.push(Action::OpenMachineDialog);
+                    *nav = Some(None);
+                }
+                if big(ui, t("ROM・ディスク置き場を開く", "Open ROM / disk folder")).clicked() {
+                    if let Some(d) = self.data_dir() {
+                        open_folder(&d);
                     }
-                    acts.push(Action::Media(s.clone(), MediaCmd::Record));
+                    *nav = Some(None);
                 }
                 ui.separator();
-                let tp = st.tape.clone().unwrap_or_default();
-                ui.add_enabled_ui(st.loaded, |ui| {
-                    if ui.radio(tp.state == TapeState::Playing, t("▶ 再生", "▶ Play")).clicked() {
-                        acts.push(Action::Media(s.clone(), MediaCmd::Play));
-                    }
-                    if ui.radio(tp.state == TapeState::Stopped, t("■ 停止", "■ Stop")).clicked() {
-                        acts.push(Action::Media(s.clone(), MediaCmd::Stop));
-                    }
-                    if ui.radio(tp.state == TapeState::Recording, t("● 録音", "● Record")).clicked() {
-                        acts.push(Action::Media(s.clone(), MediaCmd::Record));
-                    }
-                    if ui.button(t("⏮ 巻き戻し", "⏮ Rewind")).clicked() {
-                        acts.push(Action::Media(s.clone(), MediaCmd::Rewind));
-                    }
-                });
-            }
-            _ => {
-                if ui.button(t("新しいブランクディスク", "New blank disk")).clicked() {
-                    if st.loaded {
-                        acts.push(Action::Eject(s.clone()));
-                    }
-                    acts.push(Action::Media(s.clone(), MediaCmd::NewBlank));
+                if big(ui, t("終了", "Quit")).clicked() {
+                    acts.push(Action::Quit);
+                    *nav = Some(None);
                 }
-                if st.images.len() > 1 {
-                    ui.separator();
-                    for (i, n) in st.images.iter().enumerate() {
-                        if ui.radio(st.current_image == i, n).clicked() {
-                            acts.push(Action::Media(s.clone(), MediaCmd::SelectImage(i)));
+            }
+            Panel::Machines => {
+                title(ui, t("機種の選択", "Machine"));
+                for (name, mp) in crate::paths::list_machines(&self.machine_path) {
+                    let cur = mp == self.machine_path || (mp.is_file() && mp.canonicalize().ok() == self.machine_path.canonicalize().ok());
+                    if pick(ui, cur, &name).clicked() {
+                        acts.push(Action::LoadMachine(mp));
+                        *nav = Some(None);
+                    }
+                }
+            }
+            Panel::Media => {
+                title(ui, t("メディア", "Media"));
+                if slots.is_empty() {
+                    ui.label(t("(このマシンにはありません)", "(this machine has none)"));
+                }
+                for sl in slots {
+                    let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
+                    let what = if st.loaded { format!("{}{}", st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
+                    if big(ui, format!("{}: {}  ▶", slot_label(slots, &sl.name), what)).clicked() {
+                        *nav = Some(Some(Panel::Slot(sl.name.clone())));
+                    }
+                }
+            }
+            Panel::Slot(name) => {
+                // gone with a machine switch: back to the list
+                let Some(sl) = slots.iter().find(|x| x.name == *name) else {
+                    *nav = Some(Some(Panel::Media));
+                    return;
+                };
+                let st = status.iter().find(|x| x.0 == *name).map(|x| x.1.clone()).unwrap_or_default();
+                title(ui, &slot_label(slots, name));
+                ui.label(if st.loaded { format!("{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }) } else { t("(空)", "(empty)").to_string() });
+                let s = name.clone();
+                if big(ui, t("開く…", "Open…")).clicked() {
+                    acts.push(Action::InsertDialog(s.clone()));
+                    *nav = Some(None);
+                }
+                let kind = sl.info.kind;
+                let recent = self.settings.machines.get(&self.machine_path.to_string_lossy().to_string()).and_then(|m| m.recent.get(kind_key(kind))).cloned().unwrap_or_default();
+                if !recent.is_empty() {
+                    ui.label(t("最近使ったファイル", "Recent"));
+                    for r in recent.iter().take(5) {
+                        let fname = Path::new(r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(r.clone());
+                        if big(ui, fname).on_hover_text(r).clicked() {
+                            acts.push(Action::Insert(s.clone(), PathBuf::from(r)));
+                            *nav = Some(None);
                         }
                     }
                 }
-                if st.loaded {
-                    let mut wp = st.write_protected;
-                    if ui.checkbox(&mut wp, t("書き込み禁止", "Write protect")).changed() {
-                        acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(wp)));
+                ui.separator();
+                match kind {
+                    MediaKind::Tape => {
+                        let tp = st.tape.clone().unwrap_or_default();
+                        ui.add_enabled_ui(st.loaded, |ui| {
+                            ui.columns(4, |c| {
+                                for (i, (lbl, cmd, on)) in [
+                                    ("▶", MediaCmd::Play, tp.state == TapeState::Playing),
+                                    ("■", MediaCmd::Stop, tp.state == TapeState::Stopped),
+                                    ("●", MediaCmd::Record, tp.state == TapeState::Recording),
+                                    ("⏮", MediaCmd::Rewind, false),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    let w = c[i].available_width();
+                                    if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(lbl).size(18.0)).selected(on)).clicked() {
+                                        acts.push(Action::Media(s.clone(), cmd));
+                                    }
+                                }
+                            });
+                        });
+                        if big(ui, t("新しいテープ (録音)", "New tape (record)")).clicked() {
+                            if st.loaded {
+                                acts.push(Action::Eject(s.clone()));
+                            }
+                            acts.push(Action::Media(s.clone(), MediaCmd::Record));
+                        }
+                    }
+                    _ => {
+                        if big(ui, t("新しいブランクディスク", "New blank disk")).clicked() {
+                            if st.loaded {
+                                acts.push(Action::Eject(s.clone()));
+                            }
+                            acts.push(Action::Media(s.clone(), MediaCmd::NewBlank));
+                        }
+                        if st.images.len() > 1 {
+                            for (i, n) in st.images.iter().enumerate() {
+                                if pick(ui, st.current_image == i, n).clicked() {
+                                    acts.push(Action::Media(s.clone(), MediaCmd::SelectImage(i)));
+                                }
+                            }
+                        }
+                        if st.loaded && pick(ui, st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
+                            acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
+                        }
+                    }
+                }
+                ui.separator();
+                ui.add_enabled_ui(st.loaded, |ui| {
+                    ui.columns(2, |c| {
+                        if c[0].add_enabled_ui(st.modified, |ui| big(ui, t("上書き保存", "Save"))).inner.clicked() {
+                            acts.push(Action::Save(s.clone()));
+                        }
+                        if big(&mut c[1], t("別名で保存…", "Save as…")).clicked() {
+                            acts.push(Action::SaveAsDialog(s.clone()));
+                            *nav = Some(None);
+                        }
+                    });
+                    if big(ui, t("取り出し", "Eject")).clicked() {
+                        acts.push(Action::Eject(s.clone()));
+                    }
+                });
+            }
+            Panel::Settings => {
+                title(ui, t("マシン設定", "Machine settings"));
+                let mut any_reset = false;
+                for sw in self.m.switches() {
+                    let cur = self.m.switch_value(&sw.name).unwrap_or(0);
+                    let mut label = ja_or(&sw.label_ja, &sw.label).to_string();
+                    if sw.reset {
+                        any_reset = true;
+                        label.push_str(" ※");
+                    }
+                    if sw.choices.is_empty() {
+                        if big(ui, format!("{} = {:#04X}…", label, cur)).clicked() {
+                            acts.push(Action::EditDip(sw.name.clone()));
+                            *nav = Some(None);
+                        }
+                    } else {
+                        let k = sw.choices.iter().position(|c| c.1 == cur);
+                        let now = k.map(|k| ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), &sw.choices[k].0).to_string()).unwrap_or_else(|| format!("{}", cur));
+                        if big(ui, format!("{}: {}  ▶", label, now)).clicked() {
+                            *nav = Some(Some(Panel::Choice(sw.name.clone())));
+                        }
+                    }
+                }
+                if any_reset {
+                    ui.small(t("※ 変更するとリセットされます", "※ changing resets the machine"));
+                }
+                ui.separator();
+                let speed = match self.speed {
+                    Speed::X1 => t("等速", "Normal"),
+                    Speed::X2 => "×2",
+                    Speed::X4 => "×4",
+                    Speed::Max => t("最大", "Maximum"),
+                };
+                if big(ui, format!("{}: {}  ▶", t("速度", "Speed"), speed)).clicked() {
+                    *nav = Some(Some(Panel::Speed));
+                }
+                let tt = self.settings.tape_turbo.unwrap_or(true);
+                if pick(ui, tt, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
+                    acts.push(Action::TapeTurbo(!tt));
+                }
+                if big(ui, format!("{}  ▶", t("ゲームパッド", "Gamepad"))).clicked() {
+                    *nav = Some(Some(Panel::Gamepad));
+                }
+                if self.m.has_char_input() {
+                    let now = if self.char_input { t("文字", "characters") } else { t("位置", "positions") };
+                    if big(ui, format!("{}: {}  ▶", t("キー入力", "Keyboard input"), now)).clicked() {
+                        *nav = Some(Some(Panel::KeyInput));
                     }
                 }
             }
+            Panel::Choice(name) => {
+                let Some(sw) = self.m.switches().iter().find(|x| x.name == *name) else { return };
+                let (label, reset) = (ja_or(&sw.label_ja, &sw.label).to_string(), sw.reset);
+                let choices: Vec<(String, u32)> = sw
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (cl, cv))| (ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), cl).to_string(), *cv))
+                    .collect();
+                title(ui, &label);
+                let cur = self.m.switch_value(name).unwrap_or(0);
+                for (cl, cv) in choices {
+                    if pick(ui, cur == cv, &cl).clicked() {
+                        acts.push(Action::SetSwitch(name.clone(), cv));
+                        *nav = Some(Some(Panel::Settings));
+                    }
+                }
+                if reset {
+                    ui.small(t("変更するとリセットされます", "Changing resets the machine"));
+                }
+            }
+            Panel::Speed => {
+                title(ui, t("速度", "Speed"));
+                for (sp, l) in [(Speed::X1, t("等速", "Normal")), (Speed::X2, "×2"), (Speed::X4, "×4"), (Speed::Max, t("最大", "Maximum"))] {
+                    if pick(ui, self.speed == sp, l).clicked() {
+                        acts.push(Action::Speed(sp));
+                        *nav = Some(Some(Panel::Settings));
+                    }
+                }
+            }
+            Panel::Gamepad => {
+                title(ui, t("ゲームパッド", "Gamepad"));
+                if self.pad_slots.is_empty() {
+                    ui.label(t("(接続されていません)", "(none connected)"));
+                }
+                for pd in &self.pad_slots {
+                    let to = match (self.pad_mode, pd.port) {
+                        (PadMode::Joystick, Some(n)) => format!("{} {}", t("→ ジョイスティック", "→ joystick"), n + 1),
+                        (PadMode::Joystick, None) => t("(ボタンを押すと割り当て)", "(press a button to assign)").to_string(),
+                        _ => String::new(),
+                    };
+                    ui.label(format!("{} {}  [{}]", pd.name, to, pad_state_text(pd.cur)));
+                }
+                ui.separator();
+                if self.m.joysticks() > 0 && pick(ui, self.pad_mode == PadMode::Joystick, t("ジョイスティックとして", "As joystick")).clicked() {
+                    acts.push(Action::Gamepad(PadMode::Joystick));
+                }
+                for (i, g) in self.m.gamepad_keys().iter().enumerate() {
+                    let label = format!("{}: {}", t("キーボード", "Keyboard"), ja_or(&g.label_ja, &g.label));
+                    if pick(ui, self.pad_mode == PadMode::Keys(i), &label).clicked() {
+                        acts.push(Action::Gamepad(PadMode::Keys(i)));
+                    }
+                }
+                if pick(ui, self.pad_mode == PadMode::Off, t("使わない", "Off")).clicked() {
+                    acts.push(Action::Gamepad(PadMode::Off));
+                }
+                ui.separator();
+                if big(ui, t("ゲームパッドを探し直す", "Re-scan gamepads")).clicked() {
+                    acts.push(Action::RescanPads);
+                }
+            }
+            Panel::KeyInput => {
+                title(ui, t("キー入力", "Keyboard input"));
+                if pick(ui, self.char_input, t("文字 (ホストのキー配列どおり)", "Characters (host layout)")).clicked() {
+                    acts.push(Action::CharInput(true));
+                    *nav = Some(Some(Panel::Settings));
+                }
+                if pick(ui, !self.char_input, t("位置 (日本語キーボードの配置)", "Key positions (Japanese layout)")).clicked() {
+                    acts.push(Action::CharInput(false));
+                    *nav = Some(Some(Panel::Settings));
+                }
+                ui.small(t("文字: US 配列でも刻印どおりの記号が入る / 位置: ゲーム向き", "Characters: symbols as printed on your keys / positions: best for games"));
+            }
+            Panel::Display => {
+                title(ui, t("表示", "View"));
+                for (sc, l) in [(Scale::Smooth, t("なめらか", "Smooth")), (Scale::Sharp, t("くっきり", "Sharp")), (Scale::Integer, t("整数倍", "Integer"))] {
+                    if pick(ui, self.scale == sc, l).clicked() {
+                        acts.push(Action::Scale(sc));
+                    }
+                }
+                ui.separator();
+                ui.columns(3, |c| {
+                    for (i, k) in (1..=3).enumerate() {
+                        let w = c[i].available_width();
+                        if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(format!("×{}", k)).size(16.0))).clicked() {
+                            acts.push(Action::WindowSize(k));
+                        }
+                    }
+                });
+                if big(ui, t("全画面", "Fullscreen")).clicked() {
+                    acts.push(Action::Fullscreen);
+                    *nav = Some(None);
+                }
+                ui.separator();
+                ui.label(t("操作画面の大きさ", "Interface size"));
+                let zoom = self.settings.ui_scale.unwrap_or(1.0);
+                ui.columns(3, |c| {
+                    for (i, (z, l)) in [(1.0, t("標準", "Normal")), (1.25, t("大きめ", "Large")), (1.5, t("特大", "Huge"))].into_iter().enumerate() {
+                        let w = c[i].available_width();
+                        if c[i].add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(l).size(16.0)).selected((zoom - z).abs() < 0.01)).clicked() {
+                            acts.push(Action::UiScale(z));
+                        }
+                    }
+                });
+            }
+            Panel::Help => {
+                title(ui, &format!("emu {}", env!("CARGO_PKG_VERSION")));
+                if big(ui, t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
+                    self.about = true;
+                    *nav = Some(None);
+                }
+            }
         }
-        ui.separator();
-        ui.add_enabled_ui(st.loaded, |ui| {
-            if ui.add_enabled(st.modified, egui::Button::new(t("上書き保存", "Save"))).clicked() {
-                acts.push(Action::Save(s.clone()));
-            }
-            if ui.button(t("名前を付けて保存…", "Save as…")).clicked() {
-                acts.push(Action::SaveAsDialog(s.clone()));
-            }
-            if ui.button(t("取り出し", "Eject")).clicked() {
-                acts.push(Action::Eject(s.clone()));
-            }
-        });
+        if back && nav.is_none() {
+            *nav = Some(parent);
+        }
     }
 
     // ------------------------------------------------------------ window / GL
@@ -1793,3 +2022,89 @@ pub fn run(gui: Gui, backend: Option<&str>) -> Result<(), String> {
 
 #[allow(dead_code)]
 fn _assert_event_loop_type(_: EventLoop<()>) {}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    /// A GUI on the stock PC-8801FH (skipped without its ROMs), settings kept apart.
+    fn gui() -> Option<Gui> {
+        let dir = std::env::temp_dir().join(format!("emu-panel-test-{}", std::process::id()));
+        // SAFETY: the tests of this module set the same values
+        unsafe {
+            std::env::set_var("EMU_CONFIG_DIR", &dir);
+            std::env::set_var("EMU_DATA_DIR", dir.join("data"));
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../machines/pc8801fh.toml");
+        let m = crate::load_machine(&path).ok()?;
+        Some(Gui::new(m, path, vec![], None))
+    }
+
+    fn frame(g: &mut Gui, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| g.ui(ctx))
+    }
+
+    /// Where a text containing `want` is drawn.
+    fn find(out: &egui::FullOutput, want: &str) -> Option<egui::Pos2> {
+        fn walk(s: &egui::Shape, want: &str) -> Option<egui::Pos2> {
+            match s {
+                egui::Shape::Text(t) if t.galley.text().contains(want) => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                egui::Shape::Vec(v) => v.iter().find_map(|x| walk(x, want)),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|c| walk(&c.shape, want))
+    }
+
+    /// Is the text `want` drawn and not clipped away (scrolled out of a panel)?
+    fn visible(out: &egui::FullOutput, want: &str) -> bool {
+        fn walk(s: &egui::Shape, clip: egui::Rect, want: &str) -> bool {
+            match s {
+                egui::Shape::Text(t) if t.galley.text().contains(want) => clip.contains_rect(t.galley.rect.translate(t.pos.to_vec2())),
+                egui::Shape::Vec(v) => v.iter().any(|x| walk(x, clip, want)),
+                _ => false,
+            }
+        }
+        out.shapes.iter().any(|c| walk(&c.shape, c.clip_rect, want))
+    }
+
+    /// Tap the text `want` like a finger or a mouse would.
+    fn tap(g: &mut Gui, ctx: &egui::Context, want: &str) {
+        let out = frame(g, ctx, vec![]);
+        let pos = find(&out, want).unwrap_or_else(|| panic!("'{}' is not on screen (panel {:?})", want, g.panel));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(g, ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(g, ctx, vec![button(true)]);
+        frame(g, ctx, vec![button(false)]);
+        frame(g, ctx, vec![]);
+    }
+
+    #[test]
+    fn panels_lead_to_their_pages() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "Media");
+        assert_eq!(g.panel, Some(Panel::Media));
+        tap(&mut g, &ctx, "Data recorder:");
+        assert!(matches!(g.panel, Some(Panel::Slot(_))), "media slot did not open: {:?}", g.panel);
+        // a taller page than the one before shows in full when the window has room
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(visible(&out, "Eject"), "the slot panel is cut short");
+        tap(&mut g, &ctx, "Back");
+        assert_eq!(g.panel, Some(Panel::Media));
+        tap(&mut g, &ctx, "Settings");
+        assert_eq!(g.panel, Some(Panel::Settings));
+        tap(&mut g, &ctx, "CPU clock:");
+        assert!(matches!(g.panel, Some(Panel::Choice(_))), "switch choices did not open: {:?}", g.panel);
+        tap(&mut g, &ctx, "System");
+        assert_eq!(g.panel, Some(Panel::System));
+        tap(&mut g, &ctx, "Machine");
+        assert_eq!(g.panel, Some(Panel::Machines));
+    }
+}

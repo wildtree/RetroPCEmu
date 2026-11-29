@@ -33,6 +33,8 @@ pub struct Settings {
     pub key_input: Option<String>,
     /// Run at full speed while a tape is moving (default on).
     pub tape_turbo: Option<bool>,
+    /// Size of the interface (toolbar, panels, dialogs): 1.0, 1.25, 1.5
+    pub ui_scale: Option<f32>,
     /// Where the GUI writes its messages: a file (relative: inside the settings
     /// folder), or "" for nowhere. Unset: `emu.log` there when started without a
     /// terminal (Windows), else the terminal.
