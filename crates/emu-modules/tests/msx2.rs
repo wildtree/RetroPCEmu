@@ -175,6 +175,54 @@ fn msx2_disk_format_save_and_load() {
 }
 
 #[test]
+fn msx2_boots_autoexec_from_disk() {
+    let Some(mut m) = booted() else { return };
+    m.media_command("fdd0", MediaCmd::NewBlank).unwrap();
+    type_text(&mut m, "CALL FORMAT\n");
+    m.run_for(SEC);
+    type_text(&mut m, "A");
+    m.run_for(SEC);
+    type_text(&mut m, "2");
+    m.run_for(SEC);
+    type_text(&mut m, " ");
+    m.run_for(40 * SEC);
+    type_text(&mut m, "10 PRINT 6*9\nSAVE\"AUTOEXEC.BAS\"\n");
+    m.run_for(3 * SEC);
+    let image = m.eject_media("fdd0").expect("written disk comes back");
+    // as a raw .dsk image (720KB) in a fresh machine, from power-on and after a reset
+    let Some(mut m) = machine() else { return };
+    let raw = raw_dsk(&image);
+    assert_eq!(raw.len(), 737_280);
+    m.insert_media("fdd0", raw, "boot.dsk").unwrap();
+    m.reset();
+    m.run_for(15 * SEC);
+    let s = screen(&m);
+    eprintln!("{}\n{}", s, m.debug_state("fdc").unwrap());
+    assert!(s.contains(" 54 "), "AUTOEXEC.BAS did not run:\n{}", s);
+}
+
+/// A D88 image of an MSX 2DD disk as a raw sector dump (80 x 2 x 9 x 512).
+fn raw_dsk(d88: &[u8]) -> Vec<u8> {
+    let rd32 = |o: usize| u32::from_le_bytes([d88[o], d88[o + 1], d88[o + 2], d88[o + 3]]) as usize;
+    let mut out = vec![0u8; 737_280];
+    for t in 0..160 {
+        let mut p = rd32(0x20 + t * 4);
+        if p == 0 {
+            continue;
+        }
+        let n = u16::from_le_bytes([d88[p + 4], d88[p + 5]]) as usize;
+        for _ in 0..n {
+            let (c, h, r) = (d88[p] as usize, d88[p + 1] as usize, d88[p + 2] as usize);
+            let len = u16::from_le_bytes([d88[p + 14], d88[p + 15]]) as usize;
+            let at = ((c * 2 + h) * 9 + r - 1) * 512;
+            out[at..at + 512].copy_from_slice(&d88[p + 16..p + 16 + 512.min(len)]);
+            p += 16 + len;
+        }
+    }
+    out
+}
+
+#[test]
 fn msx2_tape_save_and_load() {
     let Some(mut m) = booted() else { return };
     m.media_command("tape", MediaCmd::NewBlank).unwrap();
