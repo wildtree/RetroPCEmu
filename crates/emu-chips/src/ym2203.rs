@@ -10,6 +10,9 @@ use emu_core::audio::StreamId;
 use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, Time};
 use std::sync::OnceLock;
 
+/// The YM2608 (OPNA) shares the FM operators and the SSG with this chip.
+pub mod opna;
+
 struct Tables {
     sin: [u16; 256],
     exp: [u16; 256],
@@ -77,6 +80,9 @@ struct Op {
     eg: Eg,
     key: bool,
     kc: u8,
+    /// OPNA: amplitude modulation on (AM-ON) and the LFO's attenuation now
+    am: bool,
+    am_att: i32,
 }
 
 impl Op {
@@ -164,7 +170,7 @@ impl Op {
     }
     #[inline]
     fn output(&self, modulation: i32) -> i32 {
-        let att = (self.env + ((self.tl as i32) << 3)).min(1023);
+        let att = (self.env + ((self.tl as i32) << 3) + self.am_att).min(1023);
         if att >= 1023 {
             return 0;
         }

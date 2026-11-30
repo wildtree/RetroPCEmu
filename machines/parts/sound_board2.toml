@@ -1,0 +1,44 @@
+# NEC PC-8801-23 Sound Board II (YM2608 OPNA) as a sub-assembly.
+#
+# Ports A8h (address / status 0), A9h (data), AAh (extended address / status 1),
+# ABh (extended data). 256KB of ADPCM RAM. The PC-8801FA/MA have the same chip built
+# in at 44h-47h instead of the OPN.
+#
+# Use from a machine definition:
+#   [[module]]
+#   file = "parts/sound_board2.toml"
+#   prefix = "sb2"
+#   connect = { host_io = "main_io", connected = "sound_board2", irq = "sb2_irq" }
+#
+#   host_io    the machine's I/O space
+#   connected  non-zero while the board is fitted (a [[switch]] of the machine)
+#   irq        the board's interrupt (the sound interrupt, INT4, of the PC-8801)
+#
+# ROM (optional, from the machine's ROM folder): ym2608_adpcm_rom.bin, the chip's
+# 8KB rhythm ROM; or 2608_bd.wav, 2608_sd.wav, 2608_top.wav, 2608_hh.wav,
+# 2608_tom.wav, 2608_rim.wav. Without them the rhythm section is silent.
+
+[clock.opna]
+hz = 7987200
+
+[[region]]
+name = "adpcm"
+size = 0x40000
+
+[[region]]
+name = "rhythm"
+size = 0x2000
+file = "ym2608_adpcm_rom.bin"
+optional = true
+fill = 0xFF
+
+[[device]]
+name = "opna"
+type = "ym2608"
+clock = "opna"
+ram = "adpcm"
+rhythm = "rhythm"
+rhythm_wav = ["2608_bd.wav", "2608_sd.wav", "2608_top.wav", "2608_hh.wav", "2608_tom.wav", "2608_rim.wav"]
+io = { space = "host_io", base = 0xA8 }
+inputs = { connected = "connected" }
+outputs = { irq = "irq" }

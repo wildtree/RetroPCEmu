@@ -14,8 +14,9 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク、MZ-1E05 フロッピー (スイッチ)。キー配列は MZ-700 のもの) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
-| `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
+| `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
+| `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml` | キー配列 |
@@ -318,7 +319,7 @@ layers = [                      # 奥から手前へ
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
-| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も) | `drives`, `slot_prefix`, `byte_us`, `gap3`; in: `tc` (立ち上がりでターミナルカウント); out: `int` |
+| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も) | `drives`, `slot_prefix`, `byte_us`, `gap3`; in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる); out: `int` |
 | `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
@@ -336,6 +337,7 @@ layers = [                      # 奥から手前へ
 | `msx_kanji` | MSX の漢字 ROM (D8h〜DBh: 第 1 水準・第 2 水準) | `region` |
 | `msx_tape` | MSX のカセット (.cas を 1200 ボーの FSK にする。録音は波形から .cas に戻す) | in: `motor`, `wdata`; out: `rdata` |
 | `rom_ports` | I/O レジスタを含む ROM のページ (ディスク ROM の末尾の FDC など)。`ports` の範囲はオフセットをポート番号として `iospace` へ、それ以外は `region` を読む | `region`, `offset`, `iospace`, `ports = [最初, 最後]` |
+| `ym2608` | OPNA (FM 6ch + SSG + リズム + ADPCM)。レジスタ 0 アドレス / ステータス 0, 1 データ, 2 拡張アドレス / ステータス 1, 3 拡張データ。内部で 2 分周 (8MHz で YM2203 の 4MHz と同じ速さ) | `ram` (ADPCM 用リージョン), `rhythm` (8KB のリズム ROM のリージョン、任意), `rhythm_wav` (ROM の代わりの WAV 6 つ: BD SD TOP HH TOM RIM), `fm_volume`, `ssg_volume`, `rhythm_volume`, `adpcm_volume`; in: `porta`, `portb`, `connected` (0 = 取り付けていない); out: `irq`, `porta_out`, `portb_out` |
 | `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |

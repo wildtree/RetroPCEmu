@@ -3,7 +3,9 @@
 //! regs:    0 = main status (r), 1 = data (r/w), 2 = terminal count (r or w pulses TC),
 //!          3 = motor control (w: bit n = drive n motor)
 //! inputs:  tc (terminal count on its rising edge, for controllers that pulse it
-//!          through a register bit)
+//!          through a register bit), hd_mode (when connected: bit n = 1 puts drive n
+//!          in 2HD mode, 0 in 2D/2DD mode; a disk of the other density is not read
+//!          (no address mark), and FORMAT records the density in the image)
 //! outputs: int
 //! params:  drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
 //!          sector_gap_us (100), gap3 (32: gap after each data field when a read runs past
@@ -79,6 +81,7 @@ pub struct Upd765 {
     gap_time: Time,
     gap3: usize,
     int: bool,
+    hd_mode: Option<SigId>,
 }
 
 const EV_BYTE: u32 = 0;
@@ -134,6 +137,7 @@ impl Upd765 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let n = bc.int("drives", 2).clamp(1, 4) as usize;
         bc.input_listen("tc", 0, 0);
+        let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
         let mut drives = vec![];
         for _ in 0..n {
             drives.push(Drive::default());
@@ -170,6 +174,7 @@ impl Upd765 {
             gap_time: (bc.float("sector_gap_us", 100.0) * US as f64) as Time,
             gap3: bc.int("gap3", 32) as usize,
             int: false,
+            hd_mode,
         })
     }
 
@@ -180,6 +185,20 @@ impl Upd765 {
 
     fn ready(&self, us: usize) -> bool {
         self.drives.get(us).is_some_and(|d| d.disk().is_some())
+    }
+
+    /// The drive's mode (2HD or not) when the machine sets one.
+    fn drive_hd(&self, us: usize, ctx: &Ctx) -> Option<bool> {
+        self.hd_mode.map(|s| ctx.signal(s) >> us & 1 != 0)
+    }
+
+    /// The drive can read the inserted disk: it is a 2HD disk in a 2HD drive, or
+    /// a 2D/2DD one in a 2D/2DD drive.
+    fn density_ok(&self, us: usize, ctx: &Ctx) -> bool {
+        match (self.drive_hd(us, ctx), self.drives.get(us).and_then(|d| d.disk())) {
+            (Some(hd), Some(d)) => (d.media == 0x20) == hd,
+            _ => true,
+        }
     }
 
     fn st0_base(&self) -> u8 {
@@ -257,6 +276,11 @@ impl Upd765 {
     }
 
     fn load_sector(&mut self, write: bool, ctx: &mut Ctx) {
+        if !self.density_ok(self.us, ctx) {
+            self.st1 |= 0x01;
+            self.rw_result(0x40, ctx);
+            return;
+        }
         let found = match self.diag_pos {
             Some(p) => {
                 let t = self.track_index();
@@ -491,6 +515,11 @@ impl Upd765 {
                     self.rw_result(0x48, ctx);
                     return;
                 }
+                if !self.density_ok(us, ctx) {
+                    self.st1 = 0x01;
+                    self.rw_result(0x40, ctx);
+                    return;
+                }
                 let t = self.track_index();
                 let mf = self.cmd[0] & 0x40 != 0;
                 let drive = &mut self.drives[us];
@@ -543,6 +572,16 @@ impl Upd765 {
     }
 
     fn format_done(&mut self, ctx: &mut Ctx) {
+        // the drive's mode decides what kind of disk this becomes
+        if let Some(hd) = self.drive_hd(self.us, ctx) {
+            if let Some(d) = self.drives[self.us].disk_mut() {
+                if hd {
+                    d.media = 0x20;
+                } else if d.media == 0x20 {
+                    d.media = 0x00;
+                }
+            }
+        }
         let n = self.cmd[2];
         let fill = self.cmd[5];
         let mf = self.cmd[0] & 0x40 != 0;

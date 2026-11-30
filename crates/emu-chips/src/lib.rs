@@ -37,6 +37,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("upd765", "NEC uPD765A floppy disk controller with D88 drives", |bc| Ok(Box::new(upd765::Upd765::new(bc)?)));
     reg.add("mb8877", "Fujitsu MB8877/MB8876 (WD1793 family) floppy disk controller with D88 drives", |bc| Ok(Box::new(mb8877::Mb8877::new(bc)?)));
     reg.add("upd1990", "NEC uPD1990A calendar clock", |bc| Ok(Box::new(upd1990::Upd1990::new(bc)?)));
+    reg.add("ym2608", "Yamaha YM2608 OPNA (FM 6ch, SSG, rhythm, ADPCM)", |bc| Ok(Box::new(ym2203::opna::Ym2608::new(bc)?)));
     reg.add("ym2203", "Yamaha YM2203 OPN (FM + SSG)", |bc| Ok(Box::new(ym2203::Ym2203::new(bc)?)));
     reg.add("priority_intc", "Priority interrupt controller (i8214 style)", |bc| Ok(Box::new(misc::PriorityIntc::new(bc)?)));
     reg.add("periodic", "Periodic pulse generator", |bc| Ok(Box::new(misc::Periodic::new(bc)?)));

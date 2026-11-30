@@ -1116,3 +1116,21 @@ fn mz1500_writes_a_floppy_sector() {
     let data = &img[off + 16..off + 16 + 256];
     assert!(data.iter().enumerate().all(|(i, &b)| b == i as u8), "sector data {:02X?}", &data[..8]);
 }
+
+#[test]
+fn pc8801_sound_board2_switch() {
+    let Some(mut m) = machine() else { return };
+    m.run_for(100 * MS);
+    m.io_write("main_io", 0xA8, 0xFF);
+    assert_eq!(m.io_read("main_io", 0xA9), Some(0xFF), "no board by default");
+    m.set_switch("sound_board2", 1).unwrap();
+    m.io_write("main_io", 0xA8, 0xFF);
+    assert_eq!(m.io_read("main_io", 0xA9), Some(0x01), "YM2608 ID at A9h");
+    // its timer interrupt reaches the sound interrupt (level 4)
+    m.io_write("main_io", 0xA8, 0x26);
+    m.io_write("main_io", 0xA9, 0xF0);
+    m.io_write("main_io", 0xA8, 0x27);
+    m.io_write("main_io", 0xA9, 0x2A);
+    m.run_for(10 * MS);
+    assert_eq!(m.signal_value("sb2_irq"), Some(1));
+}

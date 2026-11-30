@@ -31,6 +31,20 @@ file = "parts/pcg.toml"
 prefix = "pcg"
 connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
 
+# Sound Board II (YM2608 OPNA at A8h-ABh), machines/parts/sound_board2.toml
+[[module]]
+file = "parts/sound_board2.toml"
+prefix = "sb2"
+connect = { host_io = "main_io", connected = "sound_board2", irq = "sb2_irq" }
+
+[[switch]]
+name = "sound_board2"
+label = "Sound Board II"
+label_ja = "サウンドボード II"
+group = "Expansion"
+default = 0
+choices = [{ label = "None", label_ja = "なし", value = 0 }, { label = "PC-8801-23 (OPNA)", value = 1 }]
+
 [[switch]]
 name = "pcg_model"
 label = "PCG"
@@ -523,7 +537,7 @@ name = "intc"
 type = "priority_intc"
 io = { space = "main_io", base = 0xE4 }
 vector_step = 2
-inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", req4 = "opn_irq", mask = "int_mask" }
+inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", req4 = "opn_irq || sb2_irq", mask = "int_mask" }
 outputs = { int = "main_int" }
 
 [[device]]

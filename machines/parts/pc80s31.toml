@@ -11,7 +11,8 @@
 #
 # Inside the host every name below appears as "disk.<name>" (e.g. device "disk.fdc",
 # media slots fdd0/fdd1). Only `host_io` is connected to the outside.
-# ROM: disk.rom (2KB) from the host machine's rom_dir.
+# ROM: disk.rom (2KB) from the host machine's rom_dir. With the disk ROM of a
+# PC-8801MH/MA the drives also read and write 2HD disks (port F4h below).
 
 [[region]]
 name = "rom"
@@ -74,11 +75,23 @@ io = { space = "io", base = 0xFC }
 inputs = { pa = "host_pb", pb = "host_pa", pc = "to_unit_pc" }
 outputs = { pa = "unit_pa", pb = "unit_pb", pc = "unit_pc" }
 
+# Drive mode (PC-8801MH/MA: drives that also take 2HD disks): port F4h bit n = 1 puts
+# drive n in 2HD mode. The 2D units (PC-8001, PC-8801FH) never write it, so their
+# drives stay in 2D mode and do not read 2HD disks.
+[[latch]]
+name = "drive_mode"
+
+[[io]]
+space = "io"
+port = 0xF4
+write = "drive_mode"
+
 [[device]]
 name = "fdc"
 type = "upd765"
 drives = 2
 slot_prefix = "fdd"
+inputs = { hd_mode = "drive_mode & 3" }
 io = [
   { space = "io", base = 0xFA, reg = 0, count = 2 },
   { space = "io", base = 0xF8, reg = 2, count = 1, dir = "r" },   # read F8: terminal count
