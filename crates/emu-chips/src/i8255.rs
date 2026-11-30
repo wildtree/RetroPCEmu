@@ -1,9 +1,11 @@
 //! Intel 8255 PPI (mode 0).
 //!
 //! inputs:  pa, pb, pc   (values seen on pins configured as inputs)
-//! outputs: pa, pb, pc   (output latches; 0xFF on pins configured as inputs)
+//! outputs: pa, pb, pc   (output latches; `idle` on pins configured as inputs)
 //! params:  sync = "none" | "write" | "rw"  – yield the CPU slice on access so another
 //!          CPU on the other side of the PPI catches up (default "rw").
+//!          idle (0xFF) – what the outputs show while their pins are inputs (after
+//!          reset): 0xFF pulled up, 0x00 pulled down
 
 use emu_core::{BuildCtx, Ctx, Device, SigId};
 
@@ -20,6 +22,7 @@ pub struct I8255 {
     out_c: SigId,
     sync_w: bool,
     sync_r: bool,
+    idle: u8,
 }
 
 impl I8255 {
@@ -38,14 +41,15 @@ impl I8255 {
             out_c: bc.output("pc"),
             sync_w: sync.contains('w'),
             sync_r: sync.contains('r'),
+            idle: bc.int("idle", 0xFF) as u8,
         })
     }
 
     fn update(&self, ctx: &mut Ctx) {
-        let a = if self.ctrl & 0x10 != 0 { 0xFF } else { self.pa };
-        let b = if self.ctrl & 0x02 != 0 { 0xFF } else { self.pb };
-        let hi = if self.ctrl & 0x08 != 0 { 0xF0 } else { self.pc & 0xF0 };
-        let lo = if self.ctrl & 0x01 != 0 { 0x0F } else { self.pc & 0x0F };
+        let a = if self.ctrl & 0x10 != 0 { self.idle } else { self.pa };
+        let b = if self.ctrl & 0x02 != 0 { self.idle } else { self.pb };
+        let hi = if self.ctrl & 0x08 != 0 { self.idle & 0xF0 } else { self.pc & 0xF0 };
+        let lo = if self.ctrl & 0x01 != 0 { self.idle & 0x0F } else { self.pc & 0x0F };
         ctx.set_signal(self.out_a, a as u32);
         ctx.set_signal(self.out_b, b as u32);
         ctx.set_signal(self.out_c, (hi | lo) as u32);

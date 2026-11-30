@@ -2,6 +2,8 @@
 //!
 //! regs:    0 = main status (r), 1 = data (r/w), 2 = terminal count (r or w pulses TC),
 //!          3 = motor control (w: bit n = drive n motor)
+//! inputs:  tc (terminal count on its rising edge, for controllers that pulse it
+//!          through a register bit)
 //! outputs: int
 //! params:  drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
 //!          sector_gap_us (100), gap3 (32: gap after each data field when a read runs past
@@ -131,6 +133,7 @@ fn raw_track_from(secs: &[crate::d88::Sector], si: usize, len: usize, gap3: usiz
 impl Upd765 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let n = bc.int("drives", 2).clamp(1, 4) as usize;
+        bc.input_listen("tc", 0, 0);
         let mut drives = vec![];
         for _ in 0..n {
             drives.push(Drive::default());
@@ -595,6 +598,11 @@ impl Upd765 {
 }
 
 impl Device for Upd765 {
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input == 0 && value != 0 {
+            self.terminal_count(ctx);
+        }
+    }
     fn reset(&mut self, ctx: &mut Ctx) {
         self.phase = Phase::Idle;
         self.result.clear();
@@ -697,7 +705,7 @@ impl Device for Upd765 {
         (0..self.drives.len()).map(|i| format!("{}{}", self.prefix, i)).collect()
     }
     fn media_info(&self, slot: usize) -> MediaInfo {
-        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into()] }
+        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into(), "dsk".into()] }
     }
     fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, _ctx: &mut Ctx) -> Result<(), String> {
         let raw = Disk::parse_d88(&data).is_err();

@@ -1,0 +1,148 @@
+# MSX keyboard matrix (Japanese JIS layout): host key (W3C KeyboardEvent.code) ->
+# [row, bit] or a list of positions pressed together. Laid out for a Japanese
+# 106/109 keyboard. Rows are selected by PPI port C bits 0-3 and read on port B.
+
+[keys]
+# row 0-1: digits and symbols
+Digit0 = [0, 0]
+Digit1 = [0, 1]
+Digit2 = [0, 2]
+Digit3 = [0, 3]
+Digit4 = [0, 4]
+Digit5 = [0, 5]
+Digit6 = [0, 6]
+Digit7 = [0, 7]
+Digit8 = [1, 0]
+Digit9 = [1, 1]
+Minus = [1, 2]
+Equal = [1, 3]         # ^
+IntlYen = [1, 4]       # ¥
+BracketLeft = [1, 5]   # @
+BracketRight = [1, 6]  # [
+Semicolon = [1, 7]
+
+# row 2-5: symbols and letters
+Quote = [2, 0]         # :
+Backslash = [2, 1]     # ]  (JIS layout)
+Comma = [2, 2]
+Period = [2, 3]
+Slash = [2, 4]
+IntlRo = [2, 5]        # _
+KeyA = [2, 6]
+KeyB = [2, 7]
+KeyC = [3, 0]
+KeyD = [3, 1]
+KeyE = [3, 2]
+KeyF = [3, 3]
+KeyG = [3, 4]
+KeyH = [3, 5]
+KeyI = [3, 6]
+KeyJ = [3, 7]
+KeyK = [4, 0]
+KeyL = [4, 1]
+KeyM = [4, 2]
+KeyN = [4, 3]
+KeyO = [4, 4]
+KeyP = [4, 5]
+KeyQ = [4, 6]
+KeyR = [4, 7]
+KeyS = [5, 0]
+KeyT = [5, 1]
+KeyU = [5, 2]
+KeyV = [5, 3]
+KeyW = [5, 4]
+KeyX = [5, 5]
+KeyY = [5, 6]
+KeyZ = [5, 7]
+
+# row 6: modifiers, F1-F3
+ShiftLeft = [6, 0]
+ShiftRight = [6, 0]
+ControlLeft = [6, 1]
+ControlRight = [6, 1]
+AltLeft = [6, 2]       # GRAPH
+CapsLock = [6, 3]
+KanaMode = [6, 4]      # かな
+AltRight = [6, 4]
+F1 = [6, 5]
+F2 = [6, 6]
+F3 = [6, 7]
+
+# row 7
+F4 = [7, 0]
+F5 = [7, 1]
+Escape = [7, 2]
+Tab = [7, 3]
+Pause = [7, 4]         # STOP
+F9 = [7, 4]
+Backspace = [7, 5]
+End = [7, 6]           # SELECT
+F8 = [7, 6]
+Enter = [7, 7]
+NumpadEnter = [7, 7]
+
+# row 8: space, editing, cursor
+Space = [8, 0]
+Home = [8, 1]          # HOME / CLS
+Insert = [8, 2]
+Delete = [8, 3]
+ArrowLeft = [8, 4]
+ArrowUp = [8, 5]
+ArrowDown = [8, 6]
+ArrowRight = [8, 7]
+
+# row 9-10: ten-key
+NumpadMultiply = [9, 0]
+NumpadAdd = [9, 1]
+NumpadDivide = [9, 2]
+Numpad0 = [9, 3]
+Numpad1 = [9, 4]
+Numpad2 = [9, 5]
+Numpad3 = [9, 6]
+Numpad4 = [9, 7]
+Numpad5 = [10, 0]
+Numpad6 = [10, 1]
+Numpad7 = [10, 2]
+Numpad8 = [10, 3]
+Numpad9 = [10, 4]
+NumpadSubtract = [10, 5]
+NumpadComma = [10, 6]
+NumpadDecimal = [10, 7]
+
+# Character input (menu 設定 > キー入力 > 文字): the character the host keyboard
+# produced -> key of this keyboard. "Shift+" presses SHIFT with it; without it
+# SHIFT is released while the key is held. Letters, digits and space go by position.
+[chars]
+"!" = "Shift+Digit1"
+'"' = "Shift+Digit2"
+"#" = "Shift+Digit3"
+"$" = "Shift+Digit4"
+"%" = "Shift+Digit5"
+"&" = "Shift+Digit6"
+"'" = "Shift+Digit7"
+"(" = "Shift+Digit8"
+")" = "Shift+Digit9"
+"-" = "Minus"
+"=" = "Shift+Minus"
+"^" = "Equal"
+"~" = "Shift+Equal"
+'\' = "IntlYen"        # the MSX shows 5Ch as ¥
+"¥" = "IntlYen"
+"|" = "Shift+IntlYen"
+"@" = "BracketLeft"
+"`" = "Shift+BracketLeft"
+"[" = "BracketRight"
+"{" = "Shift+BracketRight"
+"]" = "Backslash"
+"}" = "Shift+Backslash"
+";" = "Semicolon"
+"+" = "Shift+Semicolon"
+":" = "Quote"
+"*" = "Shift+Quote"
+"," = "Comma"
+"<" = "Shift+Comma"
+"." = "Period"
+">" = "Shift+Period"
+"/" = "Slash"
+"?" = "Shift+Slash"
+"_" = "Shift+IntlRo"

@@ -13,12 +13,13 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `mz700.toml` | Sharp MZ-700 |
 | `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク、MZ-1E05 フロッピー (スイッチ)。キー配列は MZ-700 のもの) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
+| `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
-| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml` | キー配列 |
-| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml` | 画面キーボード (タッチパネル用) |
+| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml` | キー配列 |
+| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
 ```
@@ -193,6 +194,8 @@ ROM ファイルは、データ置き場の `<機種名>/ROM`、定義の `rom_d
 `*.rom` と、`*.asm` をビルド時にアセンブルしたもの。`roms/x/y.asm` は `roms/x/y.rom` として見える) の
 順に探します。
 `machines/roms/` のソースは `emu-asm` の書式 (crates/emu-asm/src/lib.rs の先頭) で書きます。
+`file = "roms/msx2/opll.rom"` のように `machines/` からのパスで書くと、`rom_dir` がどこでも内蔵のものを指します
+(利用者の ROM の置き場所を `rom_dir` に残したまま、内蔵の ROM も使うとき)。
 
 ### `[[space]]` / `[[iospace]]`
 ```toml
@@ -308,14 +311,14 @@ layers = [                      # 奥から手前へ
 | type | 内容 | 主なパラメータ / ピン |
 |---|---|---|
 | `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi`, `m1_wait` (式で M1 ウェイト。指定すると `m1_wait` 値より優先) |
-| `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync` |
+| `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync`, `idle` (入力に設定されている間の出力の値。既定 0xFF、0 ならプルダウン) |
 | `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
 | `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
 | `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
-| `upd765` | FDC + D88 ドライブ | `drives`, `slot_prefix`, `byte_us`, `gap3`; out: `int` |
+| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も) | `drives`, `slot_prefix`, `byte_us`, `gap3`; in: `tc` (立ち上がりでターミナルカウント); out: `int` |
 | `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
@@ -324,6 +327,15 @@ layers = [                      # 奥から手前へ
 | `sn76489` | SN76489 (矩形波 3ch + ノイズ)。1 つの部品に複数のチップを持てる: レジスタ 0 はすべてのチップ、1 から順に各チップへ書く | `chips`, `pan` (チップごとの左右 -1〜1); クロックは部品の `clock` |
 | `z80pio` | Z80 PIO (モード 0/1/3、モード 3 の AND/OR 割り込み、モード 2 のベクタ)。CPU の `int_ack` に指定する。ハンドシェイク線は無し | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御; in: `pa`, `pb`; out: `pa_out`, `pb_out`, `int` |
 | `quickdisk` | シャープのクイックディスクと、それを動かす Z80 SIO (チャネル A の bisync 受信・送信、B の DTR/DCD)。`.qdf` / `.mzt` | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御 |
+| `ay8910` | AY-3-8910 / YM2149 (矩形波 3ch + ノイズ + エンベロープ、I/O ポート 2 つ)。レジスタ 0 アドレス, 1 データ書き込み, 2 データ読み出し | in: `porta`, `portb` (入力に設定したポートで読める値); out: `porta_out`, `portb_out`; クロックは部品の `clock` |
+| `ym2413` | YM2413 OPLL (FM 9ch / 6ch + リズム 5 音、内蔵音色 15 + ユーザー音色)。レジスタ 0 アドレス, 1 データ | クロックは部品の `clock` (3.58MHz) |
+| `tms9918a`, `v9938`, `v9958` | VDP (MSX / MSX2 / MSX2+)。レジスタ 0 VRAM データ, 1 ステータス / 制御, 2 パレット, 3 間接レジスタ (V99x8)。全画面モード、スプライト (モード 1・2)、V99x8 のコマンド、V9958 の YJK と横スクロール。レイヤーは 544x240 | `vram_kb`; out: `int`, `vsync` (screen の `vsync` へ); クロックはマスタークロック (21.477MHz) |
+| `rp5c01` | RP5C01 時計 + RAM (4 ビット x 13 x 2 ブロック)。レジスタ 0 番号, 1 データ | `utc_offset_hours` |
+| `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
+| `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |
+| `msx_kanji` | MSX の漢字 ROM (D8h〜DBh: 第 1 水準・第 2 水準) | `region` |
+| `msx_tape` | MSX のカセット (.cas を 1200 ボーの FSK にする。録音は波形から .cas に戻す) | in: `motor`, `wdata`; out: `rdata` |
+| `rom_ports` | I/O レジスタを含む ROM のページ (ディスク ROM の末尾の FDC など)。`ports` の範囲はオフセットをポート番号として `iospace` へ、それ以外は `region` を読む | `region`, `offset`, `iospace`, `ports = [最初, 最後]` |
 | `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |

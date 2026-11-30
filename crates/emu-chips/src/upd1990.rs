@@ -32,7 +32,7 @@ pub struct Upd1990 {
     cmdreg: u8,
 }
 
-fn host_unix_time() -> i64 {
+pub(crate) fn host_unix_time() -> i64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -44,7 +44,7 @@ fn host_unix_time() -> i64 {
 }
 
 /// The host's local time-zone offset from UTC in seconds.
-fn host_utc_offset() -> i64 {
+pub(crate) fn host_utc_offset() -> i64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use chrono::Offset;
@@ -65,7 +65,7 @@ fn from_bcd(v: u64) -> i64 {
 }
 
 /// days since 1970-01-01 -> (y, m, d)
-fn civil(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -78,7 +78,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

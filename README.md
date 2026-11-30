@@ -11,6 +11,7 @@
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
+| MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込み、PC-6031 ディスク (起動・SAVE/LOAD)、拡張 ROM カートリッジ (EXAS コンパイラ、GAME コンパイラ等)、戦士のカートリッジ (XeGrader 体験版) を確認 |
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
@@ -26,8 +27,9 @@ crates/
                 クロックドメイン, 音声ミキサ, 定義ファイルとモジュールの読み込み。GUI 非依存。
   emu-z80       Z80 CPU
   emu-chips     汎用チップ: i8255, i8253, i8251, i8257, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
-                YM2203, SN76489, Z80 PIO, 割込みコントローラ, キーマトリクス, ジョイスティック,
-                漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み),
+                YM2203, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
+                割込みコントローラ, キーマトリクス, ジョイスティック,
+                漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
                 テープ, PCG-8100/8200/8800, PC-6001 サブ CPU・画面,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
@@ -174,6 +176,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-8801FH-IPL | なし (本体・ディスクユニットの ROM、文字フォント、漢字 ROM はすべて内蔵) |
 | MZ-700 | ipl.rom, font.rom |
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
+| MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 
 PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
@@ -302,6 +305,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 | PC-8001 / PC-8801 | `.cmt` (生データ), `.t88` | 8251 経由。ポート 30h のモーター/速度設定に従って 600/1200bps で送る。`CSAVE` / `SAVE "CAS:…"` は録音して `.cmt` で保存 |
 | MZ-700 / MZ-1500 | `.mzt`, `.mzf`, `.m12` | MZ 形式のパルス列を生成して 8255 PC5 へ。モニタの `L` で読み込み。録音は PC1 に書かれるパルス幅を測って MZF に戻す |
 | PC-6001mkII | `.p6`, `.cas` | サブ CPU がバイト単位で渡す (600/1200bps)。`CLOAD` で読み込み、`CSAVE` で録音 |
+| MSX2 | `.cas` | 1200 ボーの FSK (1200Hz / 2400Hz) を作って PSG ポート A bit 7 へ。BIOS がそのまま読む。録音は PPI ポート C bit 5 の波形から `.cas` に戻す (1200 / 2400 ボーとも) |
 
 #### MZ-1500 のクイックディスク
 * 「メディア → クイックディスク」で `.qdf` (クイックディスクの生データ。`-QD format-` で始まる 81,936 バイト) か
@@ -327,6 +331,27 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   (実物から吸い出したイメージとは表裏が逆になる可能性があります。確認できていません)。
 * 読み書き・フォーマット (write track) に対応。データは前のバイトがプログラムに渡るまで待つので、
   取りこぼし (lost data) は起きません。
+
+#### MSX2
+* スロット構成: 0 = MAIN-ROM、1 = カートリッジ 1、2 = カートリッジ 2、3 は拡張スロット
+  (3-0 = メモリマッパー付き RAM、3-1 = SUB-ROM、3-2 = DISK-ROM、3-3 = MSX-MUSIC)。RAM は
+  「設定 → メイン RAM」で 64KB / 128KB (既定) / 256KB / 512KB (変えるとリセット)。
+* キー: GRAPH = 左 Alt、かな = カタカナ/ひらがなキーか右 Alt、STOP = Pause か F9、SELECT = End か F8、
+  HOME/CLS = Home、INS / DEL = Insert / Delete。F12 はリセット。日本語 (JIS) 配列で、
+  US 配列のキーボードでは「設定 > キー入力 > 文字」で記号が打てます。
+* カートリッジ: 「メディア → Cartridge slot 1 / 2」で `.rom` などを挿し、リセットします (`carta` / `cartb`)。
+  64KB までは普通の ROM (先頭の "AB" ヘッダから置き場所を決める)、それより大きいものはメガ ROM として
+  バンク切り替えの方式を中身から推定します (ASCII 8KB / ASCII 16KB / コナミ / コナミ SCC。fMSX と同じく、
+  バンクレジスタへの書き込み命令の数で決める)。SCC 音源も鳴ります。
+* ディスク: 2DD のドライブが 2 台 (`fdd0` / `fdd1`)。`.dsk` (720KB の 2DD、360KB の 1DD のベタイメージ) と
+  `.d88` が使えます。「新しいブランクディスク」は未フォーマットなので、`CALL FORMAT` でフォーマットします。
+* MSX-MUSIC: YM2413 (ポート 7Ch・7Dh) は常に載っています。FMBIOS.ROM が無いときは、ゲームが OPLL を探す
+  目印 ("APRLOPLL") だけを置いています (`machines/roms/msx2/opll.asm`)。BASIC の `CALL MUSIC` などを使うには
+  FMBIOS.ROM が要ります。
+* ジョイスティック: 2 ポート。ゲームパッドはそのままジョイスティック (方向 + トリガー A・B) になります。
+* 画面: 表示 512 ドット幅 (256 ドットのモードは横 2 倍) に左右 16 ドット、上下は 192 / 212 ラインを
+  240 ラインの中央に置きます。VDP は TMS9918A / V9938 / V9958 の 3 種類を部品として持っていて、
+  `type = "v9938"` を `tms9918a` にすれば MSX1、`v9958` にすれば MSX2+ の画面になります。
 
 #### PC-6001mkII のディスクと拡張 ROM
 * **ディスク**: PC-6031 (1D, 40 トラック x 16 セクタ) をつないだ状態で起動します (「設定 → ディスクユニット」で
@@ -359,7 +384,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 
 コマンドライン:
 ```
---insert slot=file             メディアを挿入 (slot: fdd0, fdd1, tape)
+--insert slot=file             メディアを挿入 (slot: fdd0, fdd1, tape, MSX2 は carta, cartb も)
 --set name=value               スイッチ (DIP スイッチやクロック) の初期値
 --scale smooth|sharp|integer   表示の引き伸ばし方
 --backend x11|wayland          (Linux) 表示系の指定
@@ -435,6 +460,11 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   * MZ-700 / MZ-1500: CSCP のモデル。表示中に VRAM (MZ-1500 は PCG も) を触ると次の水平帰線まで WAIT。
     E008h bit7 で帰線を読める
 * ラスタ単位の描画、RS-232C・プリンタ、OPNA
+* MSX2: VDP のインターレース (424 ライン) と偶数/奇数ページの交互表示、表示位置の調整 (R18)、ライトペン・
+  マウスは未対応。VDP コマンドは一度に実行し、CE (実行中) だけ実機に近い時間立てている。
+  YM2413 は振る舞いを似せたモデルで、音色はよく使われる ROM のダンプの値。メガ ROM の方式は推定なので、
+  外れるもの (SRAM 付きの ASCII、R-TYPE、ゲームマスター 2 など、ほかの方式) は動かない。
+  PAL (50Hz) の機種は定義していない
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる
   (このとき `--backend x11` で動作)
 * Web (WASM) / Android フロントエンド

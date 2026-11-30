@@ -1,0 +1,463 @@
+# MSX2 (1985 standard, Japanese model)
+#
+#   Z80 3.58MHz, V9938 VDP with 128KB VRAM, AY-3-8910 PSG, YM2413 OPLL (MSX-MUSIC),
+#   RP5C01 clock, memory mapper RAM (128KB, switchable), two cartridge slots,
+#   2DD floppy disk drives (TC8566AF, Panasonic style disk ROM), data recorder,
+#   two joystick ports, JIS level 1/2 kanji ROM.
+#
+# Slots:
+#   0     MAIN-ROM (BIOS2.ROM, 0000h-7FFFh)
+#   1     cartridge A        2     cartridge B
+#   3-0   mapper RAM         3-1   SUB-ROM (EXT.ROM, 0000h-3FFFh)
+#   3-2   DISK-ROM (4000h-7FFFh; FDC registers at 7FF8h-7FFBh)
+#   3-3   MSX-MUSIC (FMBIOS.ROM if present, else only the "APRLOPLL" mark games look for)
+#
+# ROM files (ROM/MSX2): BIOS2.ROM, EXT.ROM, DISK.ROM, KANJI.ROM, FMBIOS.ROM (optional)
+
+[machine]
+name = "MSX2"
+description = "MSX2: Z80 3.58MHz, V9938, PSG + OPLL, two cartridge slots, 2DD floppy, data recorder"
+rom_dir = "../ROM/MSX2"
+keyboard = "msx_keyboard.toml"
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyM", "KeyN", "Enter", "ShiftLeft", "Escape", "F5", "Enter"]
+
+[[switch]]
+name = "ram"
+label = "Main RAM"
+label_ja = "メインRAM"
+default = 128
+reset = true
+choices = [{ label = "64KB", value = 64 }, { label = "128KB", value = 128 }, { label = "256KB", value = 256 }, { label = "512KB", value = 512 }]
+
+[clock.cpu]
+hz = 3579545
+
+[clock.vdp]
+hz = 21477270          # 6 x the CPU clock: 1368 clocks per line
+
+[clock.psg]
+hz = 1789772
+
+# ======================================================================= memory
+
+[[region]]
+name = "bios"
+size = 0x8000
+file = "bios2.rom"
+
+[[region]]
+name = "subrom"
+size = 0x4000
+file = "ext.rom"
+
+[[region]]
+name = "disk"
+size = 0x4000
+file = "disk.rom"
+optional = true
+fill = 0xFF
+
+[[region]]
+name = "opll_mark"     # 4018h: "APRLOPLL" (an MSX-MUSIC without its BASIC)
+size = 0x4000
+file = "roms/msx2/opll.rom"
+fill = 0xFF
+
+[[region]]
+name = "music"
+size = 0x4000
+file = "fmbios.rom"
+fallback = { region = "opll_mark" }
+
+[[region]]
+name = "kanji"
+size = 0x40000
+file = "kanji.rom"
+optional = true
+fill = 0xFF
+
+[[region]]
+name = "ram"
+size = 0x80000
+
+[[space]]
+name = "main"
+unmapped = 0xFF
+
+# what the expanded slot 3 shows at FF00h-FFFEh (FFFFh is its slot register)
+[[space]]
+name = "slot3_top"
+unmapped = 0xFF
+
+[[iospace]]
+name = "io"
+unmapped = 0xFF
+
+# the disk ROM's registers: port = offset in the ROM (3FF8h-3FFFh)
+[[iospace]]
+name = "diskio"
+mask = 0x3FFF
+unmapped = 0xFF
+
+# ------------------------------------------------------------------- slot select
+#
+# PPI port A: primary slot of each page (2 bits per page). The secondary slot
+# register of slot 3 (FFFFh) does the same inside slot 3. "selN" is the slot
+# page N shows: 0, 1, 2 = primary slots, 3 + n = slot 3-n.
+
+[[signal]]
+name = "sel0"
+expr = "ppi_pa[1:0] == 3 ? 3 + sslot[1:0] : ppi_pa[1:0]"
+
+[[signal]]
+name = "sel1"
+expr = "ppi_pa[3:2] == 3 ? 3 + sslot[3:2] : ppi_pa[3:2]"
+
+[[signal]]
+name = "sel2"
+expr = "ppi_pa[5:4] == 3 ? 3 + sslot[5:4] : ppi_pa[5:4]"
+
+[[signal]]
+name = "sel3"
+expr = "ppi_pa[7:6] == 3 ? 3 + sslot[7:6] : ppi_pa[7:6]"
+
+# memory mapper (FCh-FFh: segment of pages 0-3; BIOS sets 3, 2, 1, 0)
+[[latch]]
+name = "map0"
+reset = 3
+
+[[latch]]
+name = "map1"
+reset = 2
+
+[[latch]]
+name = "map2"
+reset = 1
+
+[[latch]]
+name = "map3"
+reset = 0
+
+[[signal]]
+name = "segmask"
+expr = "ram / 16 - 1"
+
+[[io]]
+space = "io"
+port = [0xFC, 0xFF]
+write = ["map0", "map1", "map2", "map3"]
+read = "((port == 0xFC ? map0 : port == 0xFD ? map1 : port == 0xFE ? map2 : map3) & segmask) | (0xFF ^ segmask)"
+
+# page 0: 0000h-3FFFh
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+read = "bios"
+write = "none"
+when = "sel0 == 0"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+rw = "@carta"
+when = "sel0 == 1"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+rw = "@cartb"
+when = "sel0 == 2"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+rw = "ram"
+offset = "(map0 & segmask) * 0x4000"
+when = "sel0 == 3"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+read = "subrom"
+write = "none"
+when = "sel0 == 4"
+
+# page 1: 4000h-7FFFh
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+read = "bios"
+write = "none"
+offset = 0x4000
+when = "sel1 == 0"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+rw = "@carta"
+offset = 0x4000
+when = "sel1 == 1"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+rw = "@cartb"
+offset = 0x4000
+when = "sel1 == 2"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+rw = "ram"
+offset = "(map1 & segmask) * 0x4000"
+when = "sel1 == 3"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+read = "disk"
+write = "none"
+when = "sel1 == 5"
+
+[[map]]
+space = "main"
+range = [0x7F00, 0x7FFF]
+rw = "@diskwin"
+offset = 0x3F00
+when = "sel1 == 5"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+read = "music"
+write = "none"
+when = "sel1 == 6"
+
+# page 2: 8000h-BFFFh
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+rw = "@carta"
+offset = 0x8000
+when = "sel2 == 1"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+rw = "@cartb"
+offset = 0x8000
+when = "sel2 == 2"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+rw = "ram"
+offset = "(map2 & segmask) * 0x4000"
+when = "sel2 == 3"
+
+# page 3: C000h-FFFFh
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+rw = "@carta"
+offset = 0xC000
+when = "sel3 == 1"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+rw = "@cartb"
+offset = 0xC000
+when = "sel3 == 2"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+rw = "ram"
+offset = "(map3 & segmask) * 0x4000"
+when = "sel3 == 3"
+
+[[map]]
+space = "main"
+range = [0xFF00, 0xFFFF]
+rw = "@slotreg"
+offset = 0xFF00
+when = "ppi_pa[7:6] == 3"
+comment = "FFFFh of slot 3: its secondary slot register"
+
+[[map]]
+space = "slot3_top"
+range = [0xFF00, 0xFFFF]
+rw = "ram"
+offset = "(map3 & segmask) * 0x4000 + 0x3F00"
+when = "sel3 == 3"
+
+[[device]]
+name = "slotreg"
+type = "msx_slot_register"
+through = "slot3_top"
+outputs = { reg = "sslot" }
+
+[[device]]
+name = "diskwin"
+type = "rom_ports"
+region = "disk"
+iospace = "diskio"
+ports = [0x3FF8, 0x3FFF]
+
+# ======================================================================= devices
+
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+m1_wait = 1                     # the MSX adds one wait state to every M1 cycle
+inputs = { int = "vdp_int" }
+
+# 8255 at A8h-ABh: A = primary slots, B = keyboard columns, C = keyboard row (0-3),
+# cassette motor (4, 0 = on), cassette out (5), CAPS LED (6), key click (7)
+[[device]]
+name = "ppi"
+type = "i8255"
+sync = "none"
+idle = 0x00                     # pulled down: slot 0 everywhere at power-on
+io = { space = "io", base = 0xA8 }
+inputs = { pb = "kbd_cols" }
+outputs = { pa = "ppi_pa", pc = "ppi_pc" }
+
+[[device]]
+name = "keyboard"
+type = "matrix_keyboard"
+rows = 11
+keymap = "msx_keymap.toml"
+inputs = { row = "ppi_pc[3:0]" }
+outputs = { cols = "kbd_cols" }
+
+[[device]]
+name = "click"
+type = "beeper"
+volume = 0.3
+inputs = { direct = "ppi_pc[7]" }
+
+[[device]]
+name = "vdp"
+type = "v9938"
+clock = "vdp"
+io = { space = "io", base = 0x98 }
+outputs = { int = "vdp_int", vsync = "vdp_vsync" }
+
+# PSG at A0h-A2h. Port A: joystick (bits 0-5, active low; port B bit 6 picks the
+# joystick port), keyboard layout (bit 6: 1 = JIS), cassette in (bit 7).
+# Port B: joystick pins 6-8 (bits 0-5), joystick port select (6), kana LED (7).
+[[device]]
+name = "psg"
+type = "ay8910"
+clock = "psg"
+volume = 0.8
+io = { space = "io", base = 0xA0 }
+inputs = { porta = "(tape_rdata << 7) | 0x40 | (~(psg_pb[6] ? joy1 : joy0) & 0x3F)" }
+outputs = { portb_out = "psg_pb" }
+
+[[device]]
+name = "joy0"
+type = "joystick"
+pad = 0
+outputs = { state = "joy0" }
+
+[[device]]
+name = "joy1"
+type = "joystick"
+pad = 1
+outputs = { state = "joy1" }
+
+[[device]]
+name = "opll"
+type = "ym2413"
+clock = "cpu"
+volume = 0.9
+io = { space = "io", base = 0x7C }
+
+[[device]]
+name = "rtc"
+type = "rp5c01"
+io = { space = "io", base = 0xB4 }
+
+[[device]]
+name = "kanji"
+type = "msx_kanji"
+region = "kanji"
+io = { space = "io", base = 0xD8 }
+
+# printer port: always ready, nothing printed
+[[io]]
+space = "io"
+port = 0x90
+read = "0xFD"
+
+[[device]]
+name = "carta"
+type = "msx_cartridge"
+slot = "carta"
+label = "Cartridge slot 1"
+clock = "cpu"
+
+[[device]]
+name = "cartb"
+type = "msx_cartridge"
+slot = "cartb"
+label = "Cartridge slot 2"
+clock = "cpu"
+
+[[device]]
+name = "cmt"
+type = "msx_tape"
+label = "Data recorder"
+inputs = { motor = "!ppi_pc[4]", wdata = "ppi_pc[5]" }
+outputs = { rdata = "tape_rdata" }
+
+# TC8566AF (uPD765 compatible): 3FF8h drive control (motors), 3FF9h control
+# (bit 0 = terminal count), 3FFAh main status, 3FFBh data. The disk ROM polls it;
+# no interrupts.
+[[latch]]
+name = "fdc_cr1"
+
+[[io]]
+space = "diskio"
+port = 0x3FF9
+write = "fdc_cr1"
+
+[[device]]
+name = "fdc"
+type = "upd765"
+drives = 2
+slot_prefix = "fdd"
+inputs = { tc = "fdc_cr1[0]" }
+io = [
+  { space = "diskio", base = 0x3FFA, reg = 0, count = 2 },
+  { space = "diskio", base = 0x3FF8, reg = 3, count = 1, dir = "w" },
+]
+
+# ======================================================================= screen
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 544
+height = 240
+aspect = 1.3333
+inputs = { vsync = "vdp_vsync" }
+layers = [{ device = "vdp" }]

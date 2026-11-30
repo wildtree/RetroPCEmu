@@ -1,15 +1,18 @@
 //! Generic chip library. Nothing in here knows which machine it is part of; every
 //! machine-specific detail comes from the definition file (ports, wiring, parameters).
 
+pub mod ay8910;
 pub mod crtc;
 pub mod d88;
 pub mod i8253;
 pub mod i8255;
 pub mod mb8877;
 pub mod misc;
+pub mod msx;
 pub mod pc6001;
 pub mod pcg;
 pub mod quickdisk;
+pub mod rp5c01;
 pub mod sn76489;
 pub mod upd1990;
 pub mod upd7752;
@@ -18,8 +21,10 @@ pub mod cartridge;
 pub mod p6cart;
 pub mod tape;
 pub mod upd765;
+pub mod v99x8;
 pub mod video;
 pub mod ym2203;
+pub mod ym2413;
 pub mod z80pio;
 
 use emu_core::Registry;
@@ -58,5 +63,16 @@ pub fn register(reg: &mut Registry) {
     reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
     reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));
     reg.add("blank_wait", "Memory the CPU may only access during horizontal blanking (WAIT until then)", |bc| Ok(Box::new(video::BlankWait::new(bc)?)));
+    reg.add("tms9918a", "TI TMS9918A video display processor", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::Tms9918a)?)));
+    reg.add("v9938", "Yamaha V9938 video display processor (MSX2)", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::V9938)?)));
+    reg.add("v9958", "Yamaha V9958 video display processor (MSX2+)", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::V9958)?)));
+    reg.add("ay8910", "GI AY-3-8910 / Yamaha YM2149 sound generator with two I/O ports", |bc| Ok(Box::new(ay8910::Ay8910::new(bc)?)));
+    reg.add("ym2413", "Yamaha YM2413 OPLL (FM, built-in instruments, rhythm)", |bc| Ok(Box::new(ym2413::Ym2413::new(bc)?)));
+    reg.add("rp5c01", "Ricoh RP5C01 real-time clock with RAM", |bc| Ok(Box::new(rp5c01::Rp5c01::new(bc)?)));
+    reg.add("msx_cartridge", "MSX cartridge slot (plain ROM, ASCII 8/16KB, Konami, Konami SCC)", |bc| Ok(Box::new(msx::MsxCartridge::new(bc)?)));
+    reg.add("msx_slot_register", "Secondary slot register of an MSX expanded slot (FFFFh)", |bc| Ok(Box::new(msx::MsxSlotReg::new(bc)?)));
+    reg.add("msx_kanji", "MSX kanji ROM interface (JIS level 1 and 2)", |bc| Ok(Box::new(msx::MsxKanji::new(bc)?)));
+    reg.add("msx_tape", "MSX cassette interface (.cas, FSK 1200 baud)", |bc| Ok(Box::new(msx::MsxTape::new(bc)?)));
+    reg.add("rom_ports", "ROM page with I/O registers inside it", |bc| Ok(Box::new(msx::RomPorts::new(bc)?)));
     reg.add("video_timing", "Frame timing generator (vblank)", |bc| Ok(Box::new(video::VideoTiming::new(bc)?)));
 }

@@ -163,7 +163,8 @@ impl FileSystem for HostFs {
             }
         }
         // the emulator's own replacement ROMs, built in beside the stock definitions
-        if let Some(d) = emu_modules::builtin_file(&fallback) {
+        // (or named by their path under machines/, "roms/...")
+        if let Some(d) = emu_modules::builtin_file(&fallback).or_else(|| emu_modules::builtin_file(file)) {
             return Ok(d.to_vec());
         }
         Err(match &self.data {

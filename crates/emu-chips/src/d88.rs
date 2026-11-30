@@ -112,12 +112,15 @@ impl Disk {
         Ok(disks)
     }
 
-    /// Raw sector dump: guess geometry from the size (PC-88 2D: 40x2x16x256).
+    /// Raw sector dump: guess geometry from the size (PC-88 2D: 40x2x16x256;
+    /// MSX 2DD: 80x2x9x512 and 1DD: 80x1x9x512, one side only).
     pub fn parse_raw(data: &[u8]) -> Option<Disk> {
         let (cyl, heads, secs, size, media) = match data.len() {
             327_680 => (40, 2, 16, 256, 0x00),
             655_360 => (80, 2, 16, 256, 0x10),
             1_261_568 => (77, 2, 8, 1024, 0x20),
+            737_280 => (80, 2, 9, 512, 0x10),
+            368_640 => (80, 1, 9, 512, 0x10),
             _ => return None,
         };
         let n = match size {
@@ -130,7 +133,7 @@ impl Disk {
         let mut off = 0;
         for c in 0..cyl {
             for h in 0..heads {
-                let t = &mut disk.tracks[c * heads + h];
+                let t = &mut disk.tracks[c * 2 + h];
                 for r in 1..=secs {
                     t.sectors.push(Sector {
                         c: c as u8,
