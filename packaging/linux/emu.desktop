@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=emu
-Comment=Retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700)
-Comment[ja]=レトロ PC エミュレーター (PC-8801, PC-8001, PC-6001mkII, MZ-700)
+Comment=Retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700, MZ-1500)
+Comment[ja]=レトロ PC エミュレーター (PC-8801, PC-8001, PC-6001mkII, MZ-700, MZ-1500)
 Exec=emu
 Icon=emu
 StartupWMClass=emu

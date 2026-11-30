@@ -1,0 +1,404 @@
+# Sharp MZ-1500 (1984)
+#
+#   Z80 3.58MHz, 64KB RAM, monitor ROM 9Z-502M (4KB at 0000h, 6KB at E800h),
+#   40x25 colour character display plus a 3-plane PCG (1024 colour patterns),
+#   palette, two SN76489 sound generators, Quick Disk drive (Z80 SIO), Z80 PIO,
+#   data recorder; memory-mapped 8255 + 8253 at E000h as on the MZ-700.
+#
+# Built from generic parts. Hardware facts follow the Common Source Code Project's
+# EmuZ-1500 and the monitor ROM.
+
+[machine]
+name = "MZ-1500"
+description = "Sharp MZ-1500: Z80 3.58MHz, 40x25 colour text + PCG, two SN76489, Quick Disk"
+rom_dir = "../ROM/MZ-1500"
+keyboard = "mz700_keyboard.toml"   # on-screen keyboard (same keys as the MZ-700)
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "Enter"]
+
+[clock.cpu]
+hz = 3579545          # 14.31818 MHz / 4
+
+[clock.pit0]
+hz = 894886           # 14.31818 MHz / 16 (sound)
+
+[clock.pit1]
+hz = 15700            # horizontal sync (14.31818 MHz / 912)
+
+[clock.psg]
+hz = 3579545
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "monitor"     # 0000-0FFF (the MZ-700 compatible part, 1Z-009B)
+size = 0x1000
+file = "ipl.rom"
+
+[[region]]
+name = "ext"         # E800-FFFF (9Z-502M: Quick Disk, boot menu)
+size = 0x1800
+file = "ext.rom"
+
+[[region]]
+name = "vram"        # D000 text codes, D400 PCG codes, D800 text attributes, DC00 PCG attributes
+size = 0x1000
+
+[[region]]
+name = "font"        # 512 glyphs x 8 bytes (two character sets)
+size = 0x1000
+file = "font.rom"
+
+[[region]]
+name = "pcg"         # 1024 patterns x 8 bytes in three planes: blue 0000, red 2000, green 4000
+size = 0x6000
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "io"
+
+[[iospace]]
+name = "mmio"        # devices seen in memory at E000h-E0FFh
+
+# Bank state:
+#   bit0     0000-0FFF is the monitor ROM (else RAM)
+#   bit1     D000-FFFF is VRAM / I/O / extended ROM (else RAM)
+#   bit2     PCG access (E5h): D000-EFFF shows a PCG plane or the character ROM
+#   bit4-3   which: 0 character ROM, 1 blue, 2 red, 3 green
+[[latch]]
+name = "bank"
+reset = 3
+
+[[io]]
+space = "io"
+port = 0xE0
+write = "bank"
+value = "old & ~1"
+
+[[io]]
+space = "io"
+port = 0xE1
+write = "bank"
+value = "old & ~2"
+
+[[io]]
+space = "io"
+port = 0xE2
+write = "bank"
+value = "old | 1"
+
+[[io]]
+space = "io"
+port = 0xE3
+write = "bank"
+value = "old | 2"
+
+[[io]]
+space = "io"
+port = 0xE4
+write = "bank"
+value = "(old | 3) & ~4"
+
+[[io]]
+space = "io"
+port = 0xE5
+write = "bank"
+value = "(old & ~0x1C) | 4 | ((data & 3) << 3)"
+
+[[io]]
+space = "io"
+port = 0xE6
+write = "bank"
+value = "old & ~4"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x0FFF]
+read = "monitor"
+when = "bank[0]"
+comment = "monitor ROM (writes still reach RAM)"
+
+[[map]]
+space = "main"
+range = [0xD000, 0xDFFF]
+rw = "vram"
+when = "bank[1] && !bank[2]"
+hold = "vram_wait"
+comment = "VRAM: touching it while a line is displayed holds the Z80 until the blanking"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xE7FF]
+rw = "none"
+when = "bank[1] && !bank[2]"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xE0FF]
+rw = "io:mmio"
+when = "bank[1] && !bank[2]"
+comment = "8255 at E000, 8253 at E004, misc at E008"
+
+[[map]]
+space = "main"
+range = [0xE800, 0xFFFF]
+read = "ext"
+write = "none"
+when = "bank[1] && !bank[2]"
+
+[[map]]
+space = "main"
+range = [0xD000, 0xEFFF]
+rw = "pcg"
+offset = "(bank[4:3] - 1) * 0x2000"
+when = "bank[2] && bank[4:3] != 0"
+hold = "vram_wait"
+comment = "PCG plane (E5h with 1-3)"
+
+[[map]]
+space = "main"
+range = [0xD000, 0xDFFF]
+read = "font"
+write = "none"
+when = "bank[2] && bank[4:3] == 0"
+comment = "character ROM (E5h with 0)"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xEFFF]
+read = "font"
+write = "none"
+when = "bank[2] && bank[4:3] == 0"
+
+[[map]]
+space = "main"
+range = [0xF000, 0xFFFF]
+rw = "none"
+when = "bank[2]"
+
+# ======================================================================= devices
+
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "pio"                                            # mode 2 vector from the PIO
+inputs = { int = "(pit_out2 && ppi_pc[2]) || pio_int" }    # 8253 counter 2 gated by 8255 PC2, or the PIO
+
+[[device]]
+name = "ppi"
+type = "i8255"
+sync = "none"
+io = { space = "mmio", base = 0x00 }
+# PB: keyboard columns. PC7 vblank, PC6 cursor-blink 556, PC5 cassette in, PC4 motor
+inputs = { pb = "kbd_cols", pc = "(vblank << 7) | (cursor_blink << 6) | (tape_rdata << 5) | (tape_sense << 4)" }
+outputs = { pa = "ppi_pa", pc = "ppi_pc" }
+
+[[device]]
+name = "cmt"            # data recorder: PC5 reads the pulses, PC1 writes them, PC4 senses PLAY/RECORD
+type = "pulse_tape"
+label = "Data recorder"
+inputs = { wdata = "ppi_pc[1]" }
+outputs = { rdata = "tape_rdata", sense = "tape_sense" }
+
+[[device]]
+name = "keyboard"
+type = "matrix_keyboard"
+rows = 10
+keymap = "mz700_keymap.toml"
+inputs = { row = "ppi_pa[3:0]" }
+outputs = { cols = "kbd_cols" }
+
+[[device]]
+name = "pit"
+type = "i8253"
+io = { space = "mmio", base = 0x04 }
+clocks = ["pit0", "pit1", ""]           # counter 2 counts counter 1's output
+audio = 0                               # counter 0 drives the speaker
+volume = 0.6
+inputs = { gate0 = "e008[0]", clk2 = "pit_out1" }
+outputs = { out1 = "pit_out1", out2 = "pit_out2" }
+
+# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick,
+# bit 7 = 0 during the horizontal blanking
+[[latch]]
+name = "e008"
+
+[[io]]
+space = "mmio"
+port = 0x08
+write = "e008"
+read = "tempo | (hblank ? 0 : 0x80)"
+
+[[device]]
+name = "tempo_osc"
+type = "periodic"
+hz = 34.5
+mode = "toggle"
+outputs = { out = "tempo" }
+
+[[device]]
+name = "cursor_osc"
+type = "periodic"
+hz = 1.5
+mode = "toggle"
+outputs = { out = "cursor_blink" }
+
+# Z80 PIO at FCh-FFh (FC A control, FD B control, FE A data, FF B data):
+# PA0 printer BUSY, PA1 printer PE (1: no paper, as with no printer), PA5 8253 OUT2;
+# PB printer data. (PA4, 8253 OUT0, is the sound counter and reads 0.)
+[[device]]
+name = "pio"
+type = "z80pio"
+io = [{ space = "io", base = 0xFC, reg = 2, count = 2 }, { space = "io", base = 0xFE, reg = 0, count = 2 }]
+inputs = { pa = "(pit_out2 << 5) | 0x02" }
+outputs = { int = "pio_int" }
+
+# Two SN76489s: E9h writes both, F2h the left one, F3h the right one
+[[device]]
+name = "psg"
+type = "sn76489"
+clock = "psg"
+chips = 2
+pan = [-0.6, 0.6]
+volume = 0.5
+io = [{ space = "io", base = 0xE9, reg = 0, count = 1 }, { space = "io", base = 0xF2, reg = 1, count = 2 }]
+
+# Quick Disk: Z80 SIO at F4h-F7h (F4 A data, F5 B data, F6 A control, F7 B control)
+[[device]]
+name = "qd"
+type = "quickdisk"
+io = { space = "io", base = 0xF4 }
+
+# E8h bit 4 = 0: no voice board
+[[io]]
+space = "io"
+port = 0xE8
+read = "0xEF"
+
+# ======================================================================= video
+
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.264        # about 60 of the 228 CPU clocks of a line
+inputs = { line_hz = 15700, lines = 262, vblank_lines = 62 }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "vram_wait"      # VRAM and PCG access only in the horizontal blanking (WAIT until it starts)
+type = "blank_wait"
+clock = "cpu"
+cpu = "cpu"
+inputs = { hblank = "hblank", line_hz = 15700 }
+
+# F1h: palette, bits 6-4 = colour code, bits 2-0 = colour shown for it. Kept as
+# eight 3-bit fields; power-on: each code shows itself.
+[[latch]]
+name = "palreg"
+reset = 0xFAC688
+
+[[io]]
+space = "io"
+port = 0xF1
+write = "palreg"
+value = "(old & ~(7 << (((data >> 4) & 7) * 3))) | ((data & 7) << (((data >> 4) & 7) * 3))"
+
+# F0h: priority, bit0 = PCG shown, bit1 = PCG in front of the text
+[[latch]]
+name = "prio"
+
+[[io]]
+space = "io"
+port = 0xF0
+write = "prio"
+
+[[device]]
+name = "pal"
+type = "palette"     # colour code: bit0 blue, bit1 red, bit2 green (through the palette)
+entries = ["palreg & 7", "(palreg >> 3) & 7", "(palreg >> 6) & 7", "(palreg >> 9) & 7", "(palreg >> 12) & 7", "(palreg >> 15) & 7", "(palreg >> 18) & 7", "(palreg >> 21) & 7"]
+color = "((v & 1) * 0xFF) | (((v >> 1) & 1) * 0xFF0000) | (((v >> 2) & 1) * 0xFF00)"
+
+# The text's background colour, under everything
+[[device]]
+name = "text_bg"
+type = "char_display"
+cols = 40
+rows = 25
+font = "font"
+chars = "vram"
+attrs = "vram"
+attrs_offset = 0x800
+palette = "pal"
+bg = "attr & 7"
+hidden = "1"
+
+# The text's dots (background transparent)
+[[device]]
+name = "text"
+type = "char_display"
+cols = 40
+rows = 25
+font = "font"
+chars = "vram"
+attrs = "vram"
+attrs_offset = 0x800
+palette = "pal"
+transparent_bg = true
+glyph = "code | (attr[7] << 8)"   # attribute bit 7 selects the second character set
+fg = "(attr >> 4) & 7"
+
+# PCG: code at D400, attribute at DC00 (bit 3 = shown, bits 7-6 = pattern bits 9-8)
+[[device]]
+name = "pcg_layer"
+type = "char_display"
+cols = 40
+rows = 25
+font = "pcg"
+font_planes = [0x0000, 0x2000, 0x4000]
+chars = "vram"
+chars_offset = 0x400
+attrs = "vram"
+attrs_offset = 0xC00
+palette = "pal"
+glyph = "code | ((attr >> 6) << 8)"
+hidden = "!attr[3]"
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 320
+height = 200
+aspect = 1.3333
+inputs = { vsync = "vblank" }
+layers = [
+  { device = "text_bg" },
+  { device = "pcg_layer", enable = "prio[0] && !prio[1]" },
+  { device = "text" },
+  { device = "pcg_layer", enable = "prio[0] && prio[1]" },
+]

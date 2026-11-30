@@ -8,6 +8,8 @@ pub mod i8255;
 pub mod misc;
 pub mod pc6001;
 pub mod pcg;
+pub mod quickdisk;
+pub mod sn76489;
 pub mod upd1990;
 pub mod upd7752;
 pub mod pc6031;
@@ -17,6 +19,7 @@ pub mod tape;
 pub mod upd765;
 pub mod video;
 pub mod ym2203;
+pub mod z80pio;
 
 use emu_core::Registry;
 
@@ -41,6 +44,9 @@ pub fn register(reg: &mut Registry) {
     reg.add("joystick", "Host gamepad as a joystick port", |bc| Ok(Box::new(misc::Joystick::new(bc)?)));
     reg.add("kanji_rom", "Kanji ROM behind an address latch", |bc| Ok(Box::new(misc::KanjiRom::new(bc)?)));
     reg.add("beeper", "Square-wave beeper", |bc| Ok(Box::new(misc::Beeper::new(bc)?)));
+    reg.add("sn76489", "TI SN76489 sound generator (one or more chips)", |bc| Ok(Box::new(sn76489::Sn76489::new(bc)?)));
+    reg.add("z80pio", "Zilog Z80 PIO (modes 0, 1, 3; mode 2 interrupts)", |bc| Ok(Box::new(z80pio::Z80Pio::new(bc)?)));
+    reg.add("quickdisk", "Sharp Quick Disk drive with its Z80 SIO (.qdf/.mzt)", |bc| Ok(Box::new(quickdisk::QuickDisk::new(bc)?)));
     reg.add("i8253", "Intel 8253/8254 interval timer", |bc| Ok(Box::new(i8253::I8253::new(bc)?)));
     reg.add("screen", "Virtual display: composites layer devices", |bc| Ok(Box::new(video::Screen::new(bc)?)));
     reg.add("palette", "Colour table from signals/expressions", |bc| Ok(Box::new(video::Palette::new(bc)?)));

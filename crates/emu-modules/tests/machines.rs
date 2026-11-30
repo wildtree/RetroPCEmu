@@ -851,3 +851,157 @@ fn blank_wait_holds_the_cpu_until_horizontal_blanking() {
     let lines = 15625 / 100; // lines in 10ms
     assert!(passes >= lines / 2 && passes <= lines * 2, "{} passes for {} lines", passes, lines);
 }
+
+/// MZ display codes of upper-case text (A=01h.., 0=20h.., space=00h).
+fn mz_codes(s: &str) -> Vec<u8> {
+    s.bytes()
+        .map(|c| match c {
+            b'A'..=b'Z' => c - b'A' + 1,
+            b'0'..=b'9' => c - b'0' + 0x20,
+            _ => 0,
+        })
+        .collect()
+}
+
+fn mz_screen_has(m: &Machine, s: &str) -> bool {
+    let want = mz_codes(s);
+    // the region itself: the program may have banked VRAM out
+    let vram = &m.w.mem.region(m.w.mem.find("vram").unwrap())[..1000];
+    vram.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// Press a key at the MZ-1500 boot menu, which debounces each row it scans for
+/// over 20ms (about 70ms for its three rows).
+fn mz_menu_key(m: &mut Machine, key: &str) {
+    let k = emu_core::key_code(key).unwrap();
+    m.key_event(k, true);
+    m.run_for(300 * MS);
+    m.key_event(k, false);
+    m.run_for(100 * MS);
+}
+
+/// One tape-style file (128-byte header + data) that prints `msg` and stops.
+fn mz_hello(name: &str, msg: &str) -> Vec<u8> {
+    // LD DE,msg / CALL MSG / CALL LETNL / JP $ ; msg ... CR
+    let mut code = vec![0x11, 0x0C, 0x12, 0xCD, 0x15, 0x00, 0xCD, 0x06, 0x00, 0xC3, 0x09, 0x12];
+    code.extend_from_slice(msg.as_bytes());
+    code.push(0x0D);
+    let mut f = vec![0u8; 128];
+    f[0] = 1;
+    f[1..1 + name.len()].copy_from_slice(name.as_bytes());
+    f[1 + name.len()] = 0x0D;
+    f[0x12..0x14].copy_from_slice(&(code.len() as u16).to_le_bytes());
+    f[0x14..0x16].copy_from_slice(&0x1200u16.to_le_bytes());
+    f[0x16..0x18].copy_from_slice(&0x1200u16.to_le_bytes());
+    f.extend_from_slice(&code);
+    f
+}
+
+#[test]
+fn mz1500_boots_to_the_menu() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    m.run_for(4 * SEC);
+    // "Make ready QD" (no disk), then the boot menu
+    assert!(mz_screen_has(&m, "QD"), "no Quick Disk message");
+    // M: the monitor
+    mz_menu_key(&mut m, "KeyM");
+    m.run_for(SEC);
+    assert!(mz_screen_has(&m, "MONITOR 9Z"), "monitor banner not in VRAM");
+}
+
+#[test]
+fn mz1500_boots_from_quick_disk() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    m.insert_media("qd", mz_hello("HELLO", "QD LOAD OK"), "hello.mzt").unwrap();
+    m.run_for(4 * SEC);
+    assert!(mz_screen_has(&m, "QD LOAD OK"), "program from the Quick Disk did not run");
+}
+
+#[test]
+fn mz1500_saves_to_quick_disk_and_loads_back() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    // start the monitor, then insert a disk with one file and save a second one
+    // after it (QS)
+    m.run_for(4 * SEC);
+    mz_menu_key(&mut m, "KeyM");
+    m.run_for(SEC);
+    m.insert_media("qd", mz_hello("FIRST", "ONE"), "disk.mzt").unwrap();
+    // put a program at 3000h: the hello program moved there
+    let mut prog = mz_hello("X", "SAVED OK")[128..].to_vec();
+    prog[2] = 0x30; // LD DE,300Ch
+    prog[11] = 0x30; // JP 3009h
+    let ram = m.w.mem.find("ram").unwrap();
+    m.w.mem.region_mut(ram)[0x3000..0x3000 + prog.len()].copy_from_slice(&prog);
+    type_text(&mut m, "QS\n");
+    m.run_for(SEC);
+    type_text(&mut m, "SECOND\n3000\n3020\n3000\n");
+    m.run_for(10 * SEC);
+    let st = m.media_status("qd").unwrap();
+    assert!(st.modified, "nothing written to the Quick Disk: {}", m.debug_state("qd").unwrap());
+    let disk = m.save_media("qd").unwrap();
+    // the image now holds both files, the new one as written
+    let first = mz_hello("FIRST", "ONE");
+    assert_eq!(&disk[..first.len()], &first[..]);
+    let second = &disk[first.len()..];
+    assert_eq!(&second[1..8], b"SECOND\r");
+    assert_eq!(u16::from_le_bytes([second[0x12], second[0x13]]), 0x21);
+    assert_eq!(u16::from_le_bytes([second[0x14], second[0x15]]), 0x3000);
+    assert_eq!(&second[128..128 + prog.len()], &prog[..]);
+
+    // boot a fresh machine from it and load the second file
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    m.insert_media("qd", disk, "disk.mzt").unwrap();
+    m.run_for(4 * SEC);
+    assert!(mz_screen_has(&m, "ONE"), "first file did not boot");
+}
+
+#[test]
+fn mz1500_pio_interrupts_in_mode_2() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    // 8253: counter 1 divides the line rate (15.7kHz) by 157, counter 2 halves that:
+    // OUT2 rises 50 times a second. PIO port A (bit control) interrupts on OUT2
+    // (PA5) going high; the handler counts at 1400h.
+    #[rustfmt::skip]
+    let code: Vec<u8> = vec![
+        0xF3,                               // DI
+        0x3E, 0x13, 0xED, 0x47, 0xED, 0x5E, // LD A,13h / LD I,A / IM 2
+        0x21, 0x80, 0x12, 0x22, 0x00, 0x13, // LD HL,1280h / LD (1300h),HL
+        0x21, 0x00, 0x00, 0x22, 0x00, 0x14, // LD HL,0 / LD (1400h),HL
+        0x21, 0x03, 0xE0, 0x36, 0x04,       // LD HL,E003h / LD (HL),04h: 8255 PC2 = 0 (no direct INT)
+        0x3E, 0x00, 0xD3, 0xFC,             // PIO A: vector 00h
+        0x3E, 0xCF, 0xD3, 0xFC,             //        mode 3
+        0x3E, 0xFF, 0xD3, 0xFC,             //        all inputs
+        0x3E, 0xB7, 0xD3, 0xFC,             //        interrupt on, OR, active high, mask follows
+        0x3E, 0xDF, 0xD3, 0xFC,             //        watch PA5 only
+        0x21, 0x07, 0xE0, 0x36, 0x74,       // 8253 counter 1: mode 2
+        0x21, 0x05, 0xE0, 0x36, 0x9D, 0x36, 0x00, //  count 157
+        0x21, 0x07, 0xE0, 0x36, 0xB6,       // counter 2: mode 3
+        0x21, 0x06, 0xE0, 0x36, 0x02, 0x36, 0x00, //  count 2
+        0xFB,                               // EI
+        0x18, 0xFE,                         // JR $
+    ];
+    #[rustfmt::skip]
+    let handler: Vec<u8> = vec![
+        0xE5, 0x2A, 0x00, 0x14, 0x23, 0x22, 0x00, 0x14, 0xE1, // PUSH HL / count / POP HL
+        0xFB, 0xED, 0x4D,                   // EI / RETI
+    ];
+    let mut body = code.clone();
+    body.resize(0x80, 0);
+    body.extend_from_slice(&handler);
+    let mut f = vec![0u8; 128];
+    f[0] = 1;
+    f[1..5].copy_from_slice(b"INT\r");
+    f[0x12..0x14].copy_from_slice(&(body.len() as u16).to_le_bytes());
+    f[0x14..0x16].copy_from_slice(&0x1200u16.to_le_bytes());
+    f[0x16..0x18].copy_from_slice(&0x1200u16.to_le_bytes());
+    f.extend_from_slice(&body);
+    m.insert_media("qd", f, "int.mzt").unwrap();
+    m.run_for(4 * SEC);
+    let ram = m.w.mem.find("ram").unwrap();
+    let count = |m: &Machine| u16::from_le_bytes([m.w.mem.region(ram)[0x1400], m.w.mem.region(ram)[0x1401]]);
+    let c0 = count(&m);
+    assert!(c0 > 0, "no PIO interrupt: {}", m.debug_state("pio").unwrap());
+    m.run_for(SEC);
+    let n = count(&m) - c0;
+    assert!((45..=55).contains(&n), "{} interrupts in a second", n);
+}

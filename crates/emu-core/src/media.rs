@@ -8,6 +8,8 @@
 pub enum MediaKind {
     Floppy,
     Tape,
+    /// Sharp Quick Disk (saved back to the file it came from, like a floppy)
+    QuickDisk,
     Other,
 }
 

@@ -202,6 +202,8 @@ fn slot_label(slots: &[emu_modules::emu_core::machine::MediaSlot], slot: &str) -
         MediaKind::Floppy => format!("{}{}", t("ドライブ", "Drive "), n),
         MediaKind::Tape if !many => t("データレコーダ", "Data recorder").to_string(),
         MediaKind::Tape => format!("{} {}", t("テープ", "Tape"), n),
+        MediaKind::QuickDisk if !many => t("クイックディスク", "Quick Disk").to_string(),
+        MediaKind::QuickDisk => format!("{} {}", t("クイックディスク", "Quick Disk"), n),
         MediaKind::Other => s.info.label.clone(),
     }
 }

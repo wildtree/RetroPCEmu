@@ -59,7 +59,7 @@ impl DataLayout {
     /// Default directory for a kind of media.
     pub fn media_dir(&self, machine: &str, kind: crate::MediaKind) -> PathBuf {
         self.machine_dir(machine).join(match kind {
-            crate::MediaKind::Floppy => "DISK",
+            crate::MediaKind::Floppy | crate::MediaKind::QuickDisk => "DISK",
             crate::MediaKind::Tape => "TAPE",
             crate::MediaKind::Other => "SLOT",
         })

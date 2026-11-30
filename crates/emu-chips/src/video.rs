@@ -472,6 +472,10 @@ impl Device for Bitplane {
 ///          attrs (region, optional), attrs_offset (0), attr_row_stride (= row_stride),
 ///          palette, transparent_bg (false)
 ///          glyph / fg / bg / reverse / hidden: expressions of code, attr, col, row, frame
+///          font_planes = [offset, ...]: colour patterns instead (a PCG): plane n at
+///          that offset in the font gives bit n of each dot's palette index; fg, bg
+///          and reverse are not used, and index `transparent` (0) shows the layers
+///          below (hidden cells too)
 pub struct CharDisplay {
     cols: usize,
     rows: usize,
@@ -494,6 +498,8 @@ pub struct CharDisplay {
     e_bg: u32,
     e_rev: u32,
     e_hidden: u32,
+    planes: Vec<usize>,
+    transparent: i64,
     frame: u64,
 }
 
@@ -526,6 +532,8 @@ impl CharDisplay {
             e_bg: bc.expr_param("bg", "0", CELL_VARS),
             e_rev: bc.expr_param("reverse", "0", CELL_VARS),
             e_hidden: bc.expr_param("hidden", "0", CELL_VARS),
+            planes: bc.int_list("font_planes").iter().map(|v| *v as usize).collect(),
+            transparent: bc.int("transparent", 0),
             frame: 0,
         })
     }
@@ -551,6 +559,25 @@ impl Device for CharDisplay {
                 };
                 let v = vars(&[code, attr, col as i64, row as i64, self.frame as i64]);
                 let glyph = ctx.eval(self.e_glyph, &v) as usize;
+                if !self.planes.is_empty() {
+                    let hidden = ctx.eval(self.e_hidden, &v) != 0;
+                    let font = ctx.w.mem.region(self.font);
+                    for l in 0..self.ch {
+                        let y = row * self.ch + l;
+                        let mut bits = [0u8; 8];
+                        if !hidden && l < self.font_stride {
+                            for (n, off) in self.planes.iter().enumerate().take(8) {
+                                bits[n] = font[(off + self.font_off + glyph * self.font_stride + l) % font.len()];
+                            }
+                        }
+                        for b in 0..self.cw.min(8) {
+                            let m = if self.lsb_left { 1 << b } else { 0x80 >> b };
+                            let i = bits.iter().take(self.planes.len()).enumerate().fold(0i64, |a, (n, p)| a | (((p & m != 0) as i64) << n));
+                            out.pixels[y * w + col * self.cw + b] = if i == self.transparent { 0 } else { color(i) };
+                        }
+                    }
+                    continue;
+                }
                 let mut fg = color(ctx.eval(self.e_fg, &v));
                 let mut bg = if self.transparent_bg { 0 } else { color(ctx.eval(self.e_bg, &v)) };
                 if ctx.eval(self.e_rev, &v) != 0 {

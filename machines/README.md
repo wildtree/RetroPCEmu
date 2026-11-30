@@ -11,6 +11,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc8001.toml` | NEC PC-8001 (32KB + 6000h〜7FFFh RAM、PC-80S31、PCG-8100) |
 | `pc8001mk2.toml` | NEC PC-8001mkII |
 | `mz700.toml` | Sharp MZ-700 |
+| `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク。キー配列は MZ-700 のもの) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
@@ -317,6 +318,9 @@ layers = [                      # 奥から手前へ
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
 | `p6_cartridge` | PC-6001 のカートリッジスロット (通常 ROM / 戦士のカートリッジ、大きさで判定)。`@名前` の規則で、オフセットの bit 16-19 が種類 (0/1: 外部 ROM の前半/後半、2: 外部 RAM、3: 6000h-7FFFh への書き込み)、bit 0-15 が CPU アドレス | `ram`, `exram`; in: `f2` (ポート F2h) |
 | `upd1990` | カレンダー時計 | `variant` ("1990"/"4990"), `time_source` ("host"/"emulated"), `utc_offset_hours` (既定: ホストのタイムゾーン); in: `cmd`, `din`, `stb`, `clk`; out: `dout` |
+| `sn76489` | SN76489 (矩形波 3ch + ノイズ)。1 つの部品に複数のチップを持てる: レジスタ 0 はすべてのチップ、1 から順に各チップへ書く | `chips`, `pan` (チップごとの左右 -1〜1); クロックは部品の `clock` |
+| `z80pio` | Z80 PIO (モード 0/1/3、モード 3 の AND/OR 割り込み、モード 2 のベクタ)。CPU の `int_ack` に指定する。ハンドシェイク線は無し | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御; in: `pa`, `pb`; out: `pa_out`, `pb_out`, `int` |
+| `quickdisk` | シャープのクイックディスクと、それを動かす Z80 SIO (チャネル A の bisync 受信・送信、B の DTR/DCD)。`.qdf` / `.mzt` | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御 |
 | `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |
@@ -330,7 +334,7 @@ layers = [                      # 奥から手前へ
 | `screen` | 仮想ディスプレイ (レイヤー合成) | 上記参照 |
 | `palette` | 色表 | `entries`, `color` |
 | `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
-| `char_display` | キャラクタ画面 | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette` |
+| `char_display` | キャラクタ画面。`font_planes` を書くとカラーの PCG (プレーン n が色番号の bit n、`transparent` の色番号 (0) は透明) | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette`, `font_planes`, `transparent` |
 | `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`, `gfx_region`, `gfx_planes`; in: `cols80`, `attr_until`, `text_on`, `gfx_on`, `gfx_mask` |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
 | `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |

@@ -76,7 +76,7 @@ Depends: $depends
 Recommends: $recommends
 Section: otherosfs
 Priority: optional
-Description: retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700)
+Description: retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700, MZ-1500)
  Emulates Japanese 8-bit personal computers from machine definitions
  written in TOML. ROM images are not included: put your own in
  ~/.local/share/emu/<machine>/ROM.

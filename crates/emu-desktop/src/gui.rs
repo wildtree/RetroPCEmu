@@ -492,6 +492,7 @@ fn kind_key(k: MediaKind) -> &'static str {
     match k {
         MediaKind::Floppy => "floppy",
         MediaKind::Tape => "tape",
+        MediaKind::QuickDisk => "quickdisk",
         MediaKind::Other => "other",
     }
 }
@@ -519,6 +520,8 @@ fn slot_label(slots: &[emu_modules::emu_core::machine::MediaSlot], slot: &str) -
         MediaKind::Floppy => format!("{}{}", t("ドライブ", "Drive "), n),
         MediaKind::Tape if !many => t("データレコーダ", "Data recorder").to_string(),
         MediaKind::Tape => format!("{} {}", t("テープ", "Tape"), n),
+        MediaKind::QuickDisk if !many => t("クイックディスク", "Quick Disk").to_string(),
+        MediaKind::QuickDisk => format!("{} {}", t("クイックディスク", "Quick Disk"), n),
         MediaKind::Other => s.info.label.clone(),
     }
 }
@@ -761,7 +764,7 @@ impl Gui {
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match info.kind {
             // the drive saves in the image's own format (D88 or raw)
-            MediaKind::Floppy => Some(p.clone()),
+            MediaKind::Floppy | MediaKind::QuickDisk => Some(p.clone()),
             _ => (info.extensions.first() == Some(&ext)).then(|| p.clone()),
         }
     }

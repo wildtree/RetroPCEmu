@@ -1,7 +1,7 @@
 {
   "name": "emu",
   "short_name": "emu",
-  "description": "Retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700)",
+  "description": "Retro PC emulator (PC-8801, PC-8001, PC-6001mkII, MZ-700, MZ-1500)",
   "id": "./",
   "start_url": "./",
   "scope": "./",
