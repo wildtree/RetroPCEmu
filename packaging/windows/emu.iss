@@ -1,7 +1,7 @@
 ; Inno Setup 7 script for the Windows installer.
 ; Build it with packaging\windows\build.ps1, which compiles emu.exe and passes
 ; the version from Cargo.toml:
-;   ISCC.exe /DAppVersion=0.9.5 packaging\windows\emu.iss
+;   ISCC.exe /DAppVersion=0.9.6 packaging\windows\emu.iss
 ; The installer contains no ROMs; users put their own in Documents\emu.
 
 #ifndef AppVersion
