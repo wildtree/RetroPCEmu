@@ -11,10 +11,13 @@ export function setup(canvasId) {
     const onKey = (down) => (e) => {
         const wake = () => { if (ac && ac.state === 'suspended') ac.resume(); };
         wake();
-        if (!capture || e.isComposing || e.keyCode === 229) return;
+        if (e.isComposing || e.keyCode === 229) return;
         const target = e.target;
         if (target && target !== canvas && target !== document.body && target.tagName !== 'HTML') return;
-        keys.push(e.code, e.key, down, e.repeat);
+        keys.push(e.code, e.key, down, e.repeat, e.ctrlKey);
+        // a menu panel has the keyboard (the page keeps the keys from the machine
+        // then, but still sees the shortcuts): the browser's handling is egui's
+        if (!capture) return;
         // keep the browser's own uses of these keys out of the way while the
         // machine has the keyboard (reload, developer tools and full screen stay)
         const browserKey = e.code === 'F5' && (e.ctrlKey || e.metaKey)
@@ -24,8 +27,10 @@ export function setup(canvasId) {
     };
     window.addEventListener('keydown', onKey(true), true);
     window.addEventListener('keyup', onKey(false), true);
+    // the menu key (and a long press) would open the browser's menu over the machine
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
     // keys held while the page loses focus would stay pressed
-    window.addEventListener('blur', () => keys.push('__blur', '', false, false));
+    window.addEventListener('blur', () => keys.push('__blur', '', false, false, false));
     for (const ev of ['pointerdown', 'touchstart']) {
         window.addEventListener(ev, () => { if (ac && ac.state === 'suspended') ac.resume(); }, true);
     }
@@ -35,7 +40,7 @@ export function setup(canvasId) {
     watchUpdates();
 }
 
-/** Key events since the last call: code, key, down, repeat (flat). */
+/** Key events since the last call: code, key, down, repeat, ctrl (flat). */
 export function takeKeys() {
     return keys.splice(0, keys.length);
 }
@@ -173,6 +178,13 @@ export async function fetchBytes(url) {
     } catch (e) {
         return null;
     }
+}
+
+export function isFullscreen() { return !!document.fullscreenElement; }
+
+/** Full screen on or off (nothing when it already is, or is not allowed here). */
+export function setFullscreen(on) {
+    if (on !== !!document.fullscreenElement) toggleFullscreen();
 }
 
 export function toggleFullscreen() {

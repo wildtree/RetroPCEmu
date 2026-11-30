@@ -1,0 +1,66 @@
+# Sharp MZ-1E05 floppy disk interface with two drives, as a sub-assembly.
+#
+#   D8h-DBh  MB8876 FDC (command/status, track, sector, data; inverted data bus,
+#            so the monitor complements what it writes and reads)
+#   DCh      bit 7 = motors on, bit 2 = take bits 1-0 as the drive number
+#   DDh      bit 0 = head (side) as written
+#   DFh      bit 0 = interrupt on DRQ
+#
+# Drives take .d88 (and raw .2d) images: 2D (40 cylinders) or 2DD (80), two sides,
+# 16 x 256-byte sectors. The side line follows EmuZ-1500 (CSCP), so disks made
+# there read the same here.
+#
+# The unit's own ROM is only for machines whose monitor has no floppy code (the
+# MZ-700): see parts/mz1e05_bios.toml. The MZ-1500 boots floppies from its own
+# 9Z-502M and needs no ROM file for the unit.
+#
+# Use from a machine definition:
+#   [[module]]
+#   file = "parts/mz1e05.toml"
+#   prefix = "fdd"
+#   connect = { host_io = "io", connected = "fdd_unit", irq = "fdd_irq" }
+#
+#   host_io    the machine's I/O space
+#   connected  0 = no unit (the ports read FFh, so the monitor finds no floppy), 1 = fitted
+#   irq        out: interrupt request (DRQ while DFh bit 0 is set)
+
+[[latch]]
+name = "dc"
+
+[[latch]]
+name = "dd"
+
+[[latch]]
+name = "df"
+
+[[io]]
+space = "host_io"
+port = 0xDC
+write = "dc"
+value = "(data & 4) ? data : ((data & ~3) | (old & 3))"   # drive number only with bit 2
+
+[[io]]
+space = "host_io"
+port = 0xDD
+write = "dd"
+
+[[io]]
+space = "host_io"
+port = 0xDF
+write = "df"
+
+[[device]]
+name = "fdc"
+type = "mb8877"
+invert = true
+drives = 2
+slot_prefix = "fd"
+motor_on_ms = 560
+motor_off_ms = 1500
+io = { space = "host_io", base = 0xD8 }
+inputs = { drive = "dc[1:0]", side = "dd[0]", motor = "dc[7]", connected = "connected" }
+outputs = { drq = "drq" }
+
+[[signal]]
+name = "irq"
+expr = "connected && drq && df[0]"

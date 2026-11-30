@@ -4,6 +4,7 @@
 #   40x25 colour character display plus a 3-plane PCG (1024 colour patterns),
 #   palette, two SN76489 sound generators, Quick Disk drive (Z80 SIO), Z80 PIO,
 #   data recorder; memory-mapped 8255 + 8253 at E000h as on the MZ-700.
+#   Optional MZ-1E05 floppy disk unit (switch; the 9Z-502M boots from it).
 #
 # Built from generic parts. Hardware facts follow the Common Source Code Project's
 # EmuZ-1500 and the monitor ROM.
@@ -27,6 +28,21 @@ down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
 buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "Enter"]
+
+# MZ-1E05 floppy disk unit. With it the monitor tries the floppy first at power-on
+# (and only then the Quick Disk); without it, the Quick Disk.
+[[switch]]
+name = "fdd_unit"
+label = "Floppy disk unit"
+label_ja = "フロッピーディスクユニット"
+default = 0
+reset = true
+choices = [{ label = "None", label_ja = "なし", value = 0 }, { label = "MZ-1E05 (2 drives)", label_ja = "MZ-1E05 (2 ドライブ)", value = 1 }]
+
+[[module]]
+file = "parts/mz1e05.toml"
+prefix = "fdd"
+connect = { host_io = "io", connected = "fdd_unit", irq = "fdd_irq" }
 
 [clock.cpu]
 hz = 3579545          # 14.31818 MHz / 4
@@ -208,7 +224,7 @@ clock = "cpu"
 space = "main"
 iospace = "io"
 int_ack = "pio"                                            # mode 2 vector from the PIO
-inputs = { int = "(pit_out2 && ppi_pc[2]) || pio_int" }    # 8253 counter 2 gated by 8255 PC2, or the PIO
+inputs = { int = "(pit_out2 && ppi_pc[2]) || pio_int || fdd_irq" }   # 8253 counter 2 gated by 8255 PC2, the PIO, the floppy DRQ
 
 [[device]]
 name = "ppi"

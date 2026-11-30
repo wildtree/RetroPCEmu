@@ -124,6 +124,8 @@ impl Panel {
 enum Purpose {
     Insert(String),
     Roms,
+    /// ROMs that take the place of all the machine's ROMs in the browser
+    ReplaceRoms,
     MachineDef,
 }
 
@@ -154,6 +156,10 @@ enum Action {
     EditDip(String),
     Scale(Scale),
     Fullscreen,
+    /// full screen without the toolbar and status bar (the menu key or a tap calls them up)
+    FullscreenBare,
+    /// back from either full screen to the window
+    Windowed,
     Speed(Speed),
     Pause(bool),
     CharInput(bool),
@@ -163,6 +169,10 @@ enum Action {
     SoftKeyboard(bool),
     AddRoms,
     DeleteRom(String),
+    /// Delete every ROM of the machine kept in the browser: asks first (false = cancel)
+    DeleteAllRoms(bool),
+    ConfirmDeleteAllRoms(bool),
+    ReplaceRoms,
     DeleteLibrary(String),
 }
 
@@ -274,12 +284,38 @@ pub struct WebApp {
     /// the on-screen keyboard (for touch screens), shown or not
     soft_kbd: emu_ui::SoftKeyboard,
     show_kbd: bool,
+    /// "Delete all ROMs" was pressed once: waiting for the confirmation
+    confirm_delete_roms: bool,
     /// the keyboard for machines whose definition has none
     generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
     /// no sound (the status bar's 🔊 / 🔇)
     muted: bool,
     /// the update notice was put off for this visit
     update_later: bool,
+    /// full screen without bars (where the browser allows no full screen, as in the
+    /// Android app, just the bars hidden); `overlay`: the bars are called up over the
+    /// screen; `bare_seen`: the page has been seen in full screen since (leaving it ends the mode)
+    bare: bool,
+    overlay: bool,
+    bare_seen: bool,
+    /// the mouse resting at the top or bottom edge calls the hidden bars up
+    hover: emu_ui::EdgeHover,
+    /// a panel opened from the keyboard (Alt shortcut): put its first button in
+    /// focus next frame, and place the panel under its toolbar button once drawn
+    focus_panel: bool,
+    panel_x_pending: bool,
+    /// the open panel is worked from the keyboard (it had the focus, or a shortcut
+    /// opened it): keys stay out of the machine until it closes, even between pages
+    kbd_menu: bool,
+    /// the focus fell on a panel's scroll area: one more Tab next frame
+    tab_again: bool,
+    /// the toolbar button chosen in the keyboard menu (while no panel is open)
+    tool_sel: usize,
+    /// the panel page drawn last frame (a page's first frame only sizes it, and
+    /// its buttons cannot take the focus then)
+    panel_drawn: Option<Panel>,
+    /// the menu (or a text field) has the keyboard: keys do not reach the machine
+    egui_keys: bool,
 }
 
 impl WebApp {
@@ -354,9 +390,21 @@ impl WebApp {
             actions: vec![],
             soft_kbd: Default::default(),
             show_kbd: glue::pref_get("soft_keyboard").as_deref() == Some("1"),
+            confirm_delete_roms: false,
             generic_kbd: emu_modules::generic_keyboard(),
             muted: glue::pref_get("muted").as_deref() == Some("1"),
             update_later: false,
+            bare: false,
+            overlay: false,
+            bare_seen: false,
+            hover: Default::default(),
+            focus_panel: false,
+            panel_x_pending: false,
+            kbd_menu: false,
+            tab_again: false,
+            tool_sel: 0,
+            panel_drawn: None,
+            egui_keys: false,
         };
         glue::set_muted(app.muted);
         // a saved user definition: load the list first, then that machine
@@ -640,6 +688,29 @@ impl WebApp {
         });
     }
 
+    /// Delete every ROM of the machine kept in the browser, then store `files` (if any).
+    fn replace_roms(&mut self, files: Vec<(String, Vec<u8>)>) {
+        let prefix = format!("rom/{}/", self.rom_machine());
+        let machine = self.rom_machine();
+        let inbox = self.inbox.clone();
+        spawn(async move {
+            let old = glue::db_keys(&prefix).await;
+            for k in &old {
+                glue::db_delete(k).await;
+            }
+            let n = files.len();
+            for (name, data) in files {
+                if let Err(e) = glue::db_put(&loader::rom_key(&machine, &name), &data).await {
+                    inbox.borrow_mut().push(Done::Note(e));
+                }
+            }
+            if n == 0 {
+                inbox.borrow_mut().push(Done::Note(format!("{} {}", old.len(), t("個の ROM をブラウザから削除しました", "ROM file(s) deleted from the browser"))));
+            }
+            inbox.borrow_mut().push(Done::RomsStored(n));
+        });
+    }
+
     fn add_machine_def(&mut self, name: String, data: Vec<u8>) {
         if emu_modules::machine_name(&data).is_none() {
             self.notify(format!("{}: {}", name, t("マシン定義ではありません", "not a machine definition")));
@@ -735,7 +806,17 @@ impl WebApp {
                 self.scale = s;
                 glue::pref_set("scale", s.name());
             }
-            Action::Fullscreen => glue::toggle_fullscreen(),
+            Action::Fullscreen | Action::FullscreenBare | Action::Windowed => {
+                // (where the browser allows no full screen, as in the Android app,
+                // only the bars come and go)
+                let bare = matches!(a, Action::FullscreenBare);
+                glue::set_fullscreen(!matches!(a, Action::Windowed));
+                if bare && !self.bare {
+                    self.bare_seen = false;
+                }
+                self.bare = bare;
+                self.overlay = false;
+            }
             Action::Speed(s) => self.speed = s,
             Action::Pause(p) => {
                 self.paused = p;
@@ -771,6 +852,17 @@ impl WebApp {
             Action::AddRoms => {
                 self.pick(Purpose::Roms, "", true);
             }
+            Action::ConfirmDeleteAllRoms(on) => self.confirm_delete_roms = on,
+            Action::DeleteAllRoms(yes) => {
+                self.confirm_delete_roms = false;
+                if yes {
+                    self.replace_roms(vec![]);
+                }
+            }
+            Action::ReplaceRoms => {
+                self.confirm_delete_roms = false;
+                self.pick(Purpose::ReplaceRoms, "", true);
+            }
             Action::DeleteRom(key) => {
                 let inbox = self.inbox.clone();
                 spawn(async move {
@@ -804,6 +896,9 @@ impl WebApp {
                 self.insert_data(&slot, &name, data, true);
             }
             Done::Picked(Purpose::Roms, files) => self.store_roms(files),
+            // cancelled: keep the ROMs there are
+            Done::Picked(Purpose::ReplaceRoms, files) if files.is_empty() => {}
+            Done::Picked(Purpose::ReplaceRoms, files) => self.replace_roms(files),
             Done::Picked(Purpose::MachineDef, mut files) => {
                 let (name, data) = files.remove(0);
                 self.add_machine_def(name, data);
@@ -865,7 +960,9 @@ impl WebApp {
             }
             "set" => self.actions.push(Action::SetSwitch(h.switch.clone(), h.value)),
             "filter" => self.actions.push(Action::Scale(self.scale.next())),
-            "fullscreen" => self.actions.push(Action::Fullscreen),
+            // (each turns its own full screen on and off)
+            "fullscreen" => self.actions.push(if self.is_fullscreen() && !self.bare { Action::Windowed } else { Action::Fullscreen }),
+            "fullscreen_bare" => self.actions.push(if self.bare { Action::Windowed } else { Action::FullscreenBare }),
             other => log::warn!("unknown hotkey action '{}'", other),
         }
         true
@@ -909,7 +1006,23 @@ impl WebApp {
             "AltLeft" | "AltRight" => self.alt = k.down,
             _ => {}
         }
+        if emu_ui::is_menu_key(&k.code, &k.key, k.ctrl || self.ctrl) {
+            if k.down && !k.repeat {
+                self.menu_key();
+            }
+            return;
+        }
         if k.repeat {
+            return;
+        }
+        if (self.egui_keys || self.kbd_menu) && k.down {
+            // the menu (or a text field) has the keyboard; releases still reach the
+            // machine, so no key stays down there
+            if self.kbd_menu && self.panel.is_none() {
+                self.toolbar_key(&k.code);
+            } else if k.code == "Escape" {
+                self.menu_back();
+            }
             return;
         }
         if k.down && self.hotkey(&k.code) {
@@ -1079,39 +1192,74 @@ impl WebApp {
 
         // ---- toolbar: large buttons that open panels of large buttons (finger-friendly)
         let mut toggle: Option<(Panel, f32)> = None;
-        let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        // full screen without bars: they show only when called up, over the screen
+        if self.bare {
+            if glue::is_fullscreen() {
+                self.bare_seen = true;
+            } else if self.bare_seen {
+                (self.bare, self.overlay) = (false, false);
+            }
+        }
+        // (called up by a tap, the mouse at an edge, the keyboard menu, or an open panel)
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            // the mouse (or a finger) takes over from the keyboard menu
+            self.kbd_menu = false;
+        }
+        let panel_open = self.panel.is_some();
+        let hover = self.hover.update(ctx, self.bare && !self.overlay, panel_open);
+        let (bars, over) = (!self.bare || self.overlay || hover || panel_open || self.kbd_menu, self.bare);
+        let fs = self.is_fullscreen();
+        let mut rects = vec![];
+        let tsel = (self.kbd_menu && self.panel.is_none()).then_some(self.tool_sel);
+        let bar = bars.then(|| emu_ui::bar(ctx, "toolbar", true, over, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = emu_ui::tool_width(ui.available_width(), 8);
             let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
-            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
+            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ウィンドウ", "Window"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 let open = self.panel.as_ref().map(|p| p.root());
-                for (panel, icon, label) in [
+                for (i, (panel, icon, label)) in [
                     (Panel::System, "⚙", t("システム", "System")),
                     (Panel::Media, "💾", t("メディア", "Media")),
                     (Panel::Settings, "🔧", t("設定", "Settings")),
                     (Panel::Display, "🖥", t("表示", "View")),
-                ] {
-                    let r = tool_button(ui, w, icon, label, size, open.as_ref() == Some(&panel));
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = tool_button(ui, w, icon, label, size, open.as_ref() == Some(&panel), tsel == Some(i));
                     if r.clicked() {
-                        toggle = Some((panel, r.rect.left()));
+                        toggle = Some((panel.clone(), r.rect.left()));
+                    }
+                    if open.as_ref() == Some(&panel) && self.panel_x_pending {
+                        self.panel_x = r.rect.left();
+                        self.panel_x_pending = false;
                     }
                 }
-                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, self.show_kbd).clicked() {
+                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, self.show_kbd, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!self.show_kbd));
                 }
-                if tool_button(ui, w, pause_icon, pause_label, size, self.paused).clicked() {
+                if tool_button(ui, w, pause_icon, pause_label, size, self.paused, tsel == Some(5)).clicked() {
                     acts.push(Action::Pause(!self.paused));
                 }
-                if tool_button(ui, w, "⛶", t("全画面", "Full"), size, false).clicked() {
-                    acts.push(Action::Fullscreen);
+                // in full screen it takes you back to the window, and says so
+                let (fs_icon, fs_label) = if fs { ("🗖", t("ウィンドウ", "Window")) } else { ("⛶", t("全画面", "Full")) };
+                if tool_button(ui, w, fs_icon, fs_label, size, false, tsel == Some(6)).clicked() {
+                    acts.push(self.fullscreen_button());
                 }
-                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), size, open == Some(Panel::Help));
+                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), size, open == Some(Panel::Help), tsel == Some(7));
                 if r.clicked() {
                     toggle = Some((Panel::Help, r.rect.left()));
                 }
+                if open == Some(Panel::Help) && self.panel_x_pending {
+                    self.panel_x = r.rect.left();
+                    self.panel_x_pending = false;
+                }
             });
-        });
+        }));
+        if let Some(b) = &bar {
+            rects.push(b.response.rect);
+        }
         // ---- a newer version is ready (installed page: its service worker found it)
         if !self.update_later {
             let v = glue::update_ready();
@@ -1134,82 +1282,102 @@ impl WebApp {
             self.panel = if same { None } else { Some(p) };
             self.panel_x = x;
         }
-        if let Some(p) = self.panel.clone() {
+        if let (Some(p), Some(bar)) = (self.panel.clone(), &bar) {
             let mut nav: Option<Option<Panel>> = None;
             let shown = emu_ui::show_panel(ctx, bar.response.rect, self.panel_x, &format!("{:?}", p), |ui| {
                 self.panel_ui(ui, &p, &slots, &status, &mut acts, &mut nav);
             });
+            rects.push(shown.rect);
+            self.panel_drawn = Some(p.clone());
             if let Some(n) = nav {
+                // a new page from the keyboard: its first button takes the focus
+                self.focus_panel |= self.kbd_menu && n.is_some();
+                // (closed by a choice: back to the machine)
+                self.kbd_menu &= n.is_some();
                 self.panel = n;
             } else if shown.tapped_outside {
                 self.panel = None;
             }
         }
+        if self.panel.is_none() {
+            self.focus_panel = false;
+            self.panel_drawn = None;
+        } else if ctx.wants_keyboard_input() {
+            self.kbd_menu = true;
+            self.tab_again = emu_ui::focus_off_button(ctx);
+        }
 
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let tip = if self.muted { t("音を出す", "Sound on") } else { t("消音", "Mute") };
-                if emu_ui::mute_button(ui, self.muted, tip).clicked() {
-                    self.muted = !self.muted;
-                    glue::set_muted(self.muted);
-                    glue::pref_set("muted", if self.muted { "1" } else { "0" });
-                }
-                let Some(m) = &self.m else {
-                    ui.label(if self.loading { t("読み込み中…", "Loading…") } else { "" });
-                    return;
-                };
-                ui.label(&m.info.name);
-                if let Some((_, hz)) = m.cpus().first() {
-                    ui.label(format!("{:.2}MHz", hz / 1e6));
-                }
-                ui.label(format!("{:.0}fps", self.fps));
-                match (self.paused, self.speed) {
-                    (true, _) => {
-                        ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
+        if bars {
+            let st = emu_ui::bar(ctx, "status", false, over, |ui| {
+                ui.horizontal(|ui| {
+                    let tip = if self.muted { t("音を出す", "Sound on") } else { t("消音", "Mute") };
+                    if emu_ui::mute_button(ui, self.muted, tip).clicked() {
+                        self.muted = !self.muted;
+                        glue::set_muted(self.muted);
+                        glue::pref_set("muted", if self.muted { "1" } else { "0" });
                     }
-                    (false, Speed::X1) => {}
-                    (false, s) => {
-                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("{:?}", s));
+                    let Some(m) = &self.m else {
+                        ui.label(if self.loading { t("読み込み中…", "Loading…") } else { "" });
+                        return;
+                    };
+                    ui.label(&m.info.name);
+                    if let Some((_, hz)) = m.cpus().first() {
+                        ui.label(format!("{:.2}MHz", hz / 1e6));
                     }
-                }
-                if !glue::audio_running() {
-                    ui.separator();
-                    ui.colored_label(egui::Color32::GRAY, t("🔇 クリックかキー入力で音が出ます", "🔇 click or press a key for sound"));
-                }
-                for (slot, st) in &status {
-                    ui.separator();
-                    let now = Instant::now();
-                    let led = self.leds.entry(slot.clone()).or_insert((st.activity, now.checked_sub(Duration::from_secs(1)).unwrap_or(now)));
-                    if led.0 != st.activity {
-                        *led = (st.activity, now);
-                    }
-                    let lit = now.duration_since(led.1) < Duration::from_millis(150);
-                    match &st.tape {
-                        Some(tp) => {
-                            let sym = match (tp.state, tp.moving) {
-                                (TapeState::Recording, _) => "●",
-                                (TapeState::Playing, true) => "▶",
-                                (TapeState::Playing, false) => "▷",
-                                _ => "■",
-                            };
-                            let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
-                            ui.colored_label(col, sym);
-                            ui.label(if st.loaded { format!("{} {}/{}", st.name, fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                    ui.label(format!("{:.0}fps", self.fps));
+                    match (self.paused, self.speed) {
+                        (true, _) => {
+                            ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
                         }
-                        None => {
-                            ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
-                            ui.label(if st.loaded { st.name.clone() } else { slot_label(&slots, slot) });
+                        (false, Speed::X1) => {}
+                        (false, s) => {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("{:?}", s));
                         }
                     }
-                }
-                if let Some((msg, at)) = &self.message {
-                    if at.elapsed() < Duration::from_secs(5) {
+                    if !glue::audio_running() {
                         ui.separator();
-                        ui.label(msg);
+                        ui.colored_label(egui::Color32::GRAY, t("🔇 クリックかキー入力で音が出ます", "🔇 click or press a key for sound"));
                     }
-                }
+                    for (slot, st) in &status {
+                        ui.separator();
+                        let now = Instant::now();
+                        let led = self.leds.entry(slot.clone()).or_insert((st.activity, now.checked_sub(Duration::from_secs(1)).unwrap_or(now)));
+                        if led.0 != st.activity {
+                            *led = (st.activity, now);
+                        }
+                        let lit = now.duration_since(led.1) < Duration::from_millis(150);
+                        match &st.tape {
+                            Some(tp) => {
+                                let sym = match (tp.state, tp.moving) {
+                                    (TapeState::Recording, _) => "●",
+                                    (TapeState::Playing, true) => "▶",
+                                    (TapeState::Playing, false) => "▷",
+                                    _ => "■",
+                                };
+                                let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
+                                ui.colored_label(col, sym);
+                                ui.label(if st.loaded { format!("{} {}/{}", st.name, fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                            }
+                            None => {
+                                ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
+                                ui.label(if st.loaded { st.name.clone() } else { slot_label(&slots, slot) });
+                            }
+                        }
+                    }
+                    if let Some((msg, at)) = &self.message {
+                        if at.elapsed() < Duration::from_secs(5) {
+                            ui.separator();
+                            ui.label(msg);
+                        }
+                    }
+                });
             });
-        });
+            rects.push(st.response.rect);
+        } else if let Some((msg, at)) = &self.message {
+            if at.elapsed() < Duration::from_secs(5) {
+                emu_ui::toast(ctx, msg);
+            }
+        }
 
         // ---- on-screen keyboard, above the status bar (at most half the window)
         if self.show_kbd {
@@ -1231,6 +1399,16 @@ impl WebApp {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.available_rect_before_wrap();
+            // without bars, a tap (click) on the machine's screen (not the ROM page's
+            // buttons) calls them up or puts them away; one that only closes a panel
+            // does neither
+            let showing = self.tex.is_some() && self.m.as_ref().and_then(|m| m.screen(0)).is_some();
+            if self.bare && showing && !panel_open && !ctx.is_pointer_over_area() {
+                if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| avail.contains(p))) {
+                    self.overlay = !self.overlay;
+                    self.panel = None;
+                }
+            }
             match (&self.tex, self.m.as_ref().and_then(|m| m.screen(0))) {
                 (Some(tex), Some(f)) => {
                     let (fw, fh) = (f.width as f32, f.height as f32);
@@ -1254,7 +1432,8 @@ impl WebApp {
                     ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 }
                 _ => {
-                    ui.vertical_centered(|ui| {
+                    // scrolls when the ROM list does not fit (a phone held upright)
+                    egui::ScrollArea::vertical().show(ui, |ui| ui.vertical_centered(|ui| {
                         ui.add_space(avail.height() * 0.25);
                         if self.loading {
                             ui.label(t("読み込み中…", "Loading…"));
@@ -1262,9 +1441,9 @@ impl WebApp {
                             ui.heading(self.mref.name().unwrap_or_default());
                             ui.label(e);
                             ui.add_space(8.0);
-                            self.rom_help(ui, &mut acts);
+                            self.rom_help(ui, &mut acts, true);
                         }
-                    });
+                    }));
                 }
             }
         });
@@ -1277,7 +1456,7 @@ impl WebApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(e);
                     ui.add_space(8.0);
-                    self.rom_help(ui, &mut acts);
+                    self.rom_help(ui, &mut acts, false);
                 });
             });
             if !open {
@@ -1317,6 +1496,7 @@ impl WebApp {
             egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong(format!("emu {} (Web)", env!("CARGO_PKG_VERSION")));
+                    ui.label(emu_ui::COPYRIGHT);
                     ui.separator();
                     if let Some(m) = &self.m {
                         ui.label(format!("{} — {}", m.info.name, m.info.description));
@@ -1345,7 +1525,7 @@ impl WebApp {
             let mut open = true;
             egui::Window::new(t("ROM とブラウザ内のファイル", "ROMs and stored files")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.rom_help(ui, &mut acts);
+                    self.rom_help(ui, &mut acts, false);
                     ui.separator();
                     ui.label(format!("{} ({})", t("保存したディスク・テープ", "Stored disks and tapes"), self.machine_name()));
                     if self.library.is_empty() {
@@ -1366,20 +1546,120 @@ impl WebApp {
             self.files_window = open;
         }
 
+        self.hover.set_rects(rects);
         self.actions.extend(acts);
     }
 
+    /// In either full screen (or, on the web, with the bars hidden where the
+    /// browser allows no full screen).
+    fn is_fullscreen(&self) -> bool {
+        self.bare || glue::is_fullscreen()
+    }
+
+    /// The toolbar's full screen button: back to the window from either full
+    /// screen, otherwise into the one with bars.
+    fn fullscreen_button(&self) -> Action {
+        if self.is_fullscreen() { Action::Windowed } else { Action::Fullscreen }
+    }
+
+    /// The menu key: start working the menu from the keyboard (a toolbar button
+    /// chosen, or the open panel's first button in focus), or leave it.
+    fn menu_key(&mut self) {
+        if self.kbd_menu {
+            self.kbd_menu = false;
+            self.panel = None;
+        } else {
+            self.kbd_menu = true;
+            self.focus_panel = self.panel.is_some();
+        }
+    }
+
+    /// A key while the keyboard menu has a toolbar button chosen.
+    fn toolbar_key(&mut self, code: &str) {
+        match emu_ui::tool_key(code) {
+            Some(emu_ui::ToolKey::Move(d)) => self.tool_sel = (self.tool_sel as isize + d).rem_euclid(emu_ui::TOOLS as isize) as usize,
+            Some(k @ (emu_ui::ToolKey::Activate | emu_ui::ToolKey::Open)) => {
+                if k == emu_ui::ToolKey::Open && (4..=6).contains(&self.tool_sel) {
+                    return;
+                }
+                let panel = match self.tool_sel {
+                    0 => Panel::System,
+                    1 => Panel::Media,
+                    2 => Panel::Settings,
+                    3 => Panel::Display,
+                    4 => return self.actions.push(Action::SoftKeyboard(!self.show_kbd)),
+                    5 => return self.actions.push(Action::Pause(!self.paused)),
+                    6 => return self.actions.push(self.fullscreen_button()),
+                    _ => Panel::Help,
+                };
+                self.panel = Some(panel);
+                self.focus_panel = true;
+                self.panel_x_pending = true;
+            }
+            Some(emu_ui::ToolKey::Leave) => self.kbd_menu = false,
+            None => {}
+        }
+    }
+
+    /// Esc in the keyboard menu: back a page, from a panel's first page back to
+    /// its toolbar button, and from there out of the menu.
+    fn menu_back(&mut self) {
+        match self.panel.clone() {
+            Some(p) => match p.parent() {
+                Some(up) => {
+                    self.panel = Some(up);
+                    self.focus_panel = true;
+                }
+                None => {
+                    self.tool_sel = match p {
+                        Panel::System => 0,
+                        Panel::Media => 1,
+                        Panel::Settings => 2,
+                        Panel::Display => 3,
+                        _ => 7,
+                    };
+                    self.panel = None;
+                }
+            },
+            None => self.kbd_menu = false,
+        }
+    }
+
     /// ROM list of the machine with where each came from, and how to add them.
-    fn rom_help(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    /// `centered`: in a centred layout (the start screen), where a grid would be
+    /// placed from the left edge.
+    fn rom_help(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>, centered: bool) {
         let machine = self.rom_machine();
         ui.label(format!("{} ({})", t("ROM", "ROMs"), machine));
+        if !centered {
+            self.rom_grid(ui, acts);
+        } else {
+            // indent by half the room the grid leaves, using its width from the last frame
+            let id = ui.id().with("rom_grid_width");
+            let last = ui.data(|d| d.get_temp::<f32>(id));
+            let pad = ((ui.available_width() - last.unwrap_or(0.0)) / 2.0).max(0.0);
+            let w = ui
+                .horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| self.rom_grid(ui, acts)).response.rect.width()
+                })
+                .inner;
+            if last.is_none_or(|l| (l - w).abs() > 0.5) {
+                ui.data_mut(|d| d.insert_temp(id, w));
+                ui.ctx().request_repaint();
+            }
+        }
+        self.rom_buttons(ui, acts);
+    }
+
+    fn rom_grid(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         egui::Grid::new("roms").striped(true).show(ui, |ui| {
             for r in &self.roms {
                 ui.label(&r.file);
                 match r.src {
                     RomSrc::Browser => {
                         ui.label(t("ブラウザ内", "in the browser"));
-                        if ui.small_button(t("削除", "Delete")).clicked() {
+                        if ui.small_button("×").on_hover_text(t("削除", "Delete")).clicked() {
                             acts.push(Action::DeleteRom(loader::rom_key(&r.machine, &r.file)));
                         }
                     }
@@ -1395,8 +1675,32 @@ impl WebApp {
                 ui.end_row();
             }
         });
+    }
+
+    fn rom_buttons(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        let machine = self.rom_machine();
+        // one button per line: a row would not stay centred on the start screen
+        let stored = self.roms.iter().any(|r| r.src == RomSrc::Browser);
         if ui.button(t("ROM ファイルを追加…", "Add ROM files…")).clicked() {
             acts.push(Action::AddRoms);
+        }
+        if ui
+            .add_enabled(stored, egui::Button::new(t("すべて入れ替え…", "Replace all…")))
+            .on_hover_text(t("選んだファイルで、ブラウザ内のこの機種の ROM をすべて置き換えます", "Replace all of this machine's ROMs in the browser with the files you choose"))
+            .clicked()
+        {
+            acts.push(Action::ReplaceRoms);
+        }
+        if self.confirm_delete_roms {
+            ui.colored_label(egui::Color32::from_rgb(255, 140, 90), t("ブラウザ内のこの機種の ROM をすべて削除しますか？", "Delete all of this machine's ROMs in the browser?"));
+            if ui.button(t("削除する", "Delete")).clicked() {
+                acts.push(Action::DeleteAllRoms(true));
+            }
+            if ui.button(t("やめる", "Cancel")).clicked() {
+                acts.push(Action::DeleteAllRoms(false));
+            }
+        } else if ui.add_enabled(stored, egui::Button::new(t("すべて削除", "Delete all"))).clicked() {
+            acts.push(Action::ConfirmDeleteAllRoms(true));
         }
         ui.small(t(
             "ROM はこのブラウザの中だけに保存されます。ファイルをページにドロップしても追加できます。",
@@ -1697,10 +2001,28 @@ impl WebApp {
                     }
                 }
                 ui.separator();
-                if big(ui, t("全画面", "Fullscreen")).clicked() {
-                    acts.push(Action::Fullscreen);
-                    *nav = Some(None);
+                // the two modes this one can change to (window / full screen / without bars)
+                let (on, bare) = (self.is_fullscreen(), self.bare);
+                let mut modes = vec![];
+                if on {
+                    modes.push((t("ウィンドウモード", "Windowed"), Action::Windowed));
                 }
+                if !on || bare {
+                    modes.push((if bare { t("全画面 (バーを表示する)", "Fullscreen with bars") } else { t("全画面", "Fullscreen") }, Action::Fullscreen));
+                }
+                if !bare {
+                    modes.push((t("全画面 (バーを隠す)", "Fullscreen without bars"), Action::FullscreenBare));
+                }
+                for (label, act) in modes {
+                    if big(ui, label).clicked() {
+                        acts.push(act);
+                        *nav = Some(None);
+                    }
+                }
+                ui.small(t(
+                    "バーを隠した全画面では、画面のタップ (クリック) か、マウスを上端・下端に止めるとバーが出ます。キーボードではメニューキーか Ctrl+F10",
+                    "Without bars, a tap (click) on the screen or the mouse resting at the top or bottom edge calls them up; from the keyboard, the menu key or Ctrl+F10",
+                ));
                 ui.separator();
                 ui.label(t("操作画面の大きさ", "Interface size"));
                 let row: Vec<(&str, bool)> = emu_ui::ZOOMS.iter().map(|(z, ja, en)| (t(ja, en), (self.ui_scale - z).abs() < 0.01)).collect();
@@ -1723,6 +2045,23 @@ impl WebApp {
 }
 
 impl eframe::App for WebApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.focus_panel && self.panel.is_some() && self.panel == self.panel_drawn {
+            self.focus_panel = false;
+            // a Tab with nothing in focus gives it to the panel's first button (the
+            // toolbar's buttons take no focus)
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            self.tab_again = true;
+        }
+        if std::mem::take(&mut self.tab_again) {
+            raw.events.push(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let done: Vec<Done> = self.inbox.borrow_mut().drain(..).collect();
         for d in done {
@@ -1733,7 +2072,8 @@ impl eframe::App for WebApp {
         for (name, data) in dropped {
             self.file_dropped(name, data);
         }
-        glue::set_capture(!ctx.wants_keyboard_input());
+        self.egui_keys = ctx.wants_keyboard_input();
+        glue::set_capture(!self.egui_keys);
         self.keys();
         self.poll_pads();
         self.step();

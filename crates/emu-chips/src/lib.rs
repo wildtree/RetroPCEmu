@@ -5,6 +5,7 @@ pub mod crtc;
 pub mod d88;
 pub mod i8253;
 pub mod i8255;
+pub mod mb8877;
 pub mod misc;
 pub mod pc6001;
 pub mod pcg;
@@ -29,6 +30,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("i8257", "Intel 8257 DMA controller (register model)", |bc| Ok(Box::new(crtc::I8257::new(bc)?)));
     reg.add("upd3301", "NEC uPD3301 CRT controller + frame timing", |bc| Ok(Box::new(crtc::Upd3301::new(bc)?)));
     reg.add("upd765", "NEC uPD765A floppy disk controller with D88 drives", |bc| Ok(Box::new(upd765::Upd765::new(bc)?)));
+    reg.add("mb8877", "Fujitsu MB8877/MB8876 (WD1793 family) floppy disk controller with D88 drives", |bc| Ok(Box::new(mb8877::Mb8877::new(bc)?)));
     reg.add("upd1990", "NEC uPD1990A calendar clock", |bc| Ok(Box::new(upd1990::Upd1990::new(bc)?)));
     reg.add("ym2203", "Yamaha YM2203 OPN (FM + SSG)", |bc| Ok(Box::new(ym2203::Ym2203::new(bc)?)));
     reg.add("priority_intc", "Priority interrupt controller (i8214 style)", |bc| Ok(Box::new(misc::PriorityIntc::new(bc)?)));

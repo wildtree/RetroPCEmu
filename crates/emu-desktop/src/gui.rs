@@ -137,6 +137,10 @@ enum Action {
     EditDip(String),
     Scale(Scale),
     Fullscreen,
+    /// full screen without the toolbar and status bar (the menu key or a tap calls them up)
+    FullscreenBare,
+    /// back from either full screen to the window
+    Windowed,
     WindowSize(u32),
     Speed(Speed),
     Pause(bool),
@@ -368,6 +372,30 @@ pub struct Gui {
     panel: Option<Panel>,
     panel_x: f32,
     about: bool,
+    /// full screen without bars; `overlay`: the bars are called up over the screen;
+    /// `bare_seen`: the window has been seen in full screen since (leaving it ends the mode)
+    bare: bool,
+    overlay: bool,
+    bare_seen: bool,
+    /// the window is in full screen (as of the last redraw: while egui draws,
+    /// the window is taken out of `gl`, so it cannot be asked then)
+    fullscreen_now: bool,
+    /// the mouse resting at the top or bottom edge calls the hidden bars up
+    hover: emu_ui::EdgeHover,
+    /// a panel opened from the keyboard (Alt shortcut): put its first button in
+    /// focus next frame, and place the panel under its toolbar button once drawn
+    focus_panel: bool,
+    panel_x_pending: bool,
+    /// the open panel is worked from the keyboard (it had the focus, or a shortcut
+    /// opened it): keys stay out of the machine until it closes, even between pages
+    kbd_menu: bool,
+    /// the focus fell on a panel's scroll area: one more Tab next frame
+    tab_again: bool,
+    /// the toolbar button chosen in the keyboard menu (while no panel is open)
+    tool_sel: usize,
+    /// the panel page drawn last frame (a page's first frame only sizes it, and
+    /// its buttons cannot take the focus then)
+    panel_drawn: Option<Panel>,
     confirm_quit: bool,
     message: Option<(String, Instant)>,
     actions: Vec<Action>,
@@ -581,6 +609,17 @@ impl Gui {
             }),
             panel_x: 0.0,
             about: false,
+            bare: false,
+            overlay: false,
+            bare_seen: false,
+            fullscreen_now: false,
+            hover: Default::default(),
+            focus_panel: false,
+            panel_x_pending: false,
+            kbd_menu: false,
+            tab_again: false,
+            tool_sel: 0,
+            panel_drawn: None,
             confirm_quit: false,
             message: None,
             actions: vec![],
@@ -1020,10 +1059,26 @@ impl Gui {
                 self.scale = s;
                 self.settings.scale = Some(s.name().into());
             }
-            Action::Fullscreen => {
+            Action::Fullscreen | Action::FullscreenBare | Action::Windowed => {
                 if let Some(gl) = &self.gl {
                     let w = &gl.window;
-                    w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) });
+                    let on = w.fullscreen().is_some();
+                    if matches!(a, Action::Windowed) {
+                        if on {
+                            w.set_fullscreen(None);
+                        }
+                        self.bare = false;
+                    } else {
+                        if !on {
+                            w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                        }
+                        let bare = matches!(a, Action::FullscreenBare);
+                        if bare && !self.bare {
+                            self.bare_seen = false;
+                        }
+                        self.bare = bare;
+                    }
+                    self.overlay = false;
                 }
             }
             Action::WindowSize(k) => {
@@ -1226,7 +1281,9 @@ impl Gui {
             }
             "set" => self.actions.push(Action::SetSwitch(h.switch.clone(), h.value)),
             "filter" => self.actions.push(Action::Scale(self.scale.next())),
-            "fullscreen" => self.actions.push(Action::Fullscreen),
+            // (each turns its own full screen on and off)
+            "fullscreen" => self.actions.push(if self.is_fullscreen() && !self.bare { Action::Windowed } else { Action::Fullscreen }),
+            "fullscreen_bare" => self.actions.push(if self.bare { Action::Windowed } else { Action::FullscreenBare }),
             other => eprintln!("unknown hotkey action '{}'", other),
         }
         true
@@ -1280,112 +1337,160 @@ impl Gui {
 
         // ---- toolbar: large buttons that open panels of large buttons (finger-friendly)
         let mut toggle: Option<(Panel, f32)> = None;
-        let bar = egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        // full screen without bars: they show only when called up, over the screen
+        // (called up by a tap, the mouse at an edge, the keyboard menu, or an open panel)
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            // the mouse (or a finger) takes over from the keyboard menu
+            self.kbd_menu = false;
+        }
+        let panel_open = self.panel.is_some();
+        let hover = self.hover.update(ctx, self.bare && !self.overlay, panel_open);
+        let (bars, over) = (!self.bare || self.overlay || hover || panel_open || self.kbd_menu, self.bare);
+        let fs = self.is_fullscreen();
+        let mut rects = vec![];
+        let tsel = (self.kbd_menu && self.panel.is_none()).then_some(self.tool_sel);
+        let bar = bars.then(|| emu_ui::bar(ctx, "toolbar", true, over, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = emu_ui::tool_width(ui.available_width(), 8);
             let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
-            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ヘルプ", "Help")]);
+            let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ウィンドウ", "Window"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
-                for (panel, icon, label) in [
+                for (i, (panel, icon, label)) in [
                     (Panel::System, "⚙", t("システム", "System")),
                     (Panel::Media, "💾", t("メディア", "Media")),
                     (Panel::Settings, "🔧", t("設定", "Settings")),
                     (Panel::Display, "🖥", t("表示", "View")),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let on = self.panel.as_ref().is_some_and(|p| *p == panel || p.parent().as_ref() == Some(&panel));
-                    let r = tool_button(ui, w, icon, label, size, on);
+                    let r = tool_button(ui, w, icon, label, size, on, tsel == Some(i));
                     if r.clicked() {
                         toggle = Some((panel, r.rect.left()));
                     }
+                    if on && self.panel_x_pending {
+                        self.panel_x = r.rect.left();
+                        self.panel_x_pending = false;
+                    }
                 }
                 let kbd_on = self.settings.soft_keyboard.unwrap_or(false);
-                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, kbd_on).clicked() {
+                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, kbd_on, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!kbd_on));
                 }
-                if tool_button(ui, w, pause_icon, pause_label, size, self.paused).clicked() {
+                if tool_button(ui, w, pause_icon, pause_label, size, self.paused, tsel == Some(5)).clicked() {
                     acts.push(Action::Pause(!self.paused));
                 }
-                if tool_button(ui, w, "⛶", t("全画面", "Full"), size, false).clicked() {
-                    acts.push(Action::Fullscreen);
+                // in full screen it takes you back to the window, and says so
+                let (fs_icon, fs_label) = if fs { ("🗖", t("ウィンドウ", "Window")) } else { ("⛶", t("全画面", "Full")) };
+                if tool_button(ui, w, fs_icon, fs_label, size, false, tsel == Some(6)).clicked() {
+                    acts.push(self.fullscreen_button());
                 }
-                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), size, self.panel == Some(Panel::Help));
+                let r = tool_button(ui, w, "❓", t("ヘルプ", "Help"), size, self.panel == Some(Panel::Help), tsel == Some(7));
                 if r.clicked() {
                     toggle = Some((Panel::Help, r.rect.left()));
                 }
+                if self.panel == Some(Panel::Help) && self.panel_x_pending {
+                    self.panel_x = r.rect.left();
+                    self.panel_x_pending = false;
+                }
             });
-        });
+        }));
+        if let Some(b) = &bar {
+            rects.push(b.response.rect);
+        }
         if let Some((p, x)) = toggle {
             let same = self.panel.as_ref().is_some_and(|cur| *cur == p || cur.parent().as_ref() == Some(&p));
             self.panel = if same { None } else { Some(p) };
             self.panel_x = x;
         }
-        if let Some(p) = self.panel.clone() {
+        if let (Some(p), Some(bar)) = (self.panel.clone(), &bar) {
             let mut nav: Option<Option<Panel>> = None;
             let shown = emu_ui::show_panel(ctx, bar.response.rect, self.panel_x, &format!("{:?}", p), |ui| {
                 self.panel_ui(ui, &p, &slots, &status, &mut acts, &mut nav);
             });
+            rects.push(shown.rect);
+            self.panel_drawn = Some(p.clone());
             if let Some(n) = nav {
+                // a new page from the keyboard: its first button takes the focus
+                self.focus_panel |= self.kbd_menu && n.is_some();
+                // (closed by a choice: back to the machine)
+                self.kbd_menu &= n.is_some();
                 self.panel = n;
             } else if shown.tapped_outside {
                 self.panel = None;
             }
         }
+        if self.panel.is_none() {
+            self.focus_panel = false;
+            self.panel_drawn = None;
+        } else if ctx.wants_keyboard_input() {
+            self.kbd_menu = true;
+            self.tab_again = emu_ui::focus_off_button(ctx);
+        }
 
         // ---- status bar
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let muted = self.settings.muted.unwrap_or(false);
-                if emu_ui::mute_button(ui, muted, if muted { t("音を出す", "Sound on") } else { t("消音", "Mute") }).clicked() {
-                    self.set_muted(!muted);
-                }
-                ui.label(&self.m.info.name);
-                if let Some((_, hz)) = self.m.cpus().first() {
-                    ui.label(format!("{:.2}MHz", hz / 1e6));
-                }
-                ui.label(format!("{:.0}fps", self.fps));
-                match (self.paused, self.speed) {
-                    (true, _) => {
-                        ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
+        if bars {
+            let st = emu_ui::bar(ctx, "status", false, over, |ui| {
+                ui.horizontal(|ui| {
+                    let muted = self.settings.muted.unwrap_or(false);
+                    if emu_ui::mute_button(ui, muted, if muted { t("音を出す", "Sound on") } else { t("消音", "Mute") }).clicked() {
+                        self.set_muted(!muted);
                     }
-                    (false, Speed::X1) => {}
-                    (false, s) => {
-                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("{:?}", s));
+                    ui.label(&self.m.info.name);
+                    if let Some((_, hz)) = self.m.cpus().first() {
+                        ui.label(format!("{:.2}MHz", hz / 1e6));
                     }
-                }
-                for (slot, st) in &status {
-                    ui.separator();
-                    let now = Instant::now();
-                    let led = self.leds.entry(slot.clone()).or_insert((st.activity, now - Duration::from_secs(1)));
-                    if led.0 != st.activity {
-                        *led = (st.activity, now);
-                    }
-                    let lit = now.duration_since(led.1) < Duration::from_millis(150);
-                    match &st.tape {
-                        Some(tp) => {
-                            let sym = match (tp.state, tp.moving) {
-                                (TapeState::Recording, _) => "●",
-                                (TapeState::Playing, true) => "▶",
-                                (TapeState::Playing, false) => "▷",
-                                _ => "■",
-                            };
-                            let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
-                            ui.colored_label(col, sym);
-                            ui.label(if st.loaded { format!("{} {}/{}", self.shown_name(slot, st), fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                    ui.label(format!("{:.0}fps", self.fps));
+                    match (self.paused, self.speed) {
+                        (true, _) => {
+                            ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
                         }
-                        None => {
-                            ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
-                            ui.label(if st.loaded { self.shown_name(slot, st) } else { slot_label(&slots, slot) });
+                        (false, Speed::X1) => {}
+                        (false, s) => {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("{:?}", s));
                         }
                     }
-                }
-                if let Some((msg, at)) = &self.message {
-                    if at.elapsed() < Duration::from_secs(5) {
+                    for (slot, st) in &status {
                         ui.separator();
-                        ui.label(msg);
+                        let now = Instant::now();
+                        let led = self.leds.entry(slot.clone()).or_insert((st.activity, now - Duration::from_secs(1)));
+                        if led.0 != st.activity {
+                            *led = (st.activity, now);
+                        }
+                        let lit = now.duration_since(led.1) < Duration::from_millis(150);
+                        match &st.tape {
+                            Some(tp) => {
+                                let sym = match (tp.state, tp.moving) {
+                                    (TapeState::Recording, _) => "●",
+                                    (TapeState::Playing, true) => "▶",
+                                    (TapeState::Playing, false) => "▷",
+                                    _ => "■",
+                                };
+                                let col = if tp.moving { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
+                                ui.colored_label(col, sym);
+                                ui.label(if st.loaded { format!("{} {}/{}", self.shown_name(slot, st), fmt_time(tp.position_s), fmt_time(tp.length_s)) } else { slot_label(&slots, slot) });
+                            }
+                            None => {
+                                ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
+                                ui.label(if st.loaded { self.shown_name(slot, st) } else { slot_label(&slots, slot) });
+                            }
+                        }
                     }
-                }
+                    if let Some((msg, at)) = &self.message {
+                        if at.elapsed() < Duration::from_secs(5) {
+                            ui.separator();
+                            ui.label(msg);
+                        }
+                    }
+                });
             });
-        });
+            rects.push(st.response.rect);
+        } else if let Some((msg, at)) = &self.message {
+            if at.elapsed() < Duration::from_secs(5) {
+                emu_ui::toast(ctx, msg);
+            }
+        }
 
         // ---- the machine's screen
         // ---- on-screen keyboard, above the status bar (at most half the window)
@@ -1403,6 +1508,14 @@ impl Gui {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.available_rect_before_wrap();
+            // without bars, a tap (click) on the screen calls them up or puts them
+            // away; one that only closes a panel does neither
+            if self.bare && !panel_open && !ctx.is_pointer_over_area() {
+                if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| avail.contains(p))) {
+                    self.overlay = !self.overlay;
+                    self.panel = None;
+                }
+            }
             if let (Some(tex), Some(f)) = (&self.tex, self.m.screen(0)) {
                 let (fw, fh) = (f.width as f32, f.height as f32);
                 let aspect = if f.aspect > 0.0 { f.aspect } else { fw / fh };
@@ -1458,6 +1571,7 @@ impl Gui {
             egui::Window::new(t("このソフトについて", "About")).open(&mut open).collapsible(false).max_height(fit_h).constrain(true).show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong(format!("emu {}", env!("CARGO_PKG_VERSION")));
+                    ui.label(emu_ui::COPYRIGHT);
                     ui.separator();
                     ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
                     ui.label(self.machine_path.to_string_lossy());
@@ -1510,7 +1624,83 @@ impl Gui {
             BrowserResult::Cancel => self.purpose = None,
             BrowserResult::None => {}
         }
+        self.hover.set_rects(rects);
         self.actions.extend(acts);
+    }
+
+    /// In either full screen (or, on the web, with the bars hidden where the
+    /// browser allows no full screen).
+    fn is_fullscreen(&self) -> bool {
+        self.fullscreen_now
+    }
+
+    /// The toolbar's full screen button: back to the window from either full
+    /// screen, otherwise into the one with bars.
+    fn fullscreen_button(&self) -> Action {
+        if self.is_fullscreen() { Action::Windowed } else { Action::Fullscreen }
+    }
+
+    /// The menu key: start working the menu from the keyboard (a toolbar button
+    /// chosen, or the open panel's first button in focus), or leave it.
+    fn menu_key(&mut self) {
+        if self.kbd_menu {
+            self.kbd_menu = false;
+            self.panel = None;
+        } else {
+            self.kbd_menu = true;
+            self.focus_panel = self.panel.is_some();
+        }
+    }
+
+    /// A key while the keyboard menu has a toolbar button chosen.
+    fn toolbar_key(&mut self, code: &str) {
+        match emu_ui::tool_key(code) {
+            Some(emu_ui::ToolKey::Move(d)) => self.tool_sel = (self.tool_sel as isize + d).rem_euclid(emu_ui::TOOLS as isize) as usize,
+            Some(k @ (emu_ui::ToolKey::Activate | emu_ui::ToolKey::Open)) => {
+                if k == emu_ui::ToolKey::Open && (4..=6).contains(&self.tool_sel) {
+                    return;
+                }
+                let panel = match self.tool_sel {
+                    0 => Panel::System,
+                    1 => Panel::Media,
+                    2 => Panel::Settings,
+                    3 => Panel::Display,
+                    4 => return self.actions.push(Action::SoftKeyboard(!self.settings.soft_keyboard.unwrap_or(false))),
+                    5 => return self.actions.push(Action::Pause(!self.paused)),
+                    6 => return self.actions.push(self.fullscreen_button()),
+                    _ => Panel::Help,
+                };
+                self.panel = Some(panel);
+                self.focus_panel = true;
+                self.panel_x_pending = true;
+            }
+            Some(emu_ui::ToolKey::Leave) => self.kbd_menu = false,
+            None => {}
+        }
+    }
+
+    /// Esc in the keyboard menu: back a page, from a panel's first page back to
+    /// its toolbar button, and from there out of the menu.
+    fn menu_back(&mut self) {
+        match self.panel.clone() {
+            Some(p) => match p.parent() {
+                Some(up) => {
+                    self.panel = Some(up);
+                    self.focus_panel = true;
+                }
+                None => {
+                    self.tool_sel = match p {
+                        Panel::System => 0,
+                        Panel::Media => 1,
+                        Panel::Settings => 2,
+                        Panel::Display => 3,
+                        _ => 7,
+                    };
+                    self.panel = None;
+                }
+            },
+            None => self.kbd_menu = false,
+        }
     }
 
     /// One toolbar panel. `nav`: Some(None) closes it, Some(Some(p)) opens another.
@@ -1785,10 +1975,28 @@ impl Gui {
                 if let Some(i) = emu_ui::button_row(ui, &[("×1", false), ("×2", false), ("×3", false)], 16.0) {
                     acts.push(Action::WindowSize(i as u32 + 1));
                 }
-                if big(ui, t("全画面", "Fullscreen")).clicked() {
-                    acts.push(Action::Fullscreen);
-                    *nav = Some(None);
+                // the two modes this one can change to (window / full screen / without bars)
+                let (on, bare) = (self.is_fullscreen(), self.bare);
+                let mut modes = vec![];
+                if on {
+                    modes.push((t("ウィンドウモード", "Windowed"), Action::Windowed));
                 }
+                if !on || bare {
+                    modes.push((if bare { t("全画面 (バーを表示する)", "Fullscreen with bars") } else { t("全画面", "Fullscreen") }, Action::Fullscreen));
+                }
+                if !bare {
+                    modes.push((t("全画面 (バーを隠す)", "Fullscreen without bars"), Action::FullscreenBare));
+                }
+                for (label, act) in modes {
+                    if big(ui, label).clicked() {
+                        acts.push(act);
+                        *nav = Some(None);
+                    }
+                }
+                ui.small(t(
+                    "バーを隠した全画面では、画面のタップ (クリック) か、マウスを上端・下端に止めるとバーが出ます。キーボードではメニューキーか Ctrl+F10",
+                    "Without bars, a tap (click) on the screen or the mouse resting at the top or bottom edge calls them up; from the keyboard, the menu key or Ctrl+F10",
+                ));
                 ui.separator();
                 ui.label(t("操作画面の大きさ", "Interface size"));
                 let zoom = self.settings.ui_scale.unwrap_or(1.0);
@@ -1857,6 +2065,29 @@ impl Gui {
     fn redraw(&mut self) {
         let Some(mut gl) = self.gl.take() else { return };
         let window = gl.window.clone();
+        self.fullscreen_now = window.fullscreen().is_some();
+        if self.bare {
+            match window.fullscreen() {
+                Some(_) => self.bare_seen = true,
+                None if self.bare_seen => (self.bare, self.overlay) = (false, false),
+                None => {}
+            }
+        }
+        if self.focus_panel && self.panel.is_some() && self.panel == self.panel_drawn {
+            self.focus_panel = false;
+            // a Tab with nothing in focus gives it to the panel's first button (the
+            // toolbar's buttons take no focus)
+            gl.egui.egui_ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            self.tab_again = true;
+        }
+        if std::mem::take(&mut self.tab_again) {
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            gl.egui.egui_winit.egui_input_mut().events.push(tab);
+        }
         gl.egui.run(&window, |ctx| self.ui(ctx));
         unsafe {
             use glow::HasContext;
@@ -1943,8 +2174,26 @@ impl ApplicationHandler for Gui {
                     window.request_redraw();
                     return;
                 }
-                if egui_typing || event.repeat {
+                if emu_ui::is_menu_key(&name, "", self.ctrl) {
+                    if down && !event.repeat {
+                        self.menu_key();
+                    }
                     return;
+                }
+                if event.repeat {
+                    return;
+                }
+                if egui_typing || self.kbd_menu {
+                    // the menu (or a text field) has the keyboard; releases still reach
+                    // the machine, so no key stays down there
+                    if down {
+                        if self.kbd_menu && self.panel.is_none() {
+                            self.toolbar_key(&name);
+                        } else if name == "Escape" {
+                            self.menu_back();
+                        }
+                        return;
+                    }
                 }
                 if down && self.hotkey(&name) {
                     return;

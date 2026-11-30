@@ -11,10 +11,12 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc8001.toml` | NEC PC-8001 (32KB + 6000h〜7FFFh RAM、PC-80S31、PCG-8100) |
 | `pc8001mk2.toml` | NEC PC-8001mkII |
 | `mz700.toml` | Sharp MZ-700 |
-| `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク。キー配列は MZ-700 のもの) |
+| `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク、MZ-1E05 フロッピー (スイッチ)。キー配列は MZ-700 のもの) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
+| `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
+| `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml` | キー配列 |
 | `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
@@ -146,7 +148,7 @@ buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "En
 ```toml
 [[hotkey]]
 key = "F11"            # W3C KeyboardEvent.code 名
-action = "toggle"      # reset / toggle / cycle / set / filter / fullscreen
+action = "toggle"      # reset / toggle / cycle / set / filter / fullscreen / fullscreen_bare
 switch = "clock8m"     # toggle/cycle/set の対象
 ```
 ホットキーに割り当てたキーはエミュレートするマシンには渡りません。
@@ -314,6 +316,7 @@ layers = [                      # 奥から手前へ
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
 | `upd765` | FDC + D88 ドライブ | `drives`, `slot_prefix`, `byte_us`, `gap3`; out: `int` |
+| `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
 | `p6_cartridge` | PC-6001 のカートリッジスロット (通常 ROM / 戦士のカートリッジ、大きさで判定)。`@名前` の規則で、オフセットの bit 16-19 が種類 (0/1: 外部 ROM の前半/後半、2: 外部 RAM、3: 6000h-7FFFh への書き込み)、bit 0-15 が CPU アドレス | `ram`, `exram`; in: `f2` (ポート F2h) |

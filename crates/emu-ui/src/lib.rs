@@ -10,6 +10,9 @@ use egui::{Context, Rect, Response, Ui};
 mod keyboard;
 pub use keyboard::SoftKeyboard;
 
+/// Shown under the version in the About dialogs.
+pub const COPYRIGHT: &str = "Copyright © 2026 wildtree with Claude Code";
+
 /// Height of the toolbar buttons (points).
 pub const TOOL_H: f32 = 52.0;
 /// Height of a button in a panel.
@@ -36,12 +39,18 @@ pub fn label_size(ui: &Ui, w: f32, labels: &[&str]) -> Option<f32> {
 /// A toolbar button: an icon above a short label (in `size`, from
 /// [`label_size`]), both centred; without a size the icon stands alone, larger,
 /// with the label as a tooltip.
-pub fn tool_button(ui: &mut Ui, w: f32, icon: &str, label: &str, size: Option<f32>, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TOOL_H), egui::Sense::click());
+/// `sel`: chosen in the keyboard menu (outlined, as a focused button is).
+pub fn tool_button(ui: &mut Ui, w: f32, icon: &str, label: &str, size: Option<f32>, on: bool, sel: bool) -> Response {
+    // not in the keyboard's focus order: the toolbar has its Alt shortcuts, and
+    // Tab / the arrow keys stay within the open panel
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TOOL_H), egui::Sense::CLICK);
     if ui.is_rect_visible(rect) {
         let v = ui.style().interact_selectable(&resp, on);
         let r = rect.expand(v.expansion);
         ui.painter().rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        if sel {
+            ui.painter().rect_stroke(r, v.corner_radius, egui::Stroke::new(2.0_f32, ui.visuals().strong_text_color()), egui::StrokeKind::Inside);
+        }
         let p = ui.painter();
         let color = v.text_color();
         match size {
@@ -110,6 +119,139 @@ pub fn header(ui: &mut Ui, back: Option<&str>, title: &str) -> bool {
     tapped
 }
 
+/// The menu key (beside the right Ctrl): see [`is_menu_key`].
+pub const MENU_KEY: &str = "ContextMenu";
+
+/// A bar across the top (`top`) or bottom of the window. Normally a panel that
+/// takes its room from the screen; with `over` it is drawn on top of the screen
+/// instead (the bars called up in the full screen without bars), so the screen
+/// keeps its size.
+pub fn bar<R>(ctx: &Context, id: &'static str, top: bool, over: bool, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    if !over {
+        let panel = if top { egui::TopBottomPanel::top(id) } else { egui::TopBottomPanel::bottom(id) };
+        return panel.show(ctx, add);
+    }
+    let frame = egui::Frame::side_top_panel(&ctx.style());
+    let m = frame.total_margin();
+    let w = ctx.screen_rect().width() - m.left - m.right;
+    let anchor = if top { egui::Align2::LEFT_TOP } else { egui::Align2::LEFT_BOTTOM };
+    egui::Area::new(egui::Id::new(("bar", id))).order(egui::Order::Middle).movable(false).sense(egui::Sense::CLICK).anchor(anchor, egui::Vec2::ZERO).show(ctx, |ui| {
+        frame
+            .show(ui, |ui| {
+                ui.set_width(w);
+                add(ui)
+            })
+            .inner
+    })
+}
+
+/// A short message near the bottom of the screen, for when the status bar
+/// (where messages normally go) is hidden.
+pub fn toast(ctx: &Context, msg: &str) {
+    egui::Area::new(egui::Id::new("toast")).order(egui::Order::Foreground).interactable(false).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0)).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.label(msg);
+        });
+    });
+}
+
+/// The number of toolbar buttons (System, Media, Settings, View, Keys, Pause,
+/// Full, Help), which the keyboard menu steps through.
+pub const TOOLS: usize = 8;
+
+/// The key that starts (and ends) working the menu from the keyboard: the menu
+/// key, or Ctrl+F10 for keyboards without one (F10 is the usual key for a menu
+/// bar; with Ctrl it stays clear of the PC-88's f10). No machine uses these, and
+/// Ctrl alone does nothing on any of them, so it may reach the machine.
+pub fn is_menu_key(code: &str, key: &str, ctrl: bool) -> bool {
+    // (by its key too: some browsers give the menu key no code)
+    code == MENU_KEY || key == MENU_KEY || (ctrl && code == "F10")
+}
+
+/// A key while the keyboard menu has a toolbar button selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolKey {
+    /// to the button on the left (-1) or right (+1), round the ends
+    Move(isize),
+    /// open its panel, or do what the button does
+    Activate,
+    /// open its panel (nothing on the buttons without one)
+    Open,
+    /// leave the menu
+    Leave,
+}
+
+pub fn tool_key(code: &str) -> Option<ToolKey> {
+    Some(match code {
+        "ArrowLeft" => ToolKey::Move(-1),
+        "ArrowRight" => ToolKey::Move(1),
+        "Enter" | "NumpadEnter" | "Space" => ToolKey::Activate,
+        "ArrowDown" => ToolKey::Open,
+        "Escape" => ToolKey::Leave,
+        _ => return None,
+    })
+}
+
+/// In the full screen without bars: the mouse resting at the top or bottom edge
+/// of the window calls the bars up, and they stay while it is over them (or while
+/// a panel is open).
+#[derive(Default)]
+pub struct EdgeHover {
+    since: Option<f64>,
+    shown: bool,
+    /// where the bars (and the panel) were drawn last
+    rects: Vec<Rect>,
+}
+
+impl EdgeHover {
+    /// How near the edge (points) and how long (seconds) the mouse rests.
+    const EDGE: f32 = 3.0;
+    const DWELL: f64 = 0.5;
+
+    /// Whether the bars are up this frame. `active`: the bars are hidden;
+    /// `keep`: a panel is open.
+    pub fn update(&mut self, ctx: &Context, active: bool, keep: bool) -> bool {
+        if !active {
+            *self = Self::default();
+            return false;
+        }
+        let (pos, down, now) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_down(), i.time));
+        if self.shown {
+            let over = pos.is_some_and(|p| self.rects.iter().any(|r| r.contains(p)));
+            if !over && !keep {
+                self.shown = false;
+            }
+        } else {
+            let screen = ctx.screen_rect();
+            // a finger on a touch screen holds the button down: only a resting mouse counts
+            let at_edge = !down && pos.is_some_and(|p| p.y <= screen.top() + Self::EDGE || p.y >= screen.bottom() - Self::EDGE);
+            if !at_edge {
+                self.since = None;
+            } else {
+                let t = *self.since.get_or_insert(now);
+                if now - t >= Self::DWELL {
+                    self.shown = true;
+                    self.since = None;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(Self::DWELL - (now - t)));
+                }
+            }
+        }
+        self.shown
+    }
+
+    /// Where the bars and the panel were drawn this frame (none when hidden).
+    pub fn set_rects(&mut self, rects: Vec<Rect>) {
+        self.rects = rects;
+    }
+}
+
+/// The keyboard's focus is on something other than a button: the drag of a
+/// panel's scroll area, which takes the focus first. Another Tab moves it on.
+pub fn focus_off_button(ctx: &Context) -> bool {
+    ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| !r.sense.senses_click())
+}
+
 /// What [`show_panel`] reports.
 pub struct Shown {
     /// where the panel was drawn
@@ -131,8 +273,10 @@ pub fn show_panel(ctx: &Context, bar: Rect, x: f32, page: &str, contents: impl F
     let max_h = (screen.bottom() - top - 8.0).max(120.0);
     let x = x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
     // an area starts at a default size (600x400) and then keeps the size it had,
-    // so it is told the room it really has, every frame
-    let area = egui::Area::new(egui::Id::new(("panel", page))).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, top)).default_size([w, max_h]).show(ctx, |ui| {
+    // so it is told the room it really has, every frame (an interactable area
+    // senses clicks, and by default takes the keyboard's focus too: the focus
+    // belongs to the panel's buttons)
+    let area = egui::Area::new(egui::Id::new(("panel", page))).order(egui::Order::Foreground).sense(egui::Sense::CLICK).fixed_pos(egui::pos2(x, top)).default_size([w, max_h]).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(w);
             ui.set_max_height(max_h - 16.0);

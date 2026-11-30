@@ -1,0 +1,29 @@
+# The MZ-1E05 floppy disk interface's own ROM, for machines whose monitor has no
+# floppy code (the MZ-700: its F command jumps to F000h). Use it together with
+# parts/mz1e05.toml. The ROM file is optional: without it F000h-FFFFh reads FFh,
+# as it does with no unit, so the machine still starts.
+#
+#   [[module]]
+#   file = "parts/mz1e05_bios.toml"
+#   prefix = "fddrom"
+#   connect = { host_space = "main", visible = "fdd_rom_on" }
+#
+#   host_space  the CPU's memory space
+#   visible     a signal: non-zero while F000h-FFFFh shows the ROM (for the MZ-700, a
+#               [[signal]] of its bank state: "!bank[2] && !bank[3]")
+#
+# Not used by any stock machine yet; the ROM file name is mz1e05.rom.
+
+[[region]]
+name = "rom"
+size = 0x1000
+file = "mz1e05.rom"
+optional = true
+fill = 0xFF
+
+[[map]]
+space = "host_space"
+range = [0xF000, 0xFFFF]
+read = "rom"
+when = "visible"
+comment = "MZ-1E05 ROM"

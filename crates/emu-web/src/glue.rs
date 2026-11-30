@@ -46,6 +46,10 @@ extern "C" {
     fn fetch_bytes_raw(url: &str) -> Promise;
     #[wasm_bindgen(js_name = toggleFullscreen)]
     pub fn toggle_fullscreen();
+    #[wasm_bindgen(js_name = isFullscreen)]
+    pub fn is_fullscreen() -> bool;
+    #[wasm_bindgen(js_name = setFullscreen)]
+    pub fn set_fullscreen(on: bool);
     /// A short tick under the finger, where the device can (an on-screen key).
     pub fn haptic();
     /// The version a newer page waiting to take over says it is ("" for none).
@@ -64,6 +68,8 @@ pub struct KeyEv {
     pub key: String,
     pub down: bool,
     pub repeat: bool,
+    /// Ctrl was held (the event's own flag: a Ctrl pressed elsewhere still counts)
+    pub ctrl: bool,
 }
 
 pub fn take_keys() -> Vec<KeyEv> {
@@ -71,14 +77,15 @@ pub fn take_keys() -> Vec<KeyEv> {
     let mut out = vec![];
     let n = a.length();
     let mut i = 0;
-    while i + 4 <= n {
+    while i + 5 <= n {
         out.push(KeyEv {
             code: a.get(i).as_string().unwrap_or_default(),
             key: a.get(i + 1).as_string().unwrap_or_default(),
             down: a.get(i + 2).as_bool().unwrap_or(false),
             repeat: a.get(i + 3).as_bool().unwrap_or(false),
+            ctrl: a.get(i + 4).as_bool().unwrap_or(false),
         });
-        i += 4;
+        i += 5;
     }
     out
 }

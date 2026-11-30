@@ -1005,3 +1005,114 @@ fn mz1500_pio_interrupts_in_mode_2() {
     let n = count(&m) - c0;
     assert!((45..=55).contains(&n), "{} interrupts in a second", n);
 }
+
+/// A D88 image as the MZ-1500 sees it through the MZ-1E05: 40 cylinders, two sides,
+/// 16 x 256-byte sectors, every byte stored complemented (MB8876). `records` are the
+/// logical 256-byte records in the monitor's order (logical track = cylinder * 2 +
+/// side; the head line is the complement of the side, as in EmuZ-1500).
+fn mz_d88(records: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    let mut img = vec![0u8; 0x2B0];
+    let mut offsets = vec![];
+    for idx in 0..80usize {
+        offsets.push(img.len() as u32);
+        let (cyl, head) = (idx / 2, idx % 2);
+        let logical_track = cyl * 2 + (1 - head);
+        for r in 1..=16u8 {
+            let rec = logical_track * 16 + r as usize - 1;
+            let mut data = vec![0u8; 256];
+            if let Some((_, d)) = records.iter().find(|(n, _)| *n == rec) {
+                data[..d.len()].copy_from_slice(d);
+            }
+            img.extend_from_slice(&[cyl as u8, (1 - head) as u8, r, 1]);
+            img.extend_from_slice(&16u16.to_le_bytes());
+            img.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+            img.extend_from_slice(&256u16.to_le_bytes());
+            img.extend(data.iter().map(|b| !b));
+        }
+    }
+    let size = img.len() as u32;
+    img[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    for (i, o) in offsets.iter().enumerate() {
+        img[0x20 + i * 4..0x24 + i * 4].copy_from_slice(&o.to_le_bytes());
+    }
+    img
+}
+
+#[test]
+fn mz1500_boots_from_floppy() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    m.set_switch("fdd_unit", 1).unwrap();
+    // the boot record (IPLPRO) names a program of two records from record 16 on
+    let prog = mz_hello("X", "FD LOAD OK")[128..].to_vec();
+    let mut big = prog.clone();
+    big.resize(300, 0x55); // spans two records
+    let mut ipl = vec![0u8; 0x20];
+    ipl[0] = 3;
+    ipl[1..7].copy_from_slice(b"IPLPRO");
+    ipl[7..13].copy_from_slice(b"HELLO\r");
+    ipl[0x14..0x16].copy_from_slice(&(big.len() as u16).to_le_bytes());
+    ipl[0x16..0x18].copy_from_slice(&0x1200u16.to_le_bytes());
+    ipl[0x18..0x1A].copy_from_slice(&0x1200u16.to_le_bytes());
+    ipl[0x1E..0x20].copy_from_slice(&16u16.to_le_bytes());
+    let disk = mz_d88(&[(0, ipl), (16, big[..256].to_vec()), (17, big[256..].to_vec())]);
+    m.insert_media("fd0", disk, "boot.d88").unwrap();
+    m.reset();
+    m.run_for(6 * SEC);
+    assert!(mz_screen_has(&m, "FD LOAD OK"), "program from the floppy did not run: {}", m.debug_state("fdd.fdc").unwrap());
+    let ram = m.w.mem.find("ram").unwrap();
+    assert_eq!(m.w.mem.region(ram)[0x1200 + 299], 0x55, "second record not loaded");
+}
+
+#[test]
+fn mz1500_without_the_floppy_unit_boots_quick_disk() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    // the unit's ports read FFh: the monitor finds no floppy and goes on to the QD
+    assert_eq!(m.io_read("io", 0xD9), Some(0xFF));
+    m.insert_media("qd", mz_hello("HELLO", "QD LOAD OK"), "hello.mzt").unwrap();
+    m.run_for(4 * SEC);
+    assert!(mz_screen_has(&m, "QD LOAD OK"));
+}
+
+#[test]
+fn mz1500_writes_a_floppy_sector() {
+    let Some(mut m) = load("mz1500.toml", "MZ-1500") else { return };
+    m.set_switch("fdd_unit", 1).unwrap();
+    // booted from the floppy: motor on, seek to cylinder 1, write sector 3 of head 1
+    // with 0, 1, 2 .. FFh, driving the FDC as the monitor does (complemented bus)
+    #[rustfmt::skip]
+    let prog: Vec<u8> = vec![
+        0x3E, 0x84, 0xD3, 0xDC,             // motor on, drive 0 (the monitor stopped it)
+        0xDB, 0xD8, 0x07, 0x30, 0xFB,       // wait for ready
+        0x3E, 0xFE, 0xD3, 0xDB,             // data = 1
+        0x3E, 0xE4, 0xD3, 0xD8,             // seek (1Bh)
+        0xDB, 0xD8, 0x0F, 0x30, 0xFB,       // wait while busy
+        0x3E, 0xFF, 0xD3, 0xDD,             // head line 1
+        0x3E, 0xFE, 0xD3, 0xD9,             // track register 1
+        0x3E, 0xFC, 0xD3, 0xDA,             // sector 3
+        0x3E, 0x5B, 0xD3, 0xD8,             // write sector (A4h)
+        0x06, 0x00,                         // B = 0
+        0xDB, 0xD8, 0x0F, 0x38, 0x0A,       // loop: not busy -> done
+        0x0F, 0x38, 0xF8,                   //       no DRQ -> loop
+        0x78, 0x2F, 0xD3, 0xDB, 0x04,       //       data = B, B++
+        0x18, 0xF1,                         //       -> loop
+        0x18, 0xFE,                         // done
+    ];
+    let mut ipl = vec![0u8; 0x20];
+    ipl[0] = 3;
+    ipl[1..7].copy_from_slice(b"IPLPRO");
+    ipl[7..9].copy_from_slice(b"W\r");
+    ipl[0x14..0x16].copy_from_slice(&(prog.len() as u16).to_le_bytes());
+    ipl[0x16..0x18].copy_from_slice(&0x1200u16.to_le_bytes());
+    ipl[0x18..0x1A].copy_from_slice(&0x1200u16.to_le_bytes());
+    ipl[0x1E..0x20].copy_from_slice(&16u16.to_le_bytes());
+    m.insert_media("fd0", mz_d88(&[(0, ipl), (16, prog)]), "w.d88").unwrap();
+    m.reset();
+    m.run_for(6 * SEC);
+    assert!(m.media_status("fd0").unwrap().modified, "nothing written: {}", m.debug_state("fdd.fdc").unwrap());
+    let img = m.save_media("fd0").unwrap();
+    // track 3 (cylinder 1, head 1), sector R=3
+    let off = u32::from_le_bytes(img[0x20 + 3 * 4..0x24 + 3 * 4].try_into().unwrap()) as usize + 2 * (16 + 256);
+    assert_eq!(&img[off..off + 4], &[1, 0, 3, 1], "sector header");
+    let data = &img[off + 16..off + 16 + 256];
+    assert!(data.iter().enumerate().all(|(i, &b)| b == i as u8), "sector data {:02X?}", &data[..8]);
+}
