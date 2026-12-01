@@ -1,0 +1,1519 @@
+# NEC PC-6601
+#
+# A PC-6001mkII with a built-in 3.5" floppy drive: Z80 4MHz, 64KB RAM in four 16KB
+# windows (ports F0h-F2h choose BASIC / voice / kanji ROM or RAM for each),
+# AY-3-8910 PSG at 2MHz, uPD7752 voice, the keyboard/cassette sub-CPU behind the
+# 8255 at 90h, and the mkII screen modes. The boot menu offers N60 / N60 extended
+# BASIC (PC-6001 compatible) and N66-BASIC (mode 5).
+#
+# The disk drive is driven by a uPD765A (DCh/DDh) that moves its data by DMA to a 1KB
+# buffer the CPU reads and writes through ports D0h-D3h (part `p66_disk`, after
+# PC6001VX). Disks are 1D (40 tracks x 16 sectors x 256 bytes), .d88; メディア >
+# 新規ディスク gives one formatted for disk BASIC. Drive 2 is the optional second
+# drive. The PC-6031 external unit is not connected.
+#
+# Not emulated yet: RS-232C, printer, the SCC of the 戦士のカートリッジmkII. The voice
+# (TALK) is synthesised approximately; built-in voices play from f40.wav-f44.wav
+# when present.
+#
+# ROM files (in <data dir>/PC-6601/ROM): BASICROM.66, VOICEROM.66, KANJIROM.66,
+# CGROM60.66, CGROM66.66 (the 40x20 text font; when missing, the PC-6001 font of
+# CGROM60.66 stands in for it).
+
+[machine]
+name = "PC-6601"
+description = "NEC PC-6601: PC-6001mkII with a built-in 3.5\" floppy drive, N66-BASIC"
+rom_dir = "../ROM/PC-6601"
+keyboard = "p6_keyboard.toml"   # on-screen keyboard
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "ShiftLeft", "KeyZ", "Enter", "Pause", "Escape", "Pause", "Enter"]
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = 4000000
+
+[clock.psg]
+hz = 8000000          # AY-3-8910 at 2MHz, modelled by the OPN's SSG (clock / 4)
+
+# ======================================================================= memory
+
+[[region]]
+name = "basic"
+size = 0x8000
+files = [{ file = "BASICROM.66", offset = 0 }]
+
+[[region]]
+name = "voice"
+size = 0x4000
+files = [{ file = "VOICEROM.66", offset = 0 }]
+
+[[region]]
+name = "kanji"
+size = 0x8000
+files = [{ file = "KANJIROM.66", offset = 0 }]
+
+[[region]]
+name = "tvrom"        # character generator: PC-6001 font, mkII font, then kanji
+size = 0x8000
+files = [{ file = "CGROM60.66", offset = 0 }, { file = "CGROM66.66", offset = 0x2000, alt = "CGROM60.66" }, { file = "KANJIROM.66", offset = 0x4000 }]
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "exram"        # expansion RAM (write target when port F2h says so)
+size = 0x10000
+
+[[space]]
+name = "main"
+# one more wait state on every access (opcode fetches included) while the video
+# circuit reads memory: the visible part of each displayed line, when the display
+# is on (8255 port C bit 1). After PC6001VX.
+wait = "ppi_pc[1] && !bus_vblank && !bus_hblank"
+
+[[iospace]]
+name = "io"
+mask = 0xFF
+
+# ======================================================================= latches
+
+[[latch]]
+name = "portF0"       # read banks 0000-3FFF (low nibble) / 4000-7FFF (high nibble)
+reset = 0x71
+
+[[latch]]
+name = "portF1"       # read banks 8000-BFFF / C000-FFFF
+reset = 0xDD
+
+[[latch]]
+name = "portF2"       # write: bits 0/2/4/6 = 1: main RAM, 0: expansion RAM
+reset = 0x50
+
+[[latch]]
+name = "portF3"       # bit 7: M1 wait, 6: ROM wait, 5: RAM wait; bit 2: timer interrupt mask
+reset = 0xC0          # at power-on: M1 and ROM accesses take one wait state (PC6001VX)
+
+[[latch]]
+name = "portF6"       # timer divider: 1950Hz / (n + 1)
+reset = 0x03
+
+[[latch]]
+name = "portF7"       # timer interrupt vector
+reset = 0x06
+
+[[latch]]
+name = "portB0"       # bit 0: timer off, bits 1-2: VRAM bank, bit 3: cassette motor
+reset = 0x00
+
+[[latch]]
+name = "portC0"       # colour set
+reset = 0x00
+
+[[latch]]
+name = "portC1"       # screen mode / VRAM bank
+reset = 0x00
+
+[[latch]]
+name = "portC2"       # ROM option: bit 0 kanji ROM instead of TV/voice ROM, bit 1 kanji bank
+reset = 0x02
+
+[[signal]]
+name = "bank0"
+expr = "portF0[3:0]"
+
+[[signal]]
+name = "bank1"
+expr = "portF0[7:4]"
+
+[[signal]]
+name = "bank2"
+expr = "portF1[3:0]"
+
+[[signal]]
+name = "bank3"
+expr = "portF1[7:4]"
+
+[[signal]]
+name = "kanji_sel"
+expr = "portC2[0]"
+
+[[signal]]
+name = "kanji_bank"
+expr = "portC2[1] * 0x4000"
+
+[[signal]]
+name = "vbank"        # MAME: ((B0 & 6) << 4 | (C1 & 6)) -> index of the VRAM base
+expr = "(portB0[2:1] << 1) | portC1[1]"
+
+[[signal]]
+name = "vbase"
+expr = "vbank == 0 ? 0x8000 : vbank == 1 ? 0xC000 : vbank == 2 ? 0xC000 : vbank == 3 ? 0xE000 : vbank == 4 ? 0x0000 : vbank == 5 ? 0x8000 : vbank == 6 ? 0x4000 : 0xA000"
+
+# ======================================================================= memory map
+# (generated from MAME's mk2_tv_map / mk2_voice_map tables; later rules win)
+
+# ---- 0000-3FFF: bank0 (value = port F0 low nibble)
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+wait = "portF3[6]"
+read = "none"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank0 == 1"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank0 == 1"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x0000"
+when = "bank0 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank0 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x2000"
+when = "bank0 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank0 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x2000"
+when = "bank0 == 5 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x1000"
+when = "bank0 == 5 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank0 == 5"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank0 == 6"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x4000"
+when = "bank0 == 6 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank0 == 6 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank0 == 9"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank0 == 10"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x4000"
+when = "bank0 == 11 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank0 == 11 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "0x2000"
+when = "bank0 == 12 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x1000"
+when = "bank0 == 12 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0x0000"
+when = "bank0 == 13"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0x2000"
+when = "bank0 == 13"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x20000"
+when = "bank0 == 14"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x22000"
+when = "bank0 == 14"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+wait = "portF3[5]"
+write = "@cart"
+offset = "0x20000"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+wait = "portF3[5]"
+write = "ram"
+offset = "0x0000"
+when = "portF2[0]"
+
+# ---- 4000-7FFF: bank1 (value = port F0 high nibble)
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+wait = "portF3[6]"
+read = "none"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank1 == 1"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank1 == 1"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank1 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank1 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank1 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank1 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank1 == 5 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank1 == 5 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank1 == 5"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank1 == 6"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank1 == 6 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank1 == 6 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank1 == 9"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank1 == 10"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank1 == 11 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank1 == 11 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank1 == 12 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank1 == 12 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0x4000"
+when = "bank1 == 13"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0x6000"
+when = "bank1 == 13"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x24000"
+when = "bank1 == 14"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x26000"
+when = "bank1 == 14"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+wait = "portF3[5]"
+write = "@cart"
+offset = "0x24000"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x7FFF]
+wait = "portF3[5]"
+write = "ram"
+offset = "0x4000"
+when = "portF2[2]"
+
+# every write to 6000-7FFF passes the cartridge slot, which forwards it as port F2h
+# says (the original 戦士のカートリッジ keeps a copy in its RAM)
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[5]"
+write = "@cart"
+offset = "0x36000"
+
+# ---- 8000-BFFF: bank2 (value = port F1 low nibble)
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+wait = "portF3[6]"
+read = "none"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank2 == 1"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank2 == 1"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank2 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank2 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank2 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank2 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank2 == 5 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank2 == 5 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank2 == 5"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank2 == 6"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank2 == 6 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank2 == 6 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x2000"
+when = "bank2 == 9"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x0000"
+when = "bank2 == 10"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank2 == 11 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank2 == 11 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank2 == 12 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank2 == 12 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0x8000"
+when = "bank2 == 13"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0xA000"
+when = "bank2 == 13"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x28000"
+when = "bank2 == 14"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x2A000"
+when = "bank2 == 14"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+wait = "portF3[5]"
+write = "@cart"
+offset = "0x28000"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+wait = "portF3[5]"
+write = "ram"
+offset = "0x8000"
+when = "portF2[4]"
+
+# ---- C000-FFFF: bank3 (value = port F1 high nibble)
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+wait = "portF3[6]"
+read = "none"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank3 == 1"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank3 == 1"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank3 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank3 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank3 == 2 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank3 == 2 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank3 == 5 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank3 == 5 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank3 == 5"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank3 == 6"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank3 == 6 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank3 == 6 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x6000"
+when = "bank3 == 9"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "basic"
+offset = "0x4000"
+when = "bank3 == 10"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x2000"
+when = "bank3 == 11 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x2000"
+when = "bank3 == 11 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "voice"
+offset = "0x0000"
+when = "bank3 == 12 && !kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "kanji"
+offset = "kanji_bank + 0x0000"
+when = "bank3 == 12 && kanji_sel"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0xC000"
+when = "bank3 == 13"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[5]"
+read = "ram"
+offset = "0xE000"
+when = "bank3 == 13"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x2C000"
+when = "bank3 == 14"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[5]"
+read = "@cart"
+offset = "0x2E000"
+when = "bank3 == 14"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+wait = "portF3[5]"
+write = "@cart"
+offset = "0x2C000"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+wait = "portF3[5]"
+write = "ram"
+offset = "0xC000"
+when = "portF2[6]"
+
+# ---- cartridge in the read banks (values 3, 4, 7-12 select external ROM;
+#      after PC6001VX, which follows the real machine here)
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 3"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 3"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 4"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 4"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 7"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 7"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 8"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 8"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x10000"
+when = "bank0 == 9"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x12000"
+when = "bank0 == 10"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x1FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x0"
+when = "bank0 == 11"
+
+[[map]]
+space = "main"
+range = [0x2000, 0x3FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x2000"
+when = "bank0 == 12"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 3"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 3"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 4"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 4"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 7"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 7"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 8"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 8"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x14000"
+when = "bank1 == 9"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x16000"
+when = "bank1 == 10"
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x4000"
+when = "bank1 == 11"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x6000"
+when = "bank1 == 12"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 3"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 3"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 4"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 4"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 7"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 7"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 8"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 8"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x18000"
+when = "bank2 == 9"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1A000"
+when = "bank2 == 10"
+
+[[map]]
+space = "main"
+range = [0x8000, 0x9FFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x8000"
+when = "bank2 == 11"
+
+[[map]]
+space = "main"
+range = [0xA000, 0xBFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xA000"
+when = "bank2 == 12"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 3"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 3"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 4"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 4"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 7"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 7"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 8"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 8"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1C000"
+when = "bank3 == 9"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0x1E000"
+when = "bank3 == 10"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xDFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xC000"
+when = "bank3 == 11"
+
+[[map]]
+space = "main"
+range = [0xE000, 0xFFFF]
+wait = "portF3[6]"
+read = "@cart"
+offset = "0xE000"
+when = "bank3 == 12"
+
+# ---- character ROM visible at 6000-7FFF while 8255 port C bit 2 (CGSW) is low
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+wait = "portF3[6]"
+read = "tvrom"
+offset = "portC1[1] ? 0x0000 : 0x2000"
+when = "!ppi_pc[2]"
+
+# ======================================================================= I/O
+
+[[io]]
+space = "io"
+port = 0xF0
+latch = "portF0"
+
+[[io]]
+space = "io"
+port = 0xF1
+latch = "portF1"
+
+[[io]]
+space = "io"
+port = 0xF2
+latch = "portF2"
+
+[[io]]
+space = "io"
+port = 0xF3
+latch = "portF3"
+
+[[io]]
+space = "io"
+port = 0xF6
+latch = "portF6"
+
+[[io]]
+space = "io"
+port = 0xF7
+latch = "portF7"
+
+[[io]]
+space = "io"
+port = 0xB0
+latch = "portB0"
+
+[[io]]
+space = "io"
+port = 0xC0
+write = ["portC0"]
+read = "0xFF"         # printer ready, no RS-232C carrier
+
+[[io]]
+space = "io"
+port = 0xC1
+latch = "portC1"
+
+[[io]]
+space = "io"
+port = 0xC2
+latch = "portC2"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "sub"
+inputs = { int = "sub_int", m1_wait = "portF3[7]" }
+
+[[device]]
+name = "sub"
+type = "p6_sub"
+keymap = "p6_keymap.toml"
+io = [{ space = "io", base = 0x90, count = 4 }, { space = "io", base = 0x94, count = 4 }, { space = "io", base = 0x98, count = 4 }, { space = "io", base = 0x9C, count = 4 }]
+inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]", joy1 = "joy" }
+outputs = { int = "sub_int", pc = "ppi_pc" }
+
+[[device]]
+name = "psg"
+type = "ym2203"
+clock = "psg"
+io = [{ space = "io", base = 0xA0, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xA4, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xA8, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xAC, reg = 0, count = 1, dir = "w" },
+      { space = "io", base = 0xA1, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xA5, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xA9, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xAD, reg = 1, count = 1, dir = "w" },
+      { space = "io", base = 0xA2, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xA6, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xAA, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xAE, reg = 1, count = 1, dir = "r" }]
+# port A: joystick (port B bit 6 selects which), bit 6 hblank, bit 7 vblank
+inputs = { porta = "((psg_pb[6] ? ~joy : ~joy2) & 0x3F) | (hblank << 6) | (vblank << 7)" }
+outputs = { portb_out = "psg_pb" }
+volume = 1.0
+
+[[device]]
+name = "voice"          # uPD7752 formant voice synthesizer (TALK)
+type = "upd7752"
+# built-in voices (TALK "0" - "4") are played from recordings f40.wav - f44.wav in the
+# ROM directory when present (the same files as PC6001V/PC6001VX's WAVE folder)
+io = [{ space = "io", base = 0xE0, count = 4 }, { space = "io", base = 0xE4, count = 4 }, { space = "io", base = 0xE8, count = 4 }, { space = "io", base = 0xEC, count = 4 }]
+volume = 0.8
+
+[[device]]
+name = "disk"           # built-in floppy drive(s): uPD765A + DMA buffer
+type = "p66_disk"
+drives = 2
+slot_prefix = "fdd"
+io = [{ space = "io", base = 0xD0, reg = 0, count = 5 }, { space = "io", base = 0xD6, reg = 5, count = 1 }, { space = "io", base = 0xD8, reg = 6, count = 1 },
+      { space = "io", base = 0xDA, reg = 7, count = 1 }, { space = "io", base = 0xDC, reg = 8, count = 3 }, { space = "io", base = 0xB1, reg = 11, count = 3 }]
+
+[[device]]
+name = "cart"           # cartridge slot: plain ROM or 戦士のカートリッジ (by image size)
+type = "p6_cartridge"
+ram = "ram"
+exram = "exram"
+io = [{ space = "io", base = 0x30, reg = 0, count = 8 }, { space = "io", base = 0x7F, reg = 8, count = 1 }, { space = "io", base = 0x06, reg = 9, count = 2 }]
+inputs = { f2 = "portF2" }
+
+[[device]]
+name = "joystick1"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "joystick2"
+type = "joystick"
+pad = 1
+outputs = { state = "joy2" }
+
+# ======================================================================= video
+
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.25
+inputs = { line_hz = 15700, lines = 262, vblank_lines = 62 }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "bus_timing"     # when the video circuit holds the bus (PC6001VX's VDG timing):
+type = "video_timing"   # 200 lines x 368/456 of a line (N60m), 192 lines x 304/456 (N60)
+inputs = { line_hz = 15700, lines = 262, vblank_lines = "portC1[1] ? 70 : 62", hblank_permille = "portC1[1] ? 333 : 193" }
+outputs = { vblank = "bus_vblank", hblank = "bus_hblank" }
+
+[[device]]
+name = "video"
+type = "p6_video"
+ram = "ram"
+font = "tvrom"
+inputs = { base = "vbase", c0 = "portC0", c1 = "portC1" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 320
+height = 240
+aspect = 1.3333
+inputs = { vsync = "vblank" }
+layers = [{ device = "video" }]

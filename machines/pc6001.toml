@@ -1,0 +1,257 @@
+# NEC PC-6001
+#
+# Z80 4MHz, 16KB BASIC ROM (N60-BASIC), 16KB RAM at C000h-FFFFh (32KB with the
+# extension RAM at 8000h-BFFFh: menu 設定 > RAM), MC6847-style video (32x16 text,
+# semigraphics, graphics up to 256x192), AY-3-8910 PSG, and a keyboard/cassette
+# sub-CPU that talks to the main CPU through an 8255 at 90h (the same parts as the
+# PC-6001mkII's PC-6001 mode).
+#
+# Memory: 0000h-3FFFh BASIC ROM; 4000h-7FFFh the cartridge (メディア > Extension ROM;
+# an "AB" header starts it after a reset); the 4KB character ROM appears at
+# 6000h-6FFFh while 8255 port C bit 2 (CGSW) is low.
+# Port B0h: bit 0 = 1 stops the 2ms timer interrupt, bits 1-2 VRAM page
+# (C000h / E000h / 8000h / A000h), bit 3 cassette motor.
+#
+# Expansion: the PC-6031 disk unit (menu 設定 > ディスクユニット; needs a BASIC that
+# knows it).
+#
+# ROM files (in <data dir>/PC-6001/ROM): BASICROM.60, CGROM60.60 (SUBCPU.60 is not
+# needed: the sub-CPU is emulated at the level of its protocol).
+
+[machine]
+name = "PC-6001"
+description = "NEC PC-6001: Z80 4MHz, N60-BASIC, PSG, 16/32KB RAM"
+rom_dir = "../ROM/PC-6001"
+keyboard = "p6_keyboard.toml"   # on-screen keyboard
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "ShiftLeft", "KeyZ", "Enter", "Pause", "Escape", "Pause", "Enter"]
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = 3993600          # 7.9872MHz / 2
+
+[clock.psg]
+hz = 7987200          # AY-3-8910 at 1.9968MHz, modelled by the OPN's SSG (clock / 4)
+
+# ======================================================================= memory
+
+[[region]]
+name = "basic"
+size = 0x4000
+files = [{ file = "BASICROM.60", offset = 0 }]
+
+[[region]]
+name = "tvrom"        # 4KB character generator, seen twice in 6000h-7FFFh
+size = 0x2000
+files = [{ file = "CGROM60.60", offset = 0 }, { file = "CGROM60.60", offset = 0x1000 }]
+
+[[region]]
+name = "ram"          # the CPU's 64KB address space; RAM is at C000h (and 8000h)
+size = 0x10000
+
+[[switch]]
+name = "ram32"
+label = "RAM"
+label_ja = "RAM"
+group = "Expansion"
+default = 0
+reset = true
+choices = [
+  { label = "16KB", label_ja = "16KB", value = 0 },
+  { label = "32KB (extension RAM)", label_ja = "32KB (拡張 RAM)", value = 1 },
+]
+
+[[switch]]
+name = "disk_drives"
+label = "Disk unit"
+label_ja = "ディスクユニット"
+group = "Expansion"
+default = 0
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PC-6031 (1 drive)", label_ja = "PC-6031 (1 台)", value = 1 },
+  { label = "PC-6031 x 2 (2 drives)", label_ja = "PC-6031 x 2 (2 台)", value = 2 },
+]
+
+[[space]]
+name = "main"
+# one more wait state on every access while the video circuit reads memory (the
+# visible part of each displayed line, when the display is on: 8255 port C bit 1)
+wait = "ppi_pc[1] && !bus_vblank && !bus_hblank"
+
+[[iospace]]
+name = "io"
+mask = 0xFF
+
+[[latch]]
+name = "portB0"       # bit 0: timer off, bits 1-2: VRAM page, bit 3: cassette motor
+reset = 0x00
+
+[[signal]]
+name = "vbase"
+expr = "portB0[2:1] == 0 ? 0xC000 : portB0[2:1] == 1 ? 0xE000 : portB0[2:1] == 2 ? 0x8000 : 0xA000"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x3FFF]
+read = "basic"
+wait = "1"            # ROM accesses take one wait state (as the mkII at power-on)
+
+[[map]]
+space = "main"
+range = [0x4000, 0x5FFF]
+read = "@cart"
+offset = "0x4000"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "@cart"
+offset = "0x16000"
+
+# every write to 6000h-7FFFh passes the cartridge slot (the 戦士のカートリッジ's RAM)
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+write = "@cart"
+offset = "0x36000"
+
+# the character ROM while 8255 port C bit 2 (CGSW) is low
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "tvrom"
+when = "!ppi_pc[2]"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+read = "none"
+
+# extension RAM (through the cartridge slot, where a soldier cartridge answers)
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+read = "@cart"
+write = "@cart"
+offset = "0x28000"
+when = "ram32"
+
+[[map]]
+space = "main"
+range = [0xC000, 0xFFFF]
+read = "ram"
+write = "ram"
+offset = "0xC000"
+
+# ======================================================================= I/O
+
+[[io]]
+space = "io"
+port = 0xB0
+latch = "portB0"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "sub"
+inputs = { int = "sub_int", m1_wait = 1 }
+
+[[device]]
+name = "sub"
+type = "p6_sub"
+keymap = "p6_keymap.toml"
+io = [{ space = "io", base = 0x90, count = 4 }, { space = "io", base = 0x94, count = 4 }, { space = "io", base = 0x98, count = 4 }, { space = "io", base = 0x9C, count = 4 }]
+# the timer is fixed at 2ms (vector 06h) on the PC-6001
+inputs = { timer_on = "!portB0[0]", timer_div = 3, timer_vector = 0x06, timer_mask = 0, motor = "portB0[3]", joy1 = "joy" }
+outputs = { int = "sub_int", pc = "ppi_pc" }
+
+[[device]]
+name = "psg"
+type = "ym2203"
+clock = "psg"
+io = [{ space = "io", base = 0xA0, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xA4, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xA8, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xAC, reg = 0, count = 1, dir = "w" },
+      { space = "io", base = 0xA1, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xA5, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xA9, reg = 1, count = 1, dir = "w" }, { space = "io", base = 0xAD, reg = 1, count = 1, dir = "w" },
+      { space = "io", base = 0xA2, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xA6, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xAA, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xAE, reg = 1, count = 1, dir = "r" }]
+# port A: joystick (port B bit 6 selects which), bit 6 hblank, bit 7 vblank
+inputs = { porta = "((psg_pb[6] ? ~joy : ~joy2) & 0x3F) | (hblank << 6) | (vblank << 7)" }
+outputs = { portb_out = "psg_pb" }
+volume = 1.0
+
+[[device]]
+name = "disk"           # PC-6031 mini floppy disk unit(s) at D0h-D3h
+type = "pc6031"
+drives = 2
+slot_prefix = "fdd"
+io = [{ space = "io", base = 0xD0, count = 4 }, { space = "io", base = 0xD4, count = 4 }, { space = "io", base = 0xD8, count = 4 }, { space = "io", base = 0xDC, count = 4 }]
+inputs = { connected = "disk_drives" }
+
+[[device]]
+name = "cart"           # cartridge slot: plain ROM or 戦士のカートリッジ (by image size)
+type = "p6_cartridge"
+ram = "ram"
+exram = "ram"
+io = [{ space = "io", base = 0x30, reg = 0, count = 8 }, { space = "io", base = 0x7F, reg = 8, count = 1 }, { space = "io", base = 0x06, reg = 9, count = 2 }]
+
+[[device]]
+name = "joystick1"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "joystick2"
+type = "joystick"
+pad = 1
+outputs = { state = "joy2" }
+
+# ======================================================================= video
+
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.25
+inputs = { line_hz = 15700, lines = 262, vblank_lines = 62 }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "bus_timing"     # when the video circuit holds the bus: 192 lines x 304/456 of a line
+type = "video_timing"
+inputs = { line_hz = 15700, lines = 262, vblank_lines = 70, hblank_permille = 333 }
+outputs = { vblank = "bus_vblank", hblank = "bus_hblank" }
+
+[[device]]
+name = "video"
+type = "p6_video"
+ram = "ram"
+font = "tvrom"
+vdg = 1                 # the MC6847's own colours (green text screen)
+inputs = { base = "vbase", c0 = 0, c1 = 2 }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 320
+height = 240
+aspect = 1.3333
+inputs = { vsync = "vblank" }
+layers = [{ device = "video" }]

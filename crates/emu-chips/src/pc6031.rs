@@ -21,7 +21,13 @@
 //! disks are 1D (40 tracks, 16 sectors). D88 images of 1D disks keep track t at
 //! index 2t (side 0 of a two-sided layout); index t is tried as well.
 //!
-//! params: drives (media slots, 1-4), slot_prefix. inputs: connected (number of
+//! PC-6031SR (param `sr` = 1, for the PC-6001mkIISR): also 0Bh get memory (address,
+//! count: bytes of the unit's buffer), 11h fast write (as 01h, but the unit
+//! acknowledges every second byte by raising RFD instead of DAC), 12h fast send data
+//! (as 03h, the computer takes every second byte with DAV low), 17h set mode (1D /
+//! 1DD; 1DD disks have 80 tracks), after PC6001VX's DSK64.
+//!
+//! params: drives (media slots, 1-4), slot_prefix, sr. inputs: connected (number of
 //! drives the computer sees; 0 = no unit, ports read FFh).
 
 use crate::d88::{Disk, Sector};
@@ -34,6 +40,10 @@ const CMD_SEND_DATA: u8 = 0x03;
 const CMD_FORMAT: u8 = 0x05;
 const CMD_RESULT: u8 = 0x06;
 const CMD_DRIVE_STATUS: u8 = 0x07;
+const CMD_GET_MEMORY: u8 = 0x0B;
+const CMD_FAST_WRITE: u8 = 0x11;
+const CMD_FAST_SEND: u8 = 0x12;
+const CMD_SET_MODE: u8 = 0x17;
 const IDLE: u8 = 0xFF;
 
 const TRACKS: usize = 40;
@@ -80,6 +90,14 @@ pub struct Pc6031 {
     wbuf: Vec<u8>,
     error: bool,
     last_out: u8,
+    // ---- PC-6031SR
+    sr: bool,
+    /// fast transfer: every second byte uses the other half of the handshake
+    fast: bool,
+    fast_odd: bool,
+    /// get memory: bytes still to send
+    gm_left: usize,
+    mode_1dd: bool,
 }
 
 /// A physically formatted, empty 1D disk (what FORMAT on the unit leaves).
@@ -87,7 +105,7 @@ fn blank_1d() -> Disk {
     let mut d = Disk::blank(0x00);
     for t in 0..TRACKS {
         d.tracks[t * 2].sectors = (1..=SECTORS as u8)
-            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x40, deleted: false, status: 0, data: vec![0xFF; 256] })
+            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, data: vec![0xFF; 256] })
             .collect();
     }
     d
@@ -97,7 +115,7 @@ fn blank_1d() -> Disk {
 /// (sectors 1-12, FFh = unused entries), sector 13 (zeros) and three copies of the
 /// allocation table (sectors 14-16; one byte per half track, FEh = reserved for the
 /// IPL track and the directory track, FFh = free).
-fn blank_basic() -> Disk {
+pub(crate) fn blank_basic() -> Disk {
     let mut d = blank_1d();
     for s in &mut d.tracks[18 * 2].sectors {
         match s.r {
@@ -139,6 +157,11 @@ impl Pc6031 {
             wbuf: vec![],
             error: false,
             last_out: 0,
+            sr: bc.int("sr", 0) != 0,
+            fast: false,
+            fast_odd: false,
+            gm_left: 0,
+            mode_1dd: false,
         })
     }
 
@@ -227,6 +250,8 @@ impl Pc6031 {
         if self.command == IDLE {
             self.command = v;
             self.step = 0;
+            self.fast = false;
+            self.fast_odd = false;
             // the status commands report on the last read / write
             if matches!(v, CMD_INIT | CMD_FORMAT | CMD_WRITE | CMD_READ) {
                 self.error = false;
@@ -243,23 +268,34 @@ impl Pc6031 {
                     self.ridx = 0;
                 }
                 CMD_SEND_DATA | CMD_RESULT | CMD_DRIVE_STATUS => self.step = 1,
+                CMD_GET_MEMORY | CMD_SET_MODE if self.sr => self.step = 1,
+                CMD_FAST_WRITE if self.sr => {
+                    self.step = 1;
+                    self.wbuf.clear();
+                    self.fast = true;
+                    self.error = false;
+                }
+                CMD_FAST_SEND if self.sr => {
+                    self.step = 1;
+                    self.fast = true;
+                }
                 _ => ack = false,
             }
         } else {
             match (self.command, self.step) {
-                (CMD_WRITE | CMD_READ, 1) => {
+                (CMD_WRITE | CMD_READ | CMD_FAST_WRITE, 1) => {
                     self.blk = (v as usize).clamp(1, 16);
                     self.step = 2;
                 }
-                (CMD_WRITE | CMD_READ, 2) => {
+                (CMD_WRITE | CMD_READ | CMD_FAST_WRITE, 2) => {
                     self.drv = v as usize;
                     self.step = 3;
                 }
-                (CMD_WRITE | CMD_READ, 3) => {
+                (CMD_WRITE | CMD_READ | CMD_FAST_WRITE, 3) => {
                     self.trk = v as usize;
                     self.step = 4;
                 }
-                (CMD_WRITE, 4) => {
+                (CMD_WRITE | CMD_FAST_WRITE, 4) => {
                     self.sct = (v as usize).max(1);
                     self.step = 5;
                 }
@@ -268,11 +304,39 @@ impl Pc6031 {
                     self.read_sectors();
                     self.step = 0;
                 }
-                (CMD_WRITE, 5) => {
+                (CMD_WRITE | CMD_FAST_WRITE, 5) => {
                     self.wbuf.push(v);
                     if self.wbuf.len() >= self.blk * 256 {
                         self.write_sectors();
                     }
+                    if self.fast && self.fast_odd {
+                        // the second byte of a pair: ready for the next instead of DAC
+                        ack = false;
+                        self.dac = false;
+                        self.rfd = true;
+                    }
+                    self.fast_odd = self.fast && !self.fast_odd;
+                }
+                // get memory: address (high, low), count (high, low) in the buffer
+                (CMD_GET_MEMORY, 1) => {
+                    self.ridx = (v as usize) << 8;
+                    self.step = 2;
+                }
+                (CMD_GET_MEMORY, 2) => {
+                    self.ridx += v as usize;
+                    self.step = 3;
+                }
+                (CMD_GET_MEMORY, 3) => {
+                    self.gm_left = (v as usize) << 8;
+                    self.step = 4;
+                }
+                (CMD_GET_MEMORY, 4) => {
+                    self.gm_left = (self.gm_left + v as usize).max(1);
+                    self.step = 5;
+                }
+                (CMD_SET_MODE, 1) => {
+                    self.mode_1dd = v & 0x0F != 0;
+                    self.step = 0;
                 }
                 _ => {}
             }
@@ -284,11 +348,26 @@ impl Pc6031 {
 
     /// A byte to the computer (port D0h), valid while DAV is up.
     fn data_out(&mut self) -> u8 {
-        if !self.dav {
+        // in a fast transfer every second byte is valid with DAV low
+        if !((self.dav && !self.fast_odd) || (!self.dav && self.fast && self.fast_odd)) {
             return 0xFF;
         }
+        if self.command == CMD_FAST_SEND {
+            self.fast_odd = !self.fast_odd;
+        }
         match self.command {
-            CMD_SEND_DATA => {
+            CMD_GET_MEMORY => {
+                let v = self.rbuf.get(self.ridx).copied().unwrap_or(0xFF);
+                self.ridx += 1;
+                self.gm_left = self.gm_left.saturating_sub(1);
+                if self.gm_left == 0 {
+                    self.ridx = 0;
+                    self.command = IDLE;
+                    self.step = 0;
+                }
+                v
+            }
+            CMD_SEND_DATA | CMD_FAST_SEND => {
                 let v = self.rbuf.get(self.ridx).copied().unwrap_or(0xFF);
                 self.ridx += 1;
                 if self.ridx >= self.rbuf.len() {
@@ -296,6 +375,8 @@ impl Pc6031 {
                     self.ridx = 0;
                     self.command = IDLE;
                     self.step = 0;
+                    self.fast = false;
+                    self.fast_odd = false;
                 }
                 v
             }
@@ -336,7 +417,7 @@ impl Pc6031 {
                 self.prfd = on;
             }
             4 => {
-                if !on && self.pdav {
+                if !on && self.pdav && !(self.fast && self.fast_odd) {
                     self.dac = false;
                     self.rfd = true;
                 }
@@ -380,6 +461,10 @@ impl Device for Pc6031 {
         self.wbuf.clear();
         self.error = false;
         self.last_out = 0;
+        self.fast = false;
+        self.fast_odd = false;
+        self.gm_left = 0;
+        self.mode_1dd = false;
     }
     fn io_regs(&self) -> u32 {
         4
@@ -515,7 +600,8 @@ impl Device for Pc6031 {
             self.ridx,
             self.rbuf.len(),
             self.error
-        )
+        ) + if self.fast { " fast" } else { "" }
+            + if self.mode_1dd { " 1DD" } else { "" }
     }
 }
 
@@ -562,6 +648,11 @@ mod tests {
             wbuf: vec![],
             error: false,
             last_out: 0,
+            sr: true,
+            fast: false,
+            fast_odd: false,
+            gm_left: 0,
+            mode_1dd: false,
         };
         let mut d = blank_1d();
         for (i, s) in d.tracks[2 * 18].sectors.iter_mut().enumerate() {
@@ -629,6 +720,47 @@ mod tests {
         send(&mut u, CMD_SEND_DATA, true);
         let back: Vec<u8> = (0..256).map(|_| recv(&mut u)).collect();
         assert_eq!(back, (0..=255).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn sr_fast_transfers_alternate_the_handshake() {
+        let mut u = unit();
+        send(&mut u, CMD_READ, true);
+        for p in [1, 0, 18, 4] {
+            send(&mut u, p, false);
+        }
+        // fast send: odd bytes valid with DAV high (after RFD), even ones with DAV
+        // low (after DAC)
+        send(&mut u, CMD_FAST_SEND, true);
+        let mut got = vec![];
+        for _ in 0..128 {
+            u.line(5, true);
+            assert!(u.dav);
+            got.push(u.data_out());
+            u.line(5, false);
+            u.line(6, true);
+            assert!(!u.dav);
+            got.push(u.data_out());
+            u.line(6, false);
+        }
+        assert_eq!(got, vec![3u8; 256]);
+        assert_eq!(u.command, IDLE);
+        // fast write: the unit answers every second byte with RFD instead of DAC
+        send(&mut u, CMD_FAST_WRITE, true);
+        for p in [1, 0, 18, 5] {
+            send(&mut u, p, false);
+        }
+        for i in 0..256 {
+            u.data_in(i as u8);
+            if i % 2 == 0 {
+                assert!(u.dac, "byte {}", i);
+                u.line(4, true);
+                u.line(4, false);
+            } else {
+                assert!(!u.dac && u.rfd, "byte {}", i);
+            }
+        }
+        assert_eq!(u.drives[0].disks[0].tracks[36].sectors[4].data[255], 255);
     }
 
     #[test]

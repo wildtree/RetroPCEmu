@@ -15,13 +15,17 @@ const EV_TIMER: u32 = 0;
 const EV_REPEAT: u32 = 1;
 const EV_JOY: u32 = 2;
 const EV_TAPE: u32 = 3;
+const EV_VRTC_END: u32 = 4;
 
 const IRQ_SUB: u8 = 1;
 const IRQ_JOY: u8 = 2;
 const IRQ_TIMER: u8 = 4;
+const IRQ_VRTC: u8 = 8;
 
 // on_signal input indices
 const IN_JOY1: u32 = 2;
+const IN_SR: u32 = 3;
+const IN_VRTC: u32 = 4;
 
 /// Key codes the sub-CPU sends: [normal, shift, kana, kana+shift][row * 8 + bit]
 /// (matrix of 10 rows; row 0: -, CTRL, SHIFT, GRAPH; row 9 bit 0: KANA).
@@ -69,6 +73,16 @@ static KEYTABLE: [[u8; 80]; 4] = [
 ///
 /// Interrupt vectors: 02h key, 14h function key / STOP, 08h tape byte, 12h end of
 /// tape, 16h joystick reply, timer: the F7h value.
+///
+/// PC-6001mkIISR / PC-6601SR (param `sr` = 1, after PC6001VX's IRQ64): regs 4-11 are
+/// the vector registers B8h-BFh (sub CPU, joystick, timer, voice, VRTC, RS-232C,
+/// printer, external), 12 port FAh (bit n = 1 masks source n; all masked at reset),
+/// 13 port FBh (bit n = 1: source n takes its vector from the register). They apply
+/// while input `sr_mode` is 1 (SR mode); otherwise the mkII behaviour holds. Input
+/// `vrtc` (rising edge, the end of vertical sync) requests the VRTC interrupt
+/// (vector 22h) in SR mode while the timer is enabled; it lapses after a line if
+/// not taken. The timer counts `timer_div` + 1 periods of 56 CPU clocks in SR mode
+/// and 1792 otherwise (`cpu_hz`, 3.58MHz).
 pub struct P6Sub {
     id: DevId,
     map: Vec<Vec<(u8, u8)>>,
@@ -107,6 +121,15 @@ pub struct P6Sub {
     tape_unread: bool,
     /// joystick 1 (`host::PAD_*` bits) as the game-key / joystick reply sees it
     joy: u32,
+    // ---- SR
+    sr: bool,
+    sr_mode: SigId,
+    cpu_hz: f64,
+    vectors: [u8; 8],
+    /// port FAh: masked sources
+    sr_mask: u8,
+    /// port FBh: sources using their vector register
+    sr_vec_on: u8,
 }
 
 impl P6Sub {
@@ -133,6 +156,11 @@ impl P6Sub {
         }
         bc.w.char_input = true;
         bc.input_listen("joy1", 0, IN_JOY1);
+        let sr = bc.int("sr", 0) != 0;
+        let sr_mode = bc.input_listen("sr_mode", sr as u32, IN_SR);
+        if sr {
+            bc.input_listen("vrtc", 0, IN_VRTC);
+        }
         Ok(P6Sub {
             id: bc.id,
             map,
@@ -163,12 +191,53 @@ impl P6Sub {
             baud: 1200,
             tape_unread: false,
             joy: 0,
+            sr,
+            sr_mode,
+            cpu_hz: bc.float("cpu_hz", 3_580_000.0),
+            vectors: [0; 8],
+            sr_mask: 0xFF,
+            sr_vec_on: 0,
         })
     }
 
     fn raise(&mut self, bit: u8, ctx: &mut Ctx) {
         self.pending |= bit;
-        ctx.set_signal(self.int, 1);
+        self.update_int(ctx);
+    }
+
+    fn sr_active(&self, ctx: &Ctx) -> bool {
+        self.sr && ctx.signal(self.sr_mode) != 0
+    }
+
+    /// Requests the CPU may take: in SR mode port FAh masks them.
+    fn active(&self, ctx: &Ctx) -> u8 {
+        if self.sr_active(ctx) {
+            // FAh bits: 0 sub CPU, 1 joystick, 2 timer, 4 VRTC
+            let m = self.sr_mask;
+            let mut ok = 0;
+            for (bit, src) in [(IRQ_SUB, 0), (IRQ_JOY, 1), (IRQ_TIMER, 2), (IRQ_VRTC, 4)] {
+                if m & (1 << src) == 0 {
+                    ok |= bit;
+                }
+            }
+            self.pending & ok
+        } else {
+            self.pending
+        }
+    }
+
+    fn update_int(&mut self, ctx: &mut Ctx) {
+        let v = self.active(ctx) != 0;
+        ctx.set_signal(self.int, v as u32);
+    }
+
+    /// The vector of SR source `src`, or `default`.
+    fn sr_vector(&self, src: usize, default: u8, ctx: &Ctx) -> u8 {
+        if self.sr_active(ctx) && self.sr_vec_on & (1 << src) != 0 {
+            self.vectors[src]
+        } else {
+            default
+        }
     }
 
     fn sub_irq(&mut self, vector: u8, ctx: &mut Ctx) {
@@ -192,9 +261,14 @@ impl P6Sub {
     fn schedule_timer(&mut self, ctx: &mut Ctx) {
         ctx.cancel(self.id, EV_TIMER);
         if ctx.signal(self.timer_on) != 0 {
-            // 487.5Hz * 4 / (divider + 1)
             let div = (ctx.signal(self.timer_div) & 0xFF) as u64 + 1;
-            ctx.schedule_in(self.id, EV_TIMER, SEC * 2 * div / 3900);
+            if self.sr {
+                let clocks = if self.sr_active(ctx) { 56.0 } else { 1792.0 };
+                ctx.schedule_in(self.id, EV_TIMER, ((div as f64 * clocks / self.cpu_hz) * SEC as f64) as u64);
+            } else {
+                // 487.5Hz * 4 / (divider + 1)
+                ctx.schedule_in(self.id, EV_TIMER, SEC * 2 * div / 3900);
+            }
         }
     }
 
@@ -260,6 +334,9 @@ impl Device for P6Sub {
     fn reset(&mut self, ctx: &mut Ctx) {
         self.pending = 0;
         ctx.set_signal(self.int, 0);
+        self.vectors = [0; 8];
+        self.sr_mask = 0xFF;
+        self.sr_vec_on = 0;
         self.port_c = 0xFF;
         self.pc_latch = 0xFF;
         ctx.set_signal(self.pc_out, 0xFF);
@@ -267,18 +344,24 @@ impl Device for P6Sub {
         self.rec_byte = false;
         self.baud = 1200;
         self.repeat = None;
-        for t in [EV_REPEAT, EV_JOY, EV_TAPE] {
+        for t in [EV_REPEAT, EV_JOY, EV_TAPE, EV_VRTC_END] {
             ctx.cancel(self.id, t);
         }
         self.schedule_timer(ctx);
     }
     fn io_regs(&self) -> u32 {
-        4
+        if self.sr {
+            14
+        } else {
+            4
+        }
     }
     fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
         match reg {
             0 => self.keycode,
             2 => self.port_c,
+            12 => self.sr_mask,
+            13 => self.sr_vec_on,
             _ => 0xFF,
         }
     }
@@ -316,6 +399,12 @@ impl Device for P6Sub {
                 self.pc_latch = v;
                 ctx.set_signal(self.pc_out, v as u32);
             }
+            4..=11 => self.vectors[reg as usize - 4] = v,
+            12 => {
+                self.sr_mask = v;
+                self.update_int(ctx);
+            }
+            13 => self.sr_vec_on = v,
             3 => {
                 if v & 0x80 != 0 {
                     // mode set: outputs cleared
@@ -337,38 +426,54 @@ impl Device for P6Sub {
         }
     }
     fn int_ack(&mut self, ctx: &mut Ctx) -> u8 {
-        let v = if self.pending & IRQ_SUB != 0 {
+        let act = self.active(ctx);
+        let v = if act & IRQ_SUB != 0 {
             self.pending &= !IRQ_SUB;
             if self.sub_vector == 0x08 {
                 // the tape-data interrupt is being serviced: the next byte may follow
                 self.tape_unread = false;
             }
-            self.sub_vector
-        } else if self.pending & IRQ_JOY != 0 {
+            self.sr_vector(0, self.sub_vector, ctx)
+        } else if act & IRQ_JOY != 0 {
             self.pending &= !IRQ_JOY;
-            0x16
-        } else if self.pending & IRQ_TIMER != 0 {
+            self.sr_vector(1, 0x16, ctx)
+        } else if act & IRQ_TIMER != 0 {
             self.pending &= !IRQ_TIMER;
-            ctx.signal(self.timer_vec) as u8
+            // in SR mode the timer's vector is 06h unless FBh selects register BAh
+            let legacy = if self.sr_active(ctx) { 0x06 } else { ctx.signal(self.timer_vec) as u8 };
+            self.sr_vector(2, legacy, ctx)
+        } else if act & IRQ_VRTC != 0 {
+            self.pending &= !IRQ_VRTC;
+            ctx.cancel(self.id, EV_VRTC_END);
+            self.sr_vector(4, 0x22, ctx)
         } else {
             0x06
         };
-        if self.pending == 0 {
-            ctx.set_signal(self.int, 0);
-        }
+        self.update_int(ctx);
         v
     }
     fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
-        if input == IN_JOY1 {
-            self.joy = value;
-        } else {
-            self.schedule_timer(ctx);
+        match input {
+            IN_JOY1 => self.joy = value,
+            IN_VRTC => {
+                if value != 0 && self.sr_active(ctx) && ctx.signal(self.timer_on) != 0 {
+                    self.raise(IRQ_VRTC, ctx);
+                    // not taken by the next line: it lapses
+                    ctx.cancel(self.id, EV_VRTC_END);
+                    ctx.schedule_in(self.id, EV_VRTC_END, 64 * US);
+                }
+            }
+            IN_SR => {
+                self.update_int(ctx);
+                self.schedule_timer(ctx);
+            }
+            _ => self.schedule_timer(ctx),
         }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
         match tag {
             EV_TIMER => {
-                if !self.cas_switch && ctx.signal(self.timer_mask) == 0 {
+                if !self.cas_switch && (self.sr_active(ctx) || ctx.signal(self.timer_mask) == 0) {
                     self.raise(IRQ_TIMER, ctx);
                 }
                 self.schedule_timer(ctx);
@@ -382,6 +487,10 @@ impl Device for P6Sub {
             EV_JOY => {
                 self.keycode = self.joy_code();
                 self.raise(IRQ_JOY, ctx);
+            }
+            EV_VRTC_END => {
+                self.pending &= !IRQ_VRTC;
+                self.update_int(ctx);
             }
             EV_TAPE => {
                 if ctx.signal(self.motor) == 0 {
@@ -574,7 +683,11 @@ const P6_COLORS: [u32; 8] = [0x07ff00, 0xffff00, 0x3b08ff, 0xcc003b, 0xffffff, 0
 #[rustfmt::skip]
 const LOW_COLORS: [u32; 8] = [0x000000, 0xff0000, 0x00ff00, 0xffff00, 0x00ffff, 0xff00ff, 0x0000ff, 0xffffff];
 
-fn pen(n: u32) -> u32 {
+/// MC6847 alphanumeric colours (PC-6001): dark green, bright green (as PC6001VX shows
+/// them), dark orange, bright orange (MAME's values)
+const VDG_TEXT: [u32; 4] = [0x046a04, 0x32ee0f, 0x910000, 0xff8100];
+
+pub(crate) fn pen(n: u32) -> u32 {
     OPAQUE
         | match n {
             0..=7 => LOW_COLORS[n as usize],
@@ -591,9 +704,14 @@ fn pen(n: u32) -> u32 {
 ///          glyph; the mkII text font at glyph 200h)
 /// inputs:  base (VRAM offset in `ram`), c0 (port C0h: colour set), c1 (port C1h:
 ///          mode), colour_mode (PC-6001 graphics colour setting, 0 = monochrome)
+/// params:  vdg (1: the PC-6001's own MC6847 colours in the 32x16 modes: text in
+///          bright green on dark green (orange with CSS; INV swaps), and in the graphics
+///          modes a green (buff with CSS) border; 0: as the mkII shows them, white or
+///          green on black)
 pub struct P6Video {
     ram: RegionId,
     font: RegionId,
+    vdg: bool,
     base: SigId,
     c0: SigId,
     c1: SigId,
@@ -605,6 +723,7 @@ impl P6Video {
         Ok(P6Video {
             ram: bc.region("ram")?,
             font: bc.region("font")?,
+            vdg: bc.int("vdg", 0) != 0,
             base: bc.input("base", 0xC000),
             c0: bc.input("c0", 0),
             c1: bc.input("c1", 2),
@@ -682,6 +801,11 @@ impl Device for P6Video {
             // PC-6001 compatible: 32x16 cells of 8x12 in 256x192, border 32/24
             let col_mode = ctx.signal(self.col_mode) & 7;
             let (bx, by) = (32usize, 24usize);
+            if self.vdg && v(0) & 0x80 != 0 {
+                // graphics: the border takes the mode's background colour (green / buff)
+                let b = pen(if v(0) & 2 != 0 { 12 } else { 8 });
+                px.iter_mut().for_each(|p| *p = b);
+            }
             let put = |px: &mut [u32], x: usize, y: usize, c: u32| px[(y + by) * w + x + bx] = pen(c);
             for y in 0..16 {
                 for x in 0..32 {
@@ -740,6 +864,17 @@ impl Device for P6Video {
                                     }
                                     let c = if (tile >> i) & 1 != 0 { p + 8 } else { 0 };
                                     put(px, x * 8 + (7 - xi), y * 12 + (11 - yi), c);
+                                }
+                            }
+                        } else if self.vdg {
+                            // bright characters on a dark ground; INV swaps them
+                            let css = (attr & 2) as usize;
+                            let (dark, bright) = (OPAQUE | VDG_TEXT[css], OPAQUE | VDG_TEXT[css + 1]);
+                            for yi in 0..12 {
+                                let bits = font.get(tile as usize * 16 + yi).copied().unwrap_or(0);
+                                for xi in 0..8 {
+                                    let on = bits & (0x80 >> xi) != 0;
+                                    px[(y * 12 + yi + by) * w + x * 8 + xi + bx] = if on != (attr & 1 != 0) { bright } else { dark };
                                 }
                             }
                         } else {

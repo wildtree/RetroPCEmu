@@ -19,6 +19,8 @@ pub mod upd7752;
 pub mod pc6031;
 pub mod cartridge;
 pub mod p6cart;
+pub mod p66disk;
+pub mod p6sr;
 pub mod tape;
 pub mod upd765;
 pub mod v99x8;
@@ -45,6 +47,9 @@ pub fn register(reg: &mut Registry) {
     reg.add("pcg8100", "PCG-8100/8200/8800 programmable character generator", |bc| Ok(Box::new(pcg::Pcg::new(bc)?)));
     reg.add("p6_sub", "PC-6001 sub-CPU (keyboard, cassette) and interrupt logic", |bc| Ok(Box::new(pc6001::P6Sub::new(bc)?)));
     reg.add("p6_video", "PC-6001mkII screen", |bc| Ok(Box::new(pc6001::P6Video::new(bc)?)));
+    reg.add("p6sr_memory", "PC-6001mkIISR / PC-6601SR memory controller (SR banks 60h-6Fh, compatible F0h-F2h)", |bc| Ok(Box::new(p6sr::P6SrMemory::new(bc)?)));
+    reg.add("p6sr_video", "PC-6001mkIISR / PC-6601SR screen (SR text / bitmaps, mkII modes)", |bc| Ok(Box::new(p6sr::P6SrVideo::new(bc)?)));
+    reg.add("p66_disk", "NEC PC-6601 built-in floppy interface (uPD765A + 1KB DMA buffer at D0h-DEh, B1h-B3h)", |bc| Ok(Box::new(p66disk::P66Disk::new(bc)?)));
     reg.add("pc6031", "NEC PC-6031 mini floppy disk unit (command level, ports D0h-D3h)", |bc| Ok(Box::new(pc6031::Pc6031::new(bc)?)));
     reg.add("p6_cartridge", "PC-6001 cartridge slot: plain ROM or soldier cartridge (bank-switched)", |bc| Ok(Box::new(p6cart::P6Cartridge::new(bc)?)));
     reg.add("rom_cartridge", "ROM cartridge slot (image copied into a region)", |bc| Ok(Box::new(cartridge::RomCartridge::new(bc)?)));

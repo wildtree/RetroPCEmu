@@ -348,6 +348,26 @@ impl Machine {
         Some(sp.peek(&self.w.mem, addr))
     }
 
+    /// Debugger/test access: a memory read as a CPU would do it (devices see it).
+    pub fn mem_read(&mut self, space: &str, addr: u32) -> Option<u8> {
+        let sp = self.w.spaces.iter().position(|s| s.name == space)? as crate::memory::SpaceId;
+        let devs = &self.devs[..];
+        let mut ctx = Ctx::new(&mut self.w, devs);
+        let v = ctx.read(sp, addr);
+        ctx.flush_pending();
+        Some(v)
+    }
+
+    /// Debugger/test access: a memory write as a CPU would do it.
+    pub fn mem_write(&mut self, space: &str, addr: u32, v: u8) -> Option<()> {
+        let sp = self.w.spaces.iter().position(|s| s.name == space)? as crate::memory::SpaceId;
+        let devs = &self.devs[..];
+        let mut ctx = Ctx::new(&mut self.w, devs);
+        ctx.write(sp, addr, v);
+        ctx.flush_pending();
+        Some(())
+    }
+
     /// Debugger/test access: perform an I/O read as a CPU would.
     pub fn io_read(&mut self, iospace: &str, port: u32) -> Option<u8> {
         let io = self.w.iospaces.iter().position(|s| s.name == iospace)? as u32;

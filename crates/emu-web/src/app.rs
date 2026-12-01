@@ -253,6 +253,8 @@ pub struct WebApp {
     stored: HashMap<String, Stored>,
     library: Vec<String>,
     user_machines: Vec<(String, Vec<u8>)>,
+    /// what the site offers (site.toml)
+    site: emu_modules::SiteConfig,
     autosave: Instant,
     dip: Option<(String, u32)>,
     about: bool,
@@ -319,7 +321,18 @@ pub struct WebApp {
 }
 
 impl WebApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, font: Option<Vec<u8>>) -> WebApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, font: Option<Vec<u8>>, site: Result<(emu_modules::SiteConfig, Vec<String>), String>) -> WebApp {
+        let (site, site_note) = match site {
+            Ok((s, notes)) => {
+                notes.iter().for_each(|n| log::warn!("{}", n));
+                (s, notes.into_iter().next())
+            }
+            // a site.toml that cannot be used: everything, with a notice
+            Err(e) => {
+                log::error!("{}", e);
+                (emu_modules::SiteConfig::default(), Some(e))
+            }
+        };
         if let Some(bytes) = font {
             let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
@@ -336,14 +349,21 @@ impl WebApp {
             _ => !japanese_keyboard,
         };
         let rate = glue::audio_rate();
-        let builtin = emu_modules::builtin_machines();
-        let saved = glue::pref_get("machine");
+        let builtin = site.machines();
+        // the last machine, if this site still offers it (a user definition only where
+        // the site lets visitors open their own)
+        let saved = glue::pref_get("machine").filter(|k| match k.strip_prefix("builtin:") {
+            Some(f) => site.allows(f),
+            None => site.open_definitions,
+        });
+        // the default: the site's first machine, or the PC-8801FH when it offers all
+        let default = if site.machines.is_some() { builtin.first() } else { builtin.iter().find(|(f, _)| *f == "pc8801fh.toml").or(builtin.first()) };
         let mref = saved
             .as_deref()
             .and_then(|k| k.strip_prefix("builtin:"))
             .filter(|f| emu_modules::builtin_file(f).is_some())
             .map(|f| MachineRef::Builtin(f.to_string()))
-            .or_else(|| builtin.iter().find(|(f, _)| *f == "pc8801fh.toml").or(builtin.first()).map(|(f, _)| MachineRef::Builtin(f.to_string())))
+            .or_else(|| default.map(|(f, _)| MachineRef::Builtin(f.to_string())))
             .unwrap_or(MachineRef::Builtin(String::new()));
         let mut app = WebApp {
             m: None,
@@ -365,6 +385,7 @@ impl WebApp {
             stored: HashMap::new(),
             library: vec![],
             user_machines: vec![],
+            site,
             autosave: Instant::now(),
             dip: None,
             about: false,
@@ -407,12 +428,19 @@ impl WebApp {
             egui_keys: false,
         };
         glue::set_muted(app.muted);
+        if let Some(n) = site_note {
+            app.notify(n);
+        }
         // a saved user definition: load the list first, then that machine
         let inbox = app.inbox.clone();
         let want_user = saved.as_deref().and_then(|k| k.strip_prefix("user:")).map(|s| s.to_string());
+        let open_definitions = app.site.open_definitions;
         spawn(async move {
             let mut list = vec![];
-            for k in glue::db_keys("machine/").await {
+            // where the site does not let visitors use their own definitions, the ones
+            // stored earlier stay unused (and stored)
+            let keys = if open_definitions { glue::db_keys("machine/").await } else { vec![] };
+            for k in keys {
                 if let Some(d) = glue::db_get(&k).await {
                     list.push((k["machine/".len()..].to_string(), d));
                 }
@@ -647,7 +675,11 @@ impl WebApp {
     fn file_dropped(&mut self, name: String, data: Vec<u8>) {
         let ext = ext_of(&name);
         if ext == "toml" {
-            self.add_machine_def(name, data);
+            if self.site.open_definitions {
+                self.add_machine_def(name, data);
+            } else {
+                self.notify(format!("{}: {}", name, t("このサイトでは定義ファイルは使えません", "this site does not take definition files")));
+            }
             return;
         }
         if self.roms.iter().any(|r| r.src == RomSrc::Missing && r.file.eq_ignore_ascii_case(&name)) {
@@ -1745,14 +1777,14 @@ impl WebApp {
             }
             Panel::Machines => {
                 title(ui, t("機種の選択", "Machine"));
-                for (f, name) in emu_modules::builtin_machines() {
+                for (f, name) in self.site.machines() {
                     let r = MachineRef::Builtin(f.to_string());
                     if pick(ui, self.mref == r, &name).clicked() {
                         acts.push(Action::LoadMachine(r));
                         *nav = Some(None);
                     }
                 }
-                if !self.user_machines.is_empty() {
+                if self.site.open_definitions && !self.user_machines.is_empty() {
                     ui.separator();
                     for (f, d) in &self.user_machines {
                         let r = MachineRef::User(f.clone(), d.clone());
@@ -1763,10 +1795,12 @@ impl WebApp {
                         }
                     }
                 }
-                ui.separator();
-                if big(ui, t("定義ファイルを開く…", "Open definition…")).clicked() {
-                    acts.push(Action::OpenMachineDef);
-                    *nav = Some(None);
+                if self.site.open_definitions {
+                    ui.separator();
+                    if big(ui, t("定義ファイルを開く…", "Open definition…")).clicked() {
+                        acts.push(Action::OpenMachineDef);
+                        *nav = Some(None);
+                    }
                 }
             }
             Panel::Media => {

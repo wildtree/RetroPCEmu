@@ -492,13 +492,20 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             return Err(format!("region '{}': size must be a multiple of 256", r.name));
         }
         let id = w.mem.add_region(&r.name, size, r.fill as u8);
-        let mut files: Vec<(String, i64)> = r.files.iter().map(|f| (f.file.clone(), f.offset)).collect();
+        let mut files: Vec<(String, i64, Option<String>)> = r.files.iter().map(|f| (f.file.clone(), f.offset, f.alt.clone())).collect();
         if let Some(f) = &r.file {
-            files.insert(0, (f.clone(), 0));
+            files.insert(0, (f.clone(), 0, None));
         }
         let mut missing = None;
-        for (f, off) in files.iter() {
-            match fs.read_rom(&cfg.machine.name, &rom_dir, f) {
+        for (f, off, alt) in files.iter() {
+            let mut got = fs.read_rom(&cfg.machine.name, &rom_dir, f);
+            if let (Err(e), Some(alt)) = (&got, alt) {
+                if let Ok(d) = fs.read_rom(&cfg.machine.name, &rom_dir, alt) {
+                    eprintln!("note: region '{}': {}; using {} in its place", r.name, e, alt);
+                    got = Ok(d);
+                }
+            }
+            match got {
                 Ok(data) => {
                     let dst = w.mem.region_mut(id);
                     let off = *off as usize;
@@ -924,5 +931,39 @@ mod tests {
         // neither: an error naming both
         let e = font_machine(&[]).err().unwrap();
         assert!(e.contains("font") && e.contains("kanji"), "{}", e);
+    }
+
+    #[test]
+    fn region_file_alt() {
+        let def = r#"
+            [machine]
+            name = "t"
+            [[region]]
+            name = "cg"
+            size = 0x200
+            files = [{ file = "a.rom", offset = 0 }, { file = "b.rom", offset = 0x100, alt = "a.rom" }]
+            [[space]]
+            name = "m"
+            addr_bits = 9
+            [[map]]
+            space = "m"
+            range = [0, 0x1FF]
+            read = "cg"
+        "#;
+        let make = |files: &[(&str, u8)]| {
+            let mut fs = crate::host::MemFs::default();
+            fs.files.insert("m.toml".into(), def.as_bytes().to_vec());
+            for (f, v) in files {
+                fs.files.insert(f.to_string(), vec![*v; 0x100]);
+            }
+            build("m.toml", &fs, &Registry::new())
+        };
+        let m = make(&[("a.rom", 0x11), ("b.rom", 0x22)]).unwrap();
+        assert_eq!((m.peek("m", 0), m.peek("m", 0x100)), (Some(0x11), Some(0x22)));
+        // no b.rom: a.rom stands in for it
+        let m = make(&[("a.rom", 0x11)]).unwrap();
+        assert_eq!(m.peek("m", 0x100), Some(0x11));
+        // neither: still an error
+        assert!(make(&[]).is_err());
     }
 }

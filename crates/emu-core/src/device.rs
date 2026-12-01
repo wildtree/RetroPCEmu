@@ -212,13 +212,16 @@ pub struct Ctx<'a> {
     pub run: Option<RunInfo>,
     /// Wait states accumulated by memory accesses (consumed by CPUs).
     pub wait: u32,
+    /// The full port address of the I/O access being handled (before the space's
+    /// mask), for devices that decode the upper address lines (Z80 `IN r,(C)`).
+    pub io_port: u32,
     depth: u32,
 }
 
 
 impl<'a> Ctx<'a> {
     pub fn new(w: &'a mut World, devs: &'a [DevCell]) -> Ctx<'a> {
-        Ctx { w, devs, run: None, wait: 0, depth: 0 }
+        Ctx { w, devs, run: None, wait: 0, io_port: 0, depth: 0 }
     }
 
     // ------------------------------------------------------------ time
@@ -507,6 +510,7 @@ impl<'a> Ctx<'a> {
             IoRead::None => unm,
             IoRead::Dev { dev, reg } => {
                 let devs = self.devs;
+                self.io_port = port;
                 match devs[dev as usize].try_borrow_mut() {
                     Ok(mut d) => d.io_read(reg, self),
                     Err(_) => unm,
@@ -535,6 +539,7 @@ impl<'a> Ctx<'a> {
             IoWrite::None => {}
             IoWrite::Dev { dev, reg } => {
                 let devs = self.devs;
+                self.io_port = port;
                 if let Ok(mut d) = devs[dev as usize].try_borrow_mut() {
                     d.io_write(reg, v, self);
                 }
@@ -581,6 +586,28 @@ impl<'a> Ctx<'a> {
     }
     pub fn mem(&mut self) -> &mut Memory {
         &mut self.w.mem
+    }
+
+    /// A device by its `[[device]] name` (for parts that pass accesses on to another part).
+    pub fn find_device(&self, name: &str) -> Option<DevId> {
+        self.w.dev_names.iter().position(|n| n == name).map(|i| i as DevId)
+    }
+
+    /// Read through another device's `mem_read` (FFh while it is busy in this call chain).
+    pub fn dev_mem_read(&mut self, dev: DevId, offset: u32) -> u8 {
+        let devs = self.devs;
+        match devs[dev as usize].try_borrow_mut() {
+            Ok(mut d) => d.mem_read(offset, self),
+            Err(_) => 0xFF,
+        }
+    }
+
+    /// Write through another device's `mem_write` (dropped while it is busy).
+    pub fn dev_mem_write(&mut self, dev: DevId, offset: u32, v: u8) {
+        let devs = self.devs;
+        if let Ok(mut d) = devs[dev as usize].try_borrow_mut() {
+            d.mem_write(offset, v, self);
+        }
     }
 
     /// Ask another device a question (it must not be busy in the current call chain).

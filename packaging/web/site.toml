@@ -1,0 +1,11 @@
+# site.toml: what the browser version offers on this site. Put it next to
+# index.html (or build with --site). Without it every machine is offered and
+# visitors may open their own definition files.
+
+# The machines offered, in menu order: file names in machines/ ("msx2.toml") or
+# machine names ("PC-8801FH"). The first is the default.
+# machines = ["pc8801fh.toml", "msx2.toml"]
+
+# false hides "Open definition..." and ignores definition files dropped on the
+# page or stored in visitors' browsers earlier.
+# open_definitions = false

@@ -82,6 +82,10 @@ pub struct Upd765 {
     gap3: usize,
     int: bool,
     hd_mode: Option<SigId>,
+    /// sectors must match the command's MF bit (FM / MFM)
+    pub(crate) check_density: bool,
+    /// what MediaCmd::NewBlank inserts
+    pub(crate) blank_disk: fn() -> Disk,
 }
 
 const EV_BYTE: u32 = 0;
@@ -175,7 +179,35 @@ impl Upd765 {
             gap3: bc.int("gap3", 32) as usize,
             int: false,
             hd_mode,
+            check_density: bc.int("check_density", 1) != 0,
+            blank_disk: || Disk::blank(0x00),
         })
+    }
+
+    // ---- for controllers that move the data themselves (DMA)
+
+    /// In the execution phase with a byte to move: Some(false) a byte to read from
+    /// the data register, Some(true) one to write to it.
+    pub(crate) fn dma_request(&self) -> Option<bool> {
+        match self.phase {
+            Phase::ExecRead if self.data_ready => Some(false),
+            Phase::ExecWrite | Phase::ExecFormat if self.data_ready => Some(true),
+            _ => None,
+        }
+    }
+
+    /// In the execution phase of READ / WRITE DATA or FORMAT.
+    pub(crate) fn executing(&self) -> bool {
+        matches!(self.phase, Phase::ExecRead | Phase::ExecWrite | Phase::ExecFormat)
+    }
+
+    pub(crate) fn tc_pulse(&mut self, ctx: &mut Ctx) {
+        self.terminal_count(ctx);
+    }
+
+    /// The INT line (result phase, seek end, or a byte to move).
+    pub(crate) fn int_line(&self) -> bool {
+        self.int
     }
 
     fn set_int(&mut self, v: bool, ctx: &mut Ctx) {
@@ -246,7 +278,8 @@ impl Upd765 {
         let (c, h, r, n) = (self.c, self.h, self.r, self.n);
         let d = self.drives[self.us].disk()?;
         let track = d.tracks.get(t)?;
-        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && ((s.density & 0x40 == 0) == mf))
+        let any = !self.check_density;
+        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && (any || (s.density & 0x40 == 0) == mf))
     }
 
     fn start_rw(&mut self, write: bool, ctx: &mut Ctx) {
@@ -526,7 +559,7 @@ impl Upd765 {
                 let secs: Vec<(u8, u8, u8, u8)> = drive.disk().unwrap().tracks[t]
                     .sectors
                     .iter()
-                    .filter(|s| (s.density & 0x40 == 0) == mf)
+                    .filter(|s| !self.check_density || (s.density & 0x40 == 0) == mf)
                     .map(|s| (s.c, s.h, s.r, s.n))
                     .collect();
                 if secs.is_empty() {
@@ -809,7 +842,7 @@ impl Device for Upd765 {
                 }
             }
             MediaCmd::NewBlank => {
-                let mut x = Disk::blank(0x00);
+                let mut x = (self.blank_disk)();
                 x.dirty = true;
                 d.disks = vec![x];
                 d.cur = 0;

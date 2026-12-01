@@ -280,6 +280,10 @@ pub struct RegionFile {
     pub file: String,
     #[serde(default)]
     pub offset: i64,
+    /// A file loaded in its place when `file` is missing (e.g. one font standing in
+    /// for another that a ROM set lacks).
+    #[serde(default)]
+    pub alt: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]

@@ -1,13 +1,16 @@
 #!/bin/sh
 # Builds the browser version into dist/web/, a folder any static web server can
 # serve (open index.html through http(s), not as a file).
-#   sh packaging/web/build.sh [--font <ttf/otf>] [--data <folder>] [--zip]
+#   sh packaging/web/build.sh [--font <ttf/otf>] [--data <folder>] [--site <toml>] [--zip]
 #
 #   --font  Japanese UI font copied to fonts/ui.ttf (e.g. NotoSansJP, IPAexGothic).
 #           Without one the menus are in English.
 #   --data  folder laid out like the desktop data folder (<machine>/ROM/...),
 #           copied to data/ so the page finds ROMs on the server. ROM images are
 #           copyrighted: only put them on a server that you alone can reach.
+#   --site  site.toml for the page: which machines it offers and whether visitors
+#           may open their own definitions (see packaging/web/site.toml). It can
+#           also be put next to index.html later; without it every machine is offered.
 #   --zip   also pack the folder as dist/emu-<version>-web.zip
 #
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli of the same
@@ -20,11 +23,13 @@ cd "$root"
 
 font=""
 data=""
+site=""
 zip=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --font) font=$2; shift 2 ;;
         --data) data=$2; shift 2 ;;
+        --site) site=$2; shift 2 ;;
         --zip) zip=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -62,6 +67,9 @@ if [ -n "$font" ]; then
     mkdir -p "$out/fonts"
     cp "$font" "$out/fonts/ui.ttf"
 fi
+if [ -n "$site" ]; then
+    cp "$site" "$out/site.toml"
+fi
 mkdir -p "$out/data"
 if [ -n "$data" ]; then
     cp -R "$data"/. "$out/data/"
@@ -76,8 +84,10 @@ EOF
 echo "emu $version" > "$out/VERSION"
 
 # the service worker: keeps the page's files (offline, installed app); a build
-# whose files differ is a new version, which the open page offers to switch to
-files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js | sed 's|^\./||' | LC_ALL=C sort)
+# whose files differ is a new version, which the open page offers to switch to.
+# site.toml stays out: the site may change it at any time (it is read from the
+# server, the last copy kept for offline use)
+files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js ! -name site.toml | sed 's|^\./||' | LC_ALL=C sort)
 # shellcheck disable=SC2086
 build=$(cd "$out" && cat $files | cksum | awk '{print $1}')
 list=$(for f in ./ $files; do printf "'%s', " "$f"; done | sed 's/, $//')

@@ -12,7 +12,9 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc8001mk2.toml` | NEC PC-8001mkII |
 | `mz700.toml` | Sharp MZ-700 |
 | `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク、MZ-1E05 フロッピー (スイッチ)。キー配列は MZ-700 のもの) |
+| `pc6001.toml` | NEC PC-6001 (RAM 16KB / 32KB をスイッチで) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
+| `pc6601.toml` | NEC PC-6601 (PC-6001mkII + 内蔵 3.5 インチドライブ) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
@@ -189,6 +191,10 @@ size = 0x800
 file = "font.rom"
 fallback = { region = "kanji1", offset = 0x1000 }
 ```
+`files` の各ファイルには、無いときに代わりに読むファイルを `alt` で書けます (例: 足りないフォントを別のフォントで代える)。
+```toml
+files = [{ file = "CGROM60.66", offset = 0 }, { file = "CGROM66.66", offset = 0x2000, alt = "CGROM60.66" }]
+```
 `fallback` もないときに `optional = true` なら、`fill` の値のまま進みます。
 
 ROM ファイルは、データ置き場の `<機種名>/ROM`、定義の `rom_dir`、内蔵のもの (`machines/` の下の
@@ -319,9 +325,10 @@ layers = [                      # 奥から手前へ
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
-| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も) | `drives`, `slot_prefix`, `byte_us`, `gap3`; in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる); out: `int` |
+| `p66_disk` | PC-6601 の内蔵ドライブ: uPD765A と 1KB の DMA バッファ。レジスタ 0-3 バッファ (D0h〜D3h。位置はポートの上位アドレス)、4 D4h、5 D6h、6 D8h、7 DAh (転送量 (0Fh - n) x 256)、8 DCh (FDC ステータス)、9 DDh (FDC データ)、10 DEh、11 B1h (bit 2: 外付け)、12 B2h (FDC 割り込み中 FFh)、13 B3h | `drives`, `slot_prefix`, `sector_gap_us` |
+| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も) | `drives`, `slot_prefix`, `byte_us`, `gap3`, `check_density` (1: セクタの記録密度 (FM/MFM) がコマンドの MF と合わないと読めない); in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる); out: `int` |
 | `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
-| `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`; in: `connected` (見えるドライブ数、0 = 未接続) |
+| `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`, `sr` (1: PC-6031SR。高速転送 11h/12h、メモリ読み出し 0Bh、モード設定 17h (1D/1DD) を受け付ける); in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
 | `p6_cartridge` | PC-6001 のカートリッジスロット (通常 ROM / 戦士のカートリッジ、大きさで判定)。`@名前` の規則で、オフセットの bit 16-19 が種類 (0/1: 外部 ROM の前半/後半、2: 外部 RAM、3: 6000h-7FFFh への書き込み)、bit 0-15 が CPU アドレス | `ram`, `exram`; in: `f2` (ポート F2h) |
 | `upd1990` | カレンダー時計 | `variant` ("1990"/"4990"), `time_source` ("host"/"emulated"), `utc_offset_hours` (既定: ホストのタイムゾーン); in: `cmd`, `din`, `stb`, `clk`; out: `dout` |
@@ -344,8 +351,10 @@ layers = [                      # 奥から手前へ
 | `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`; out: `cols` |
 | `joystick` | ホストのゲームパッド | `pad` (何台目か); out: `state` (bit0 上, 1 下, 2 左, 3 右, 4〜 ボタン A B X Y L R Select Start) |
 | `pcg8100` | PCG-8100/8200/8800 の文字パターン RAM | `font`, `cg_space`; in: `chars256`; out: `ctrl` |
-| `p6_sub` | PC-6001 のサブ CPU (キーボード・カセット) と割り込み・タイマー | `keymap`; in: `timer_on`, `timer_div`, `timer_vector`, `timer_mask`, `motor`; out: `int`, `pc` |
-| `p6_video` | PC-6001mkII の画面 (互換モードと mkII モード) | `ram`, `font`; in: `base`, `c0`, `c1` |
+| `p6_sub` | PC-6001 のサブ CPU (キーボード・カセット) と割り込み・タイマー | `keymap`, `sr` (1: mkIISR / 6601SR の割り込み。レジスタ 4-11 がベクタ B8h〜BFh、12 が FAh (マスク)、13 が FBh (ベクタ選択))、`cpu_hz` (SR のタイマー: SR モードで 56 クロック、互換モードで 1792 クロック x (`timer_div` + 1)); in: `sr_mode` (SR モード中 1), `vrtc` (立ち上がりで VRTC 割り込み、ベクタ 22h), `timer_on`, `timer_div`, `timer_vector`, `timer_mask`, `motor`; out: `int`, `pc` |
+| `p6_video` | PC-6001mkII の画面 (互換モードと mkII モード。PC-6001 では `c1 = 2` で互換モード固定) | `ram`, `font`, `vdg` (1: PC-6001 の MC6847 の色。テキストは暗い緑の地に明るい緑、グラフィックでは周辺も緑 / バフ); in: `base`, `c0`, `c1` |
+| `p6sr_memory` | PC-6001mkIISR / PC-6601SR のメモリコントローラ。0000h〜FFFFh をひとつの `@名前` の規則で渡す。SR モードではポート 60h〜67h (読み出し) / 68h〜6Fh (書き込み) で 8KB ごとにバンク (値の上位 4 ビット: 0 内部 RAM、2 外部 RAM、Bh/Ch 拡張 ROM、Dh CG ROM、Eh SYSTEMROM2、Fh SYSTEMROM1)、ビットマップモードで値 0 の窓はグラフィック VRAM (4 ビット/画素)。互換モードでは F0h/F1h/F2h (mkII と同じ値の意味) と CG ROM の窓 (F8h)。レジスタ 0-15 が 60h〜6Fh、16 が C2h、17 が C3h | `sysrom1`, `sysrom2`, `cgrom`, `ram`, `exram` (任意), `cart` (任意: `p6_cartridge` の装置名); in: `sr`, `f0`, `f1`, `f2`, `f3`, `f8`, `cg_on`, `cg_sel`, `bitmap`, `gvram_y`, `gvram_page` |
+| `p6sr_video` | PC-6001mkIISR / PC-6601SR の画面 (640x240)。SR モード: テキスト 40/80 桁 x 20/25 行 (2 バイト/文字)、ビットマップ 320x200/204 16 色・640x200/204 4 色 (SR の VRAM 配置、スクロール)。互換モードは `p6_video` を横 2 倍で。レジスタ 0-3 が色レジスタ 40h〜43h | `ram`, `font` (16KB の CG ROM); in: `sr`, `c0`, `c1`, `c8`, `c9`, `scroll_x`, `scroll_y`, と `p6_video` の入力 |
 | `kanji_rom` | 漢字 ROM | `region` |
 | `beeper` | ビープ音 | `freq`; in: `enable`, `direct` |
 | `screen` | 仮想ディスプレイ (レイヤー合成) | 上記参照 |
