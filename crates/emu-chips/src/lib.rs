@@ -29,6 +29,8 @@ pub mod ym2203;
 pub mod ym2413;
 pub mod ym2151;
 pub mod z80ctc;
+pub mod z80dma;
+pub mod z80sio;
 pub mod x1;
 pub mod z80pio;
 
@@ -45,10 +47,13 @@ pub fn register(reg: &mut Registry) {
     reg.add("ym2608", "Yamaha YM2608 OPNA (FM 6ch, SSG, rhythm, ADPCM)", |bc| Ok(Box::new(ym2203::opna::Ym2608::new(bc)?)));
     reg.add("ym2151", "Yamaha YM2151 OPM (FM 8ch, LFO, noise, stereo)", |bc| Ok(Box::new(ym2151::Ym2151::new(bc)?)));
     reg.add("z80ctc", "Zilog Z80 CTC (4 counter/timer channels, IM2 vectors)", |bc| Ok(Box::new(z80ctc::Z80Ctc::new(bc)?)));
+    reg.add("z80dma", "Zilog Z80 DMA (transfer / search, byte / continuous / burst, IM2 vectors)", |bc| Ok(Box::new(z80dma::Z80Dma::new(bc)?)));
+    reg.add("z80sio", "Zilog Z80 SIO (two channels: registers, status, modem lines, IM2 vectors; nothing on the lines)", |bc| Ok(Box::new(z80sio::Z80Sio::new(bc)?)));
     reg.add("z80_daisy", "Z80 IM2 interrupt daisy chain (passes the acknowledge to the first requesting device)", |bc| Ok(Box::new(z80ctc::Z80Daisy::new(bc)?)));
     reg.add("x1_sub", "Sharp X1 sub CPU (keyboard, cassette deck, clock), protocol level", |bc| Ok(Box::new(x1::X1Sub::new(bc)?)));
-    reg.add("x1_video", "Sharp X1 screen: HD46505 CRTC, text / PCG / graphics, palette, priority", |bc| Ok(Box::new(x1::X1Video::new(bc)?)));
+    reg.add("x1_video", "Sharp X1 screen: HD46505 CRTC, text / PCG / graphics, palette, priority (turbo: kanji VRAM, 400 lines, two pages; Z: analog palette)", |bc| Ok(Box::new(x1::X1Video::new(bc)?)));
     reg.add("x1_kanji", "Sharp X1 kanji ROM interface (0E80h-0E82h)", |bc| Ok(Box::new(x1::X1Kanji::new(bc)?)));
+    reg.add("x1_emm", "Sharp X1turbo EMM: memory behind an address latch (0D00h-0D03h)", |bc| Ok(Box::new(x1::X1Emm::new(bc)?)));
     reg.add("ym2203", "Yamaha YM2203 OPN (FM + SSG)", |bc| Ok(Box::new(ym2203::Ym2203::new(bc)?)));
     reg.add("priority_intc", "Priority interrupt controller (i8214 style)", |bc| Ok(Box::new(misc::PriorityIntc::new(bc)?)));
     reg.add("periodic", "Periodic pulse generator", |bc| Ok(Box::new(misc::Periodic::new(bc)?)));

@@ -1,0 +1,380 @@
+//! X1turbo / turbo Z parts on their own (no ROMs needed): the Z80 DMA, the Z80 SIO,
+//! the EMM, the bank memory (0B00h, glue in the definition) and the screen's turbo
+//! and Z registers.
+
+use emu_modules::emu_core::{self, Machine, MemFs, MS};
+
+const DEF: &str = r#"
+[machine]
+name = "x1turbo parts"
+
+[clock.cpu]
+hz = 4000000
+
+[[region]]
+name = "ram"
+size = 0x100000      # 16 banks of 64KB; bank 0 is the main RAM
+
+[[region]]
+name = "font"
+size = 0x800
+fill = 0xFF
+
+[[region]]
+name = "kanji"
+size = 0x4AC00
+file = "FNT1616.X1"
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "io"
+mask = 0xFFFF
+
+[[latch]]
+name = "bank"          # 0B00h: bit 4 = 0 puts bank (bits 3-0) at 0000h-FFFFh
+reset = 0x10
+
+[[latch]]
+name = "go"            # the DMA's RDY line in the tests
+
+[[latch]]
+name = "pc"
+
+[[io]]
+space = "io"
+port = 0x0B00
+write = "bank"
+value = "data & 0x3F"
+
+[[io]]
+space = "io"
+port = 0x0B00
+read = "bank"
+
+[[io]]
+space = "io"
+port = 0x0F00
+write = "go"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+offset = "(bank & 15) * 0x10000"
+when = "!bank[4]"
+
+[[device]]
+name = "dma"
+type = "z80dma"
+clock = "cpu"
+space = "main"
+iospace = "io"
+io = { space = "io", base = 0x1F80, count = 1 }
+inputs = { rdy = "go" }
+outputs = { int = "dma_int" }
+
+[[device]]
+name = "sio"
+type = "z80sio"
+io = { space = "io", base = 0x1F90, count = 4 }
+outputs = { int = "sio_int" }
+
+[[device]]
+name = "emm"
+type = "x1_emm"
+size = 0x50000
+io = { space = "io", base = 0x0D00, count = 4 }
+
+[[device]]
+name = "video"
+type = "x1_video"
+z = true
+font = "font"
+kanji = "kanji"
+io = [{ space = "io", base = 0x1000, reg = 0x1000, count = 0x900 }, { space = "io", base = 0x1FB0, reg = 0x1FB0, count = 0x40 }, { space = "io", base = 0x2000, reg = 0x2000, count = 0xE000 }]
+inputs = { pc = "pc" }
+outputs = { vdisp = "vdisp", vsync = "vsync", dam = "dam" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+inputs = { vsync = "vsync" }
+layers = [{ device = "video" }]
+"#;
+
+/// 亜 (JIS 3021h): kanji ROM address 4010h, so kanji VRAM code 401h. In FNT1616.X1
+/// (shift-JIS 889Fh) its rows are at 71E0h: row 0 = FFh (left), 0Fh (right).
+const KANJI_OFF: usize = 0x71E0;
+
+fn machine() -> Machine {
+    let mut fs = MemFs::default();
+    fs.files.insert("t.toml".into(), DEF.as_bytes().to_vec());
+    let mut kanji = vec![0u8; 0x4AC00];
+    for row in 0..16 {
+        kanji[KANJI_OFF + row * 2] = 0xFF;
+        kanji[KANJI_OFF + row * 2 + 1] = 0x0F;
+    }
+    fs.files.insert("FNT1616.X1".into(), kanji);
+    let mut m = emu_core::build("t.toml", &fs, &emu_modules::registry()).expect("builds");
+    m.reset();
+    m
+}
+
+fn dma(m: &mut Machine, bytes: &[u8]) {
+    for &b in bytes {
+        m.io_write("io", 0x1F80, b);
+    }
+}
+
+#[test]
+fn dma_copies_memory_to_memory() {
+    let mut m = machine();
+    for i in 0..16 {
+        m.mem_write("main", 0x1000 + i, 0x40 + i as u8).unwrap();
+    }
+    dma(
+        &mut m,
+        &[
+            0xC3, // reset
+            0x7D, 0x00, 0x10, 0x0F, 0x00, // WR0: A->B transfer, A = 1000h, length 0Fh (16 bytes)
+            0x14, // WR1: A memory, increment
+            0x10, // WR2: B memory, increment
+            0xAD, 0x00, 0x20, // WR4: continuous, B = 2000h
+            0x82, // WR5: RDY active low (the line is low: ready)
+            0xCF, // load
+            0x87, // enable
+        ],
+    );
+    for i in 0..16 {
+        assert_eq!(m.mem_read("main", 0x2000 + i).unwrap(), 0x40 + i as u8, "byte {}", i);
+    }
+    assert_eq!(m.mem_read("main", 0x2010).unwrap(), 0);
+    // the read sequence: status (end of block: bit 5 = 0, a byte moved: bit 0), counter, A, B
+    dma(&mut m, &[0xBB, 0x7F, 0xA7]);
+    let rr: Vec<u8> = (0..7).map(|_| m.io_read("io", 0x1F80).unwrap()).collect();
+    assert_eq!(rr[0] & 0x21, 0x01);
+    assert_eq!(&rr[1..], &[0x10, 0x00, 0x10, 0x10, 0x10, 0x20]);
+}
+
+#[test]
+fn dma_waits_for_ready_and_writes_a_fixed_port() {
+    let mut m = machine();
+    for i in 0..4 {
+        m.mem_write("main", 0x3000 + i, 0xA0 + i as u8).unwrap();
+    }
+    // the EMM's address 0, then the DMA feeds its data port (fixed, I/O)
+    for p in 0x0D00..0x0D03 {
+        m.io_write("io", p, 0).unwrap();
+    }
+    dma(
+        &mut m,
+        &[
+            0xC3, 0x7D, 0x00, 0x30, 0x03, 0x00, // A = 3000h, 4 bytes
+            0x14, // A memory, increment
+            0x28, // B I/O, fixed
+            0x8D, 0x03, 0x0D, // WR4: byte mode, B = 0D03h
+            0x8A, // WR5: RDY active high
+            0xCF, 0x87,
+        ],
+    );
+    // not ready: nothing moves
+    m.run_for(MS);
+    assert_eq!(m.devs[m.device_id("dma").unwrap() as usize].borrow().query("count"), Some(0));
+    m.io_write("io", 0x0F00, 1).unwrap();
+    m.run_for(MS);
+    for p in 0x0D00..0x0D03 {
+        m.io_write("io", p, 0).unwrap();
+    }
+    let got: Vec<u8> = (0..5).map(|_| m.io_read("io", 0x0D03).unwrap()).collect();
+    assert_eq!(got, vec![0xA0, 0xA1, 0xA2, 0xA3, 0x00]);
+}
+
+#[test]
+fn dma_search_stops_on_a_match_and_interrupts_at_the_end() {
+    let mut m = machine();
+    for (i, v) in [1u8, 2, 3, 0x55, 5].iter().enumerate() {
+        m.mem_write("main", 0x4000 + i as u32, *v).unwrap();
+    }
+    // search for 55h from 4000h, stop on match
+    dma(&mut m, &[0xC3, 0x7E, 0x00, 0x40, 0x07, 0x00, 0x14, 0x10, 0x81 | 0x20, 0x82, 0x94 | 0x08, 0x00, 0x55, 0xCF, 0x87]);
+    assert_eq!(m.devs[m.device_id("dma").unwrap() as usize].borrow().query("a"), Some(0x4004));
+    dma(&mut m, &[0xBF]);
+    assert_eq!(m.io_read("io", 0x1F80).unwrap() & 0x10, 0, "match found");
+    // a transfer that interrupts at the end of the block, status affects vector
+    dma(
+        &mut m,
+        &[
+            0xC3, 0x7D, 0x00, 0x40, 0x01, 0x00, 0x14, 0x10, //
+            0xBD, 0x00, 0x50, 0x32, 0x40, // WR4: continuous, B = 5000h, int ctrl 32h (end of block, status affects vector), vector 40h
+            0x82, 0xAB, 0xCF, 0x87,
+        ],
+    );
+    assert_eq!(m.signal_value("dma_int"), Some(1));
+    let id = m.device_id("dma").unwrap();
+    let v = {
+        let devs = &m.devs[..];
+        let mut ctx = emu_core::Ctx::new(&mut m.w, devs);
+        ctx.int_ack(Some(id))
+    };
+    assert_eq!(v, 0x44, "end of block: vector bits 2-1 = 10");
+    assert_eq!(m.signal_value("dma_int"), Some(0));
+}
+
+#[test]
+fn sio_registers_and_vector() {
+    let mut m = machine();
+    let ctl = |m: &mut Machine, port: u32, bytes: &[u8]| {
+        for &b in bytes {
+            m.io_write("io", port, b).unwrap();
+        }
+    };
+    // channel B: vector 20h, status affects vector; channel A: transmit interrupts
+    ctl(&mut m, 0x1F93, &[0x18, 0x02, 0x20, 0x01, 0x04]);
+    ctl(&mut m, 0x1F91, &[0x18, 0x01, 0x02, 0x05, 0x6A]);
+    // RR0 of A: transmit buffer empty, DCD and CTS (the inputs default to asserted)
+    assert_eq!(m.io_read("io", 0x1F91).unwrap(), 0x2C);
+    // RR2 of B: nothing pending -> 011
+    ctl(&mut m, 0x1F93, &[0x02]);
+    assert_eq!(m.io_read("io", 0x1F93).unwrap(), 0x26);
+    assert_eq!(m.signal_value("sio_int"), Some(0));
+    m.io_write("io", 0x1F90, 0x41).unwrap();
+    assert_eq!(m.signal_value("sio_int"), Some(1));
+    let id = m.device_id("sio").unwrap();
+    let v = {
+        let devs = &m.devs[..];
+        let mut ctx = emu_core::Ctx::new(&mut m.w, devs);
+        ctx.int_ack(Some(id))
+    };
+    assert_eq!(v, 0x28, "A transmit buffer empty: 100");
+    assert_eq!(m.signal_value("sio_int"), Some(0));
+    // RR1: all sent
+    ctl(&mut m, 0x1F91, &[0x01]);
+    assert_eq!(m.io_read("io", 0x1F91).unwrap() & 1, 1);
+}
+
+#[test]
+fn emm_and_bank_memory() {
+    let mut m = machine();
+    // EMM: 3 bytes at 12345h, read back
+    let at = |m: &mut Machine, a: u32| {
+        for (i, p) in (0x0D00..0x0D03).enumerate() {
+            m.io_write("io", p, (a >> (i * 8)) as u8).unwrap();
+        }
+    };
+    at(&mut m, 0x12345);
+    for v in [7u8, 8, 9] {
+        m.io_write("io", 0x0D03, v).unwrap();
+    }
+    at(&mut m, 0x12346);
+    assert_eq!(m.io_read("io", 0x0D03).unwrap(), 8);
+    assert_eq!(m.io_read("io", 0x0D03).unwrap(), 9);
+    assert_eq!(m.io_read("io", 0x0D00).unwrap(), 0xFF);
+    // bank memory: bank 3 at 0000h-FFFFh, then the main RAM again
+    m.mem_write("main", 0x8000, 0x11).unwrap();
+    m.io_write("io", 0x0B00, 0x03).unwrap();
+    assert_eq!(m.io_read("io", 0x0B00).unwrap(), 0x03);
+    assert_eq!(m.mem_read("main", 0x8000).unwrap(), 0x00);
+    m.mem_write("main", 0x8000, 0x33).unwrap();
+    m.io_write("io", 0x0B00, 0x13).unwrap();
+    assert_eq!(m.mem_read("main", 0x8000).unwrap(), 0x11);
+    m.io_write("io", 0x0B00, 0x03).unwrap();
+    assert_eq!(m.mem_read("main", 0x8000).unwrap(), 0x33);
+}
+
+/// Colour of a 640x400 screen pixel (RGB).
+fn pixel(m: &Machine, x: usize, y: usize) -> u32 {
+    let f = m.screen(0).unwrap();
+    f.pixels[y * f.width as usize + x] & 0xFFFFFF
+}
+
+fn clear_text(m: &mut Machine) {
+    for a in 0..0x800 {
+        m.io_write("io", 0x3000 + a, 0x00).unwrap();
+        m.io_write("io", 0x2000 + a, 0x07).unwrap();
+        m.io_write("io", 0x3800 + a, 0x00).unwrap();
+    }
+}
+
+#[test]
+fn turbo_kanji_vram_draws_kanji() {
+    let mut m = machine();
+    // the CG font is all FFh: clear the text to code 0 in colour 0
+    clear_text(&mut m);
+    for a in 0..0x800 {
+        m.io_write("io", 0x2000 + a, 0x00).unwrap();
+    }
+    // cell 0: left half of code 401h, cell 1: its right half, white
+    m.io_write("io", 0x3000, 0x01).unwrap();
+    m.io_write("io", 0x3001, 0x01).unwrap();
+    m.io_write("io", 0x3800, 0x84).unwrap();
+    m.io_write("io", 0x3801, 0xC4).unwrap();
+    m.io_write("io", 0x2000, 0x07).unwrap();
+    m.io_write("io", 0x2001, 0x07).unwrap();
+    m.run_for(40 * MS);
+    // 80 columns, 8 rasters: rows 0-7 of the glyph, each line twice
+    assert_eq!(pixel(&m, 0, 0), 0xFFFFFF);
+    assert_eq!(pixel(&m, 7, 1), 0xFFFFFF);
+    assert_eq!(pixel(&m, 8, 0), 0x000000);
+    assert_eq!(pixel(&m, 12, 0), 0xFFFFFF);
+    // underline (bit 5) on the cell's last raster
+    m.io_write("io", 0x3801, 0xE4).unwrap();
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 8, 14), 0xFFFFFF);
+}
+
+#[test]
+fn turbo_400_lines_take_odd_rasters_from_page_1() {
+    let mut m = machine();
+    clear_text(&mut m);
+    for a in 0..0x800 {
+        m.io_write("io", 0x2000 + a, 0x00).unwrap();
+    }
+    // 16 rasters a row, 400-line mode, CPU on page 1
+    m.io_write("io", 0x1800, 9).unwrap();
+    m.io_write("io", 0x1801, 15).unwrap();
+    m.io_write("io", 0x1FD0, 0x13).unwrap();
+    m.io_write("io", 0x4000, 0xFF).unwrap(); // page 1, blue, band 0, cell 0
+    m.io_write("io", 0x1FD0, 0x03).unwrap();
+    m.io_write("io", 0x8000, 0xFF).unwrap(); // page 0, red, band 0, cell 0
+    assert_eq!(m.io_read("io", 0x4000).unwrap(), 0x00);
+    m.run_for(40 * MS);
+    // raster 0: page 0 (red), raster 1: page 1 (blue), raster 2: page 0, band 1 (black)
+    assert_eq!(pixel(&m, 0, 0), 0xFF0000);
+    assert_eq!(pixel(&m, 0, 1), 0x0000FF);
+    assert_eq!(pixel(&m, 0, 2), 0x000000);
+}
+
+#[test]
+fn z_palettes_and_black_clip() {
+    let mut m = machine();
+    clear_text(&mut m);
+    for a in 0..0x800 {
+        m.io_write("io", 0x2000 + a, 0x00).unwrap();
+    }
+    // graphic colour 1 (blue) at the top left; text colour 7 (all set: font FFh) in cell 1
+    m.io_write("io", 0x4000, 0x80).unwrap();
+    m.io_write("io", 0x2001, 0x07).unwrap();
+    // the analog palette: table entry 00Fh (blue only) = blue level 5
+    m.io_write("io", 0x1FB0, 0x90).unwrap();
+    m.io_write("io", 0x1FC5, 0x80).unwrap();
+    m.io_write("io", 0x1000, 0xF5).unwrap();
+    // text colour 7 = red (--GGRRBB)
+    m.io_write("io", 0x1FBF, 0x0C).unwrap();
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), 0x000055);
+    assert_eq!(pixel(&m, 8, 0), 0xFF0000);
+    // black clip of text colour 7
+    m.io_write("io", 0x1FE0, 0x0F).unwrap();
+    assert_eq!(m.io_read("io", 0x1FE0).unwrap(), 0x0F);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 8, 0), 0x000000);
+}
