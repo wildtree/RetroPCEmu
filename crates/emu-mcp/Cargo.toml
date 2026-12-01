@@ -1,0 +1,16 @@
+[package]
+name = "emu-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The emulator as an MCP server (stdio): start machines, run, type, take screenshots, inspect memory"
+
+[[bin]]
+name = "emu-mcp"
+path = "src/main.rs"
+
+[dependencies]
+emu-modules = { path = "../emu-modules" }
+serde_json = "1"
+base64 = "0.22"
+png = "0.18"

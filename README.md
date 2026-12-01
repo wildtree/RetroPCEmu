@@ -42,6 +42,7 @@ crates/
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
   emu-web       ブラウザ用フロントエンド (WebAssembly + WebGL, js/glue.js がブラウザ機能の窓口)
   emu-ui        デスクトップ版と Web 版が共有する、指で押せる大きさの部品 (ツールバー, 画面キーボード)
+  emu-mcp       MCP サーバー: AI エージェント (Claude Code など) がマシンを起動・操作・観察するための口
 packaging/      Windows / Linux / Web / Android (Web 版を WebView に入れた APK) のパッケージ作成
 machines/       マシン定義とその書式説明 (machines/README.md)、互換 ROM のソース (machines/roms/)
 tools/z80dis.py ROM 調査用の簡易逆アセンブラ
@@ -523,6 +524,28 @@ Z80 には、指定アドレスに最初に来た時点で実行履歴を止め�
 (`trace = true`, `trace_freeze_pc`, `trace_freeze_after`, `trace_len`。`--dump maincpu` で表示)。
 `tools/fdc_trace.py` は `--trace-io` のログから FDC のコマンドと結果を復元します。
 `tools/d88list.py` は D88 の各トラックのセクタ (C H R N、サイズ、削除マーク、ステータス) を一覧表示します。
+
+### MCP サーバー (AI エージェントから操作)
+`emu-mcp` は、エミュレータを MCP (Model Context Protocol) のサーバーにしたものです。標準入出力で
+JSON-RPC をやり取りし、画面は持ちません。リポジトリの `.mcp.json` に登録してあるので、このフォルダで
+Claude Code を開くと (初回に許可を聞かれます) `cargo run --release -p emu-mcp` で起動します。
+最初に `cargo build --release -p emu-mcp` でビルドしておくと、起動がすぐ終わります。
+
+| ツール | 内容 |
+|---|---|
+| `list_machines` / `start` / `reset` / `info` | 機種の一覧、起動 (スイッチとメディアも指定できる)、リセット、状態 (時刻・CPU・空間・メディア・スイッチ) |
+| `run` | エミュレート時間で指定ミリ秒動かす (呼んでいない間は止まっている) |
+| `screenshot` | 画面を PNG で返す (縮小・ファイル保存も可) |
+| `type_text` / `key` / `pad` | 文字の入力、キー (同時押し・押しっぱなし)、ゲームパッド |
+| `media` | 挿入・取り出し・保存、テープの再生・録音、ブランク、イメージの選択 |
+| `set_switch` | 設定のスイッチ |
+| `read_memory` / `write_memory` / `io` | メモリのダンプと書き込み、I/O ポートの読み書き |
+| `devices` / `query` / `signal` | 部品の内部状態、部品の値、シグナルの値 |
+
+`run`・`type_text`・`key` などに `screenshot: true` を付けると、終わったときの画面も返します。
+機種の定義は `./machines` を先に読むので、定義を書き換えたらビルドし直さずに試せます (部品のコードを
+変えたときは再ビルドが必要)。ROM はデスクトップ版と同じデータフォルダ (`EMU_DATA_DIR`、`--data`) と、
+定義の `rom_dir` (`ROM/<機種>`) から探します。
 
 ### テスト
 ```

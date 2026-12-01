@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "emu": {
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "emu-mcp", "--"]
+    }
+  }
+}
