@@ -21,3 +21,13 @@
 #                     # to the site's images is kept in the browser as before)
 # lock_roms = true    # only the ROMs in data/<machine>/ROM and the built-in ones
 # lock_download = true  # no downloading of the images in the drives
+
+# What the machine writes to these images is kept in the browser (the site's files
+# never change) and used from then on. When a file on the site is updated later:
+# on_update = "ask"      # (default) ask the visitor; the new one drops the browser's copy
+# on_update = "server"   # the new one, without asking
+# on_update = "local"    # keep the browser's copy
+# or per file, "*" for the rest:
+# [on_update]
+# "*" = "server"
+# "SAVE.D88" = "local"

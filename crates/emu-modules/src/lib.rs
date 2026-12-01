@@ -206,6 +206,32 @@ mod site_tests {
 /// `lock_roms = true`: only the site's ROMs (data/<machine>/ROM) and the built-in
 /// ones: none added in the browser.
 /// `lock_download = true`: images in the drives cannot be downloaded.
+///
+/// What the machine writes to one of these images is kept in the browser and used
+/// from then on. When the site's file changes later, `on_update` says what happens:
+/// "ask" (the default: the visitor chooses), "server" (the new file; the copy in the
+/// browser is dropped) or "local" (the copy stays). A table sets it per file, with
+/// "*" for the rest: `[on_update]` `"*" = "server"`, `"SAVE.D88" = "local"`.
+/// What to do when the site's image changed after the browser made its copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OnUpdate {
+    #[default]
+    Ask,
+    Server,
+    Local,
+}
+
+impl OnUpdate {
+    fn parse(v: &toml::Value) -> Result<OnUpdate, String> {
+        match v.as_str() {
+            Some("ask") => Ok(OnUpdate::Ask),
+            Some("server") => Ok(OnUpdate::Server),
+            Some("local") => Ok(OnUpdate::Local),
+            _ => Err("media.toml: on_update is \"ask\", \"server\" or \"local\"".into()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServerMedia {
     /// (folder: "DISK" / "TAPE" / "SLOT", file name)
@@ -217,6 +243,9 @@ pub struct ServerMedia {
     pub lock_media: bool,
     pub lock_roms: bool,
     pub lock_download: bool,
+    pub on_update: OnUpdate,
+    /// per file (lower-case names)
+    pub on_update_files: Vec<(String, OnUpdate)>,
 }
 
 /// The folders of `ServerMedia`.
@@ -248,6 +277,19 @@ impl ServerMedia {
                 "lock_media" => m.lock_media = v.as_bool().ok_or("media.toml: lock_media must be true or false")?,
                 "lock_roms" => m.lock_roms = v.as_bool().ok_or("media.toml: lock_roms must be true or false")?,
                 "lock_download" => m.lock_download = v.as_bool().ok_or("media.toml: lock_download must be true or false")?,
+                "on_update" => match v.as_table() {
+                    Some(tb) => {
+                        for (f, p) in tb {
+                            let p = OnUpdate::parse(p)?;
+                            if f == "*" {
+                                m.on_update = p;
+                            } else {
+                                m.on_update_files.push((f.to_lowercase(), p));
+                            }
+                        }
+                    }
+                    None => m.on_update = OnUpdate::parse(v)?,
+                },
                 _ => return Err(format!("media.toml: unknown setting '{}'", k)),
             }
         }
@@ -291,6 +333,12 @@ impl ServerMedia {
         out
     }
 
+    /// `on_update` for a file.
+    pub fn update_policy(&self, name: &str) -> OnUpdate {
+        let n = name.to_lowercase();
+        self.on_update_files.iter().find(|(f, _)| *f == n).map(|(_, p)| *p).unwrap_or(self.on_update)
+    }
+
     /// The files in a folder.
     pub fn in_folder<'a>(&'a self, folder: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.files.iter().filter(move |(d, _)| d == folder).map(|(_, n)| n.as_str())
@@ -329,6 +377,12 @@ mod media_tests {
         let l = ServerMedia::parse(b"lock_media = true\nlock_roms = true\nlock_download = true\n").unwrap();
         assert!(l.lock_media && l.lock_roms && l.lock_download && !l.listed);
         assert!(ServerMedia::parse(b"lock_roms = 1").is_err());
+        let u = ServerMedia::parse(b"on_update = \"server\"").unwrap();
+        assert_eq!(u.update_policy("X.D88"), OnUpdate::Server);
+        let u = ServerMedia::parse(b"[on_update]\n\"*\" = \"server\"\n\"SAVE.D88\" = \"local\"\n").unwrap();
+        assert_eq!((u.update_policy("save.d88"), u.update_policy("game.d88")), (OnUpdate::Local, OnUpdate::Server));
+        assert_eq!(ServerMedia::default().update_policy("a"), OnUpdate::Ask);
+        assert!(ServerMedia::parse(b"on_update = \"never\"").is_err());
         let mut m = ServerMedia::default();
         m.add_list("DISK/a.d88\nTAPE/x.tap\nROM/no.rom\n\n");
         assert_eq!(m.in_folder("TAPE").collect::<Vec<_>>(), vec!["x.tap"]);

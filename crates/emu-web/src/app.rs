@@ -137,8 +137,10 @@ enum Done {
     Picked(Purpose, Vec<(String, Vec<u8>)>),
     LibraryFile(String, String, Option<Vec<u8>>),
     Library(Vec<String>),
-    /// the site's media for a machine, and what to put in at start (slot, name, data)
-    ServerMedia(String, emu_modules::ServerMedia, Vec<(String, String, Vec<u8>)>),
+    /// the site's media for a machine, and what to put in at start
+    ServerMedia(String, emu_modules::ServerMedia, Vec<ServerItem>),
+    /// one of the site's images, picked for a slot
+    ServerPick(ServerItem),
     UserMachines(Vec<(String, Vec<u8>)>),
     RomsStored(usize),
     Note(String),
@@ -190,6 +192,35 @@ struct Stored {
     hash: u64,
     /// activity counter at the last check
     activity: u64,
+    /// the site's version this image comes from (its hash), kept with the copy
+    base: Option<u64>,
+}
+
+/// One of the site's images for a slot, with what the browser holds of it.
+struct ServerItem {
+    slot: String,
+    name: String,
+    /// the copy in the browser, and the hash of the site's version it came from
+    local: Option<Vec<u8>>,
+    base: Option<u64>,
+    /// the site's file now
+    server: Option<Vec<u8>>,
+    /// put in at start (the machine starts again with it)
+    preset: bool,
+}
+
+/// Browser storage key of the hash of the site's version a copy comes from.
+fn base_key(machine: &str, name: &str) -> String {
+    format!("mediabase/{}/{}", machine, name)
+}
+
+/// The site's image `path` (FOLDER/file) for `slot`, and the browser's copy of it.
+async fn server_item(machine: &str, slot: String, path: &str, preset: bool) -> ServerItem {
+    let name = path.rsplit('/').next().unwrap_or(path).to_string();
+    let local = glue::db_get(&media_key(machine, &name)).await;
+    let base = glue::db_get(&base_key(machine, &name)).await.and_then(|b| b.get(..8).map(|x| u64::from_le_bytes(x.try_into().unwrap())));
+    let server = glue::fetch_bytes(&loader::data_url(machine, path)).await;
+    ServerItem { slot, name, local, base, server, preset }
 }
 
 fn fnv(d: &[u8]) -> u64 {
@@ -212,6 +243,14 @@ fn server_folder(kind: MediaKind) -> &'static str {
         MediaKind::Tape => "TAPE",
         MediaKind::Other => "SLOT",
     }
+}
+
+/// Keep the hash of the site's version a browser copy comes from.
+fn put_base(machine: &str, name: &str, h: u64) {
+    let k = base_key(machine, name);
+    spawn(async move {
+        let _ = glue::db_put(&k, &h.to_le_bytes()).await;
+    });
 }
 
 fn ext_of(name: &str) -> String {
@@ -271,6 +310,8 @@ pub struct WebApp {
     server: emu_modules::ServerMedia,
     /// `server` is known for the current machine (until then the locks hold)
     server_ready: bool,
+    /// the site's images that changed since the browser made its copy: which to use?
+    update_ask: std::collections::VecDeque<ServerItem>,
     user_machines: Vec<(String, Vec<u8>)>,
     /// what the site offers (site.toml)
     site: emu_modules::SiteConfig,
@@ -407,6 +448,7 @@ impl WebApp {
             library: vec![],
             server: Default::default(),
             server_ready: false,
+            update_ask: Default::default(),
             user_machines: vec![],
             site,
             site_defs,
@@ -657,15 +699,7 @@ impl WebApp {
             }
             let mut pre = vec![];
             for (slot, path) in sm.insert.clone() {
-                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                let d = match glue::db_get(&media_key(&machine, &name)).await {
-                    Some(d) => Some(d),
-                    None => glue::fetch_bytes(&loader::data_url(&machine, &path)).await,
-                };
-                match d {
-                    Some(d) => pre.push((slot, name, d)),
-                    None => inbox.borrow_mut().push(Done::Note(format!("{}: {}", path, t("見つかりません", "not found")))),
-                }
+                pre.push(server_item(&machine, slot, &path, true).await);
             }
             inbox.borrow_mut().push(Done::ServerMedia(machine, sm, pre));
         });
@@ -696,6 +730,77 @@ impl WebApp {
     // ------------------------------------------------------------ media
 
     fn insert_data(&mut self, slot: &str, name: &str, data: Vec<u8>, store: bool) {
+        self.insert_from(slot, name, data, store, None);
+    }
+
+    /// Put one of the site's images in: the browser's copy, unless the site's file
+    /// changed since it was made (then media.toml's `on_update` decides, or the
+    /// visitor). Returns whether something went in now.
+    fn take_server_item(&mut self, item: ServerItem) -> bool {
+        let machine = self.machine_name();
+        let (slot, name) = (item.slot.clone(), item.name.clone());
+        match (item.local.as_ref(), item.server.as_ref()) {
+            (None, None) => {
+                self.notify(format!("{}: {}", name, t("見つかりません", "not found")));
+                false
+            }
+            (None, Some(s)) => {
+                let h = fnv(s);
+                self.insert_from(&slot, &name, s.clone(), false, Some(h));
+                true
+            }
+            // the site cannot be reached: the copy
+            (Some(l), None) => {
+                self.insert_from(&slot, &name, l.clone(), false, item.base);
+                true
+            }
+            (Some(l), Some(s)) => {
+                let h = fnv(s);
+                match item.base {
+                    // a copy from before versions were kept: this version from now on
+                    None => {
+                        put_base(&machine, &name, h);
+                        self.insert_from(&slot, &name, l.clone(), false, Some(h));
+                        true
+                    }
+                    Some(b) if b == h => {
+                        self.insert_from(&slot, &name, l.clone(), false, Some(b));
+                        true
+                    }
+                    Some(b) => match self.server.update_policy(&name) {
+                        emu_modules::OnUpdate::Local => {
+                            self.insert_from(&slot, &name, l.clone(), false, Some(b));
+                            true
+                        }
+                        emu_modules::OnUpdate::Server => {
+                            self.use_new_version(item);
+                            true
+                        }
+                        emu_modules::OnUpdate::Ask => {
+                            self.update_ask.push_back(item);
+                            false
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    /// The site's new file in place of the browser's copy (which is dropped).
+    fn use_new_version(&mut self, item: ServerItem) {
+        let Some(s) = item.server else { return };
+        let machine = self.machine_name();
+        let (k1, k2) = (media_key(&machine, &item.name), base_key(&machine, &item.name));
+        spawn(async move {
+            glue::db_delete(&k1).await;
+            glue::db_delete(&k2).await;
+        });
+        self.library.retain(|n| *n != item.name);
+        let h = fnv(&s);
+        self.insert_from(&item.slot, &item.name, s, false, Some(h));
+    }
+
+    fn insert_from(&mut self, slot: &str, name: &str, data: Vec<u8>, store: bool, base: Option<u64>) {
         self.write_back(slot);
         let Some(m) = &mut self.m else { return };
         let machine = m.info.name.clone();
@@ -703,7 +808,7 @@ impl WebApp {
             Ok(()) => {
                 let hash = fnv(&data);
                 let activity = m.media_status(slot).map(|s| s.activity).unwrap_or(0);
-                self.stored.insert(slot.to_string(), Stored { name: name.to_string(), hash, activity });
+                self.stored.insert(slot.to_string(), Stored { name: name.to_string(), hash, activity, base });
                 if store {
                     let key = media_key(&machine, name);
                     let inbox = self.inbox.clone();
@@ -736,7 +841,7 @@ impl WebApp {
         let entry = self.stored.entry(slot.to_string()).or_insert_with(|| {
             let base = if st.name.is_empty() { format!("untitled-{}", js_sys::Date::now() as u64 / 1000) } else { st.name.clone() };
             let name = if ext_of(&base).is_empty() && !ext.is_empty() { format!("{}.{}", base, ext) } else { base };
-            Stored { name, hash: 0, activity: 0 }
+            Stored { name, hash: 0, activity: 0, base: None }
         });
         entry.activity = st.activity;
         let hash = fnv(&data);
@@ -750,6 +855,10 @@ impl WebApp {
             self.library.sort_by_key(|s| s.to_lowercase());
         }
         let key = media_key(&machine, &name);
+        // a copy of one of the site's images keeps the version it comes from
+        if let Some(b) = entry.base {
+            put_base(&machine, &name, b);
+        }
         let inbox = self.inbox.clone();
         spawn(async move {
             if let Err(e) = glue::db_put(&key, &data).await {
@@ -905,15 +1014,12 @@ impl WebApp {
                 });
             }
             Action::InsertServer(slot, folder, name) => {
-                // a file of the same name kept in the browser comes first
+                // the browser's copy if there is one (and the site's file has not changed)
                 let machine = self.machine_name();
                 let inbox = self.inbox.clone();
                 spawn(async move {
-                    let d = match glue::db_get(&media_key(&machine, &name)).await {
-                        Some(d) => Some(d),
-                        None => glue::fetch_bytes(&loader::data_url(&machine, &format!("{}/{}", folder, name))).await,
-                    };
-                    inbox.borrow_mut().push(Done::LibraryFile(slot, name, d));
+                    let item = server_item(&machine, slot, &format!("{}/{}", folder, name), false).await;
+                    inbox.borrow_mut().push(Done::ServerPick(item));
                 });
             }
             Action::Eject(slot) => {
@@ -1040,8 +1146,12 @@ impl WebApp {
             }
             Action::DeleteLibrary(name) => {
                 let key = media_key(&self.machine_name(), &name);
+                let bkey = base_key(&self.machine_name(), &name);
                 self.library.retain(|n| *n != name);
-                spawn(async move { glue::db_delete(&key).await });
+                spawn(async move {
+                    glue::db_delete(&key).await;
+                    glue::db_delete(&bkey).await;
+                });
             }
         }
     }
@@ -1074,15 +1184,19 @@ impl WebApp {
             Done::LibraryFile(slot, name, Some(d)) => self.insert_data(&slot, &name, d, false),
             Done::LibraryFile(_, name, None) => self.notify(format!("{}: {}", name, t("見つかりません", "not found"))),
             Done::Library(v) => self.library = v,
+            Done::ServerPick(item) => {
+                self.take_server_item(item);
+            }
             Done::ServerMedia(machine, sm, pre) => {
                 if self.machine_name() == machine {
                     self.server = sm;
                     self.server_ready = true;
-                    if !pre.is_empty() {
-                        for (slot, name, d) in pre {
-                            self.insert_data(&slot, &name, d, false);
-                        }
-                        // start again with them in
+                    let mut any = false;
+                    for item in pre {
+                        any |= self.take_server_item(item);
+                    }
+                    // start again with them in
+                    if any {
                         if let Some(m) = &mut self.m {
                             m.reset();
                         }
@@ -1672,6 +1786,46 @@ impl WebApp {
                 });
             });
             self.dip = if done || !open { None } else { Some((name, v)) };
+        }
+
+        // a site image changed since the browser made its copy: which one?
+        if let Some(item) = self.update_ask.front() {
+            let mut choice = None;
+            egui::Window::new(t("新しい版があります", "A new version")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!(
+                    "{}\n{}",
+                    item.name,
+                    t(
+                        "サーバーのイメージが更新されています。新しい版を使いますか？\n新しい版にすると、ブラウザ内の変更 (セーブなど) は失われます。",
+                        "The site's image has changed. Use the new version?\nThe changes kept in the browser (saved games...) are lost then."
+                    )
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(t("新しい版を使う", "Use the new version")).clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button(t("ブラウザ内のものを使う", "Keep the one in the browser")).clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            if let Some(new) = choice {
+                let item = self.update_ask.pop_front().unwrap();
+                let preset = item.preset;
+                if new {
+                    self.use_new_version(item);
+                } else if let (Some(l), Some(s)) = (item.local, item.server.as_ref()) {
+                    // keep the copy; not asked again until the site's file changes again
+                    let h = fnv(s);
+                    put_base(&self.machine_name(), &item.name, h);
+                    self.insert_from(&item.slot, &item.name, l, false, Some(h));
+                }
+                if preset {
+                    if let Some(m) = &mut self.m {
+                        m.reset();
+                    }
+                }
+            }
         }
 
         if self.about {
