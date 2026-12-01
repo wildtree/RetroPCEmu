@@ -80,6 +80,33 @@ io = { space = "io", base = 0x1F80, count = 1 }
 inputs = { rdy = "go" }
 outputs = { int = "dma_int" }
 
+# a second DMA on the floppy controller's DRQ (inverted), as on the X1turbo
+[[device]]
+name = "fdma"
+type = "z80dma"
+clock = "cpu"
+space = "main"
+iospace = "io"
+io = { space = "io", base = 0x1F81, count = 1 }
+inputs = { rdy = "!fdc_drq" }
+
+[[latch]]
+name = "fdc_ctl"
+
+[[io]]
+space = "io"
+port = 0x0FFC
+write = "fdc_ctl"
+
+[[device]]
+name = "fdc"
+type = "mb8877"
+drives = 1
+slot_prefix = "fdd"
+io = { space = "io", base = 0x0FF8, count = 4 }
+inputs = { drive = "fdc_ctl[1:0]", side = "fdc_ctl[4]", motor = "fdc_ctl[7]" }
+outputs = { drq = "fdc_drq" }
+
 [[device]]
 name = "sio"
 type = "z80sio"
@@ -377,4 +404,29 @@ fn z_palettes_and_black_clip() {
     assert_eq!(m.io_read("io", 0x1FE0).unwrap(), 0x0F);
     m.run_for(40 * MS);
     assert_eq!(pixel(&m, 8, 0), 0x000000);
+}
+
+#[test]
+fn dma_reads_a_floppy_sector_on_drq() {
+    let mut m = machine();
+    // a raw 2D image (40 x 2 x 16 x 256): track 0, side 0, sector 1 holds 0..255
+    let mut img = vec![0xE5u8; 327_680];
+    for i in 0..256 {
+        img[i] = i as u8;
+    }
+    m.insert_media("fdd0", img, "t.2d").unwrap();
+    m.io_write("io", 0x0FFC, 0x80).unwrap(); // drive 0, motor on
+    m.run_for(10 * MS);
+    // the DMA: B (the FDC's data port, fixed) -> A (memory at 9000h), 256 bytes, byte
+    // mode, RDY active low
+    for b in [0xC3u8, 0x79, 0x00, 0x90, 0xFF, 0x00, 0x14, 0x28, 0x8D, 0xFB, 0x0F, 0x82, 0xCF, 0x87] {
+        m.io_write("io", 0x1F81, b).unwrap();
+    }
+    m.io_write("io", 0x0FFA, 1).unwrap(); // sector 1
+    m.io_write("io", 0x0FF8, 0x80).unwrap(); // read sector
+    m.run_for(100 * MS);
+    let got: Vec<u8> = (0..256).map(|i| m.mem_read("main", 0x9000 + i).unwrap()).collect();
+    assert_eq!(got, (0..=255u8).collect::<Vec<_>>());
+    // the command ended without lost data
+    assert_eq!(m.io_read("io", 0x0FF8).unwrap() & 0x05, 0x00);
 }

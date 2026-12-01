@@ -12,6 +12,7 @@
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
+| Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -258,6 +259,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | MZ-700 | ipl.rom, font.rom |
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
 | X1 | IPLROM.x1 (IPL, 4KB 以下)、FNT0808.X1 (8x8 フォント 2KB)、FNT1616.X1 (漢字 ROM、4AC00h バイト)、FNT0816.X1 (8x16 フォント 4KB)。フォント 3 つは無ければフリーフォントから作った内蔵のものを使う (`machines/roms/x1/FONTS.txt`) |
+| X1turbo | X1 と同じフォルダ (`ROM/X1`、またはデータ置き場の `X1turbo/ROM`)。IPLROM.X1T (turbo の IPL、32KB)、無ければ X1 の IPLROM.x1。フォントは X1 と同じ |
 | MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
 | PC-6001 | BASICROM.60 (16KB), CGROM60.60 (4KB) (SUBCPU.60 は使わない) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
@@ -599,7 +601,9 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   再現していない。VRAM アクセスのウェイト (実機では表示期間中に入る) は未実装。内蔵フォントの 80h〜9Fh・E0h〜FFh の記号は
   PC-8801 の形 (X1 の CG ROM とは違う)。漢字 ROM はポート 0E80h〜0E82h から読めるだけで、X1 本体の画面には
   漢字を出さない (X1turbo の機能)。2DD のディスクは未対応
-* X1turbo / turbo II / III / Z / Z II / Z III: 機種の定義はまだ無く、部品だけ。部品と設定の対応:
+* X1turbo: `machines/x1turbo.toml` は turbo の IPL (IPLROM.X1T) 無しで、X1 の互換 IPL で確かめただけ
+  (turbo の IPL の起動画面、DIP スイッチによる起動ドライブの選択は未確認)。turbo III (2HD ドライブ、
+  第 2 水準漢字) と turbo Z / Z II / Z III の定義はまだ無い。turbo の部品と設定の対応:
   * Z80 DMA (1F80h): `z80dma`。FDC の DRQ を `rdy` に、`space` / `iospace` に CPU の空間をつなぐ
     (MAME は DRQ を反転して RDY につないでいる)。
   * Z80 SIO (1F90h〜1F93h): `z80sio`。シリアルの先には何もつながっていない (マウス、RS-232C は未対応)。
@@ -618,7 +622,7 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   * アナログパレット: 8 色モードの色を表の G*F00h+R*0F0h+B*00Fh 番から取る。
   * 漢字 VRAM のコード: ポート 0E80h のアドレスの 1/16 としている。
 
-  ROM での確認はまだ。2HD の D88 はセクタ単位では読み書きできるが、転送速度の違いは再現していない。
+  turbo 専用のソフトでの確認はまだ。2HD の D88 はセクタ単位では読み書きできるが、転送速度の違いは再現していない。
   未実装:
   * Z の 64 色・4096 色の表示モード、スクロール・モザイクなど (1FC1h〜1FC4h)
   * 高速 PCG モード (1FD0h bit 5)

@@ -1,0 +1,303 @@
+# Sharp X1turbo (CZ-850C / 851C / 852C / 862C model 10-40, turbo II CZ-856C)
+#
+# The X1 (machines/x1.toml) and the turbo's additions: a Z80 DMA (1F80h; the floppy's
+# DRQ drives its RDY, so disk sectors can move without the CPU), a Z80 SIO (1F90h-1F93h;
+# nothing on its serial lines), a second Z80 CTC (1FA0h), the kanji ROM built in and
+# kanji VRAM (3800h-3FFFh), the 400-line (24kHz) high-resolution mode and two pages of
+# graphic VRAM (1FD0h), black clip (1FE0h) and the DIP switches (1FF0h). The FM sound
+# board CZ-8BS1 is an option as on the X1 (設定 > FM 音源ボード).
+#
+# Interrupts: Z80 mode 2, daisy chain FM board CTC -> sub CPU (keyboard) -> CTC ->
+# DMA -> SIO.
+#
+# ROM files (in <data dir>/X1turbo/ROM, or ROM/X1 next to the X1's): IPLROM.X1T (the
+# turbo IPL, 32KB); without it the X1's IPLROM.x1 is used (an X1 IPL starts disks and
+# tapes alike, but leaves the turbo's own settings - 400 lines, the boot device of the
+# DIP switches - alone). FNT0808.X1, FNT1616.X1 / FNT0816.X1 (kanji ROM) as on the X1;
+# without them the built-in ones made from free fonts are used.
+#
+# Not emulated: the turbo keyboard's extra keys and its A/B modes, the high-speed PCG
+# mode (1FD0h bit 5), VRAM access waits, mouse / RS-232C, SASI. The 400-line mode's use
+# of the two graphic pages is inferred (see crates/emu-chips/src/x1.rs).
+
+[machine]
+name = "X1turbo"
+description = "Sharp X1turbo: Z80A 4MHz, PCG, kanji VRAM, 640x400, 2 graphic pages, DMA, PSG, FM sound board, 2D floppy, cassette"
+rom_dir = "../ROM/X1"   # shared with the X1
+keyboard = "x1_keyboard.toml"   # on-screen keyboard
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> joystick 1 (PSG port A). Buttons: A = trigger 1, B = trigger 2.
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = 4000000
+
+[clock.psg]
+hz = 2000000
+
+[clock.fm]
+hz = 4000000
+
+[clock.ctc]
+hz = 4000000
+
+[clock.ctc2]
+hz = 4000000
+
+# ======================================================================= memory
+
+[[region]]
+name = "ipl"
+size = 0x8000
+fill = 0xFF
+files = [{ file = "IPLROM.X1T", offset = 0, alt = "IPLROM.x1" }]
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "font"
+size = 0x800
+files = [{ file = "FNT0808.X1", offset = 0, alt = "roms/x1/FNT0808.X1" }]
+
+[[region]]
+name = "kanji"
+size = 0x4AC00
+files = [{ file = "FNT1616.X1", offset = 0, alt = "roms/x1/FNT1616.X1" }]
+
+[[region]]
+name = "ank16"
+size = 0x1000
+files = [{ file = "FNT0816.X1", offset = 0, alt = "roms/x1/FNT0816.X1" }]
+
+# The DIP switches read at 1FF0h: bit 0 interlace (1 = off), bits 3-1 the device the
+# IPL starts from
+[[switch]]
+name = "boot_device"
+label = "Boot device (DIP)"
+label_ja = "起動ドライブ (DIP)"
+group = "Expansion"
+default = 0
+reset = true
+choices = [
+  { label = "5\" 2D", label_ja = "5 インチ 2D", value = 0 },
+  { label = "2DD", label_ja = "2DD", value = 1 },
+  { label = "2HD", label_ja = "2HD", value = 2 },
+]
+
+[[switch]]
+name = "fm_board"
+label = "FM sound board"
+label_ja = "FM 音源ボード"
+group = "Expansion"
+default = 1
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "CZ-8BS1 (YM2151)", label_ja = "CZ-8BS1 (YM2151)", value = 1 },
+]
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "io"
+mask = 0xFFFF
+# the simultaneous graphics write (8255 PC5 going low): every write goes to the VRAM
+hook = { device = "video", when = "dam" }
+
+[[latch]]
+name = "ipl_on"       # 1: the IPL ROM is read at 0000h-7FFFh
+reset = 1
+
+[[latch]]
+name = "fdc_ctl"      # 0FFCh: bits 1-0 drive, 4 side, 7 motor
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+read = "ram"
+write = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "ipl"
+when = "ipl_on"
+
+# ======================================================================= I/O
+
+[[io]]
+space = "io"
+port = [0x1D00, 0x1DFF]
+write = "ipl_on"
+value = "1"
+
+[[io]]
+space = "io"
+port = [0x1E00, 0x1EFF]
+write = "ipl_on"
+value = "0"
+
+[[io]]
+space = "io"
+port = 0x0FFC
+write = "fdc_ctl"
+
+[[io]]
+space = "io"
+port = 0x1FF0
+read = "1 | (boot_device << 1)"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "daisy"
+inputs = { int = "irq" }
+
+[[device]]
+name = "daisy"
+type = "z80_daisy"
+devices = ["ctc", "sub", "ctc2", "dma", "sio"]
+inputs = { int0 = "ctc_int", int1 = "sub_int", int2 = "ctc2_int", int3 = "dma_int", int4 = "sio_int" }
+outputs = { int = "irq" }
+
+[[device]]
+name = "sub"
+type = "x1_sub"
+keymap = "x1_keymap.toml"
+io = { space = "io", base = 0x1900, count = 0x100, step = 0x100 }
+inputs = { cmt_out = "ppi_pc[0]" }
+outputs = { int = "sub_int", obf = "sub_obf", ibf = "sub_ibf", brk = "brk", ear = "ear" }
+
+[[device]]
+name = "ppi"
+type = "i8255"
+idle = 0x00           # outputs low at reset (port C bit 5 must not fall then)
+io = { space = "io", base = 0x1A00, count = 0x100, cycle = 4 }
+# port B: 7 V-DISP, 6 sub CPU input full, 5 sub CPU output empty, 4 IPL off (RAM),
+# 2 V-SYNC, 1 tape in, 0 BREAK (low while held)
+inputs = { pa = 0xFF, pb = "brk | (ear << 1) | (vsync << 2) | ((!ipl_on) << 4) | (sub_obf << 5) | (sub_ibf << 6) | (vdisp << 7)" }
+# port C: 0 tape out, 5 simultaneous graphics write, 6 40-column dot clock
+outputs = { pc = "ppi_pc" }
+
+[[device]]
+name = "psg"
+type = "ay8910"
+clock = "psg"
+io = [{ space = "io", base = 0x1C00, reg = 0, count = 0x100, step = 0x100, dir = "w" },
+      { space = "io", base = 0x1B00, reg = 1, count = 0x100, step = 0x100, dir = "w" },
+      { space = "io", base = 0x1B00, reg = 2, count = 0x100, step = 0x100, dir = "r" }]
+# joysticks: active low, bit 0 up, 1 down, 2 left, 3 right, 5 trigger 1, 6 trigger 2
+inputs = { porta = "~((joy & 0x0F) | ((joy >> 4 & 3) << 5)) & 0xFF", portb = "~((joy2 & 0x0F) | ((joy2 >> 4 & 3) << 5)) & 0xFF" }
+volume = 1.0
+
+[[device]]
+name = "joystick1"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "joystick2"
+type = "joystick"
+pad = 1
+outputs = { state = "joy2" }
+
+[[device]]
+name = "fdc"
+type = "mb8877"
+drives = 4
+slot_prefix = "fdd"
+motor_off_ms = 1200
+io = { space = "io", base = 0x0FF8, count = 4 }
+inputs = { drive = "fdc_ctl[1:0]", side = "fdc_ctl[4]", motor = "fdc_ctl[7]" }
+outputs = { drq = "fdc_drq" }
+
+# ---- the turbo's DMA, SIO and CTC
+
+[[device]]
+name = "dma"
+type = "z80dma"
+clock = "cpu"
+space = "main"
+iospace = "io"
+cpu = "maincpu"
+io = { space = "io", base = 0x1F80, count = 0x10, cycle = 1 }
+# RDY is the floppy controller's DRQ, inverted (programs set RDY active low)
+inputs = { rdy = "!fdc_drq" }
+outputs = { int = "dma_int" }
+
+[[device]]
+name = "sio"
+type = "z80sio"
+io = { space = "io", base = 0x1F90, count = 4 }
+outputs = { int = "sio_int" }
+
+[[device]]
+name = "ctc2"
+type = "z80ctc"
+clock = "ctc2"
+link = [[0, 3]]
+io = [{ space = "io", base = 0x1FA0, count = 4 }, { space = "io", base = 0x1FA8, count = 4 }]
+outputs = { int = "ctc2_int" }
+
+[[device]]
+name = "kanji"
+type = "x1_kanji"
+kanji = "kanji"
+ank = "ank16"
+io = { space = "io", base = 0x0E80, count = 3 }
+
+# ---- FM sound board CZ-8BS1
+
+[[device]]
+name = "opm"
+type = "ym2151"
+clock = "fm"
+io = { space = "io", base = 0x0700, count = 2 }
+inputs = { connected = "fm_board" }
+
+[[device]]
+name = "ctc"
+type = "z80ctc"
+clock = "ctc"
+link = [[0, 3]]
+io = { space = "io", base = 0x0704, count = 4 }
+inputs = { connected = "fm_board" }
+outputs = { int = "ctc_int" }
+
+# ======================================================================= video
+
+[[device]]
+name = "video"
+type = "x1_video"
+turbo = true
+font = "font"
+kanji = "kanji"
+ank16 = "ank16"
+io = [{ space = "io", base = 0x1000, reg = 0x1000, count = 0x900 },
+      { space = "io", base = 0x1FB0, reg = 0x1FB0, count = 0x40 },
+      { space = "io", base = 0x2000, reg = 0x2000, count = 0xE000 }]
+inputs = { pc = "ppi_pc" }
+outputs = { vdisp = "vdisp", vsync = "vsync", dam = "dam" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+inputs = { vsync = "vsync" }
+layers = [{ device = "video" }]
