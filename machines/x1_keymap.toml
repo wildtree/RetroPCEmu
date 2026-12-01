@@ -1,0 +1,101 @@
+# Sharp X1 keyboard (JIS layout): host key (W3C KeyboardEvent.code) -> what the sub CPU
+# sees. { char = n }: a character key whose unshifted code is n (letters upper case;
+# SHIFT, CTRL, GRAPH, カナ and CAPS change it as the X1 does); { fixed = n }: always
+# code n; { ten = n }: ten-key pad (TEN flag); { func = n }: function key n (1-5,
+# SHIFT gives 6-10); or one of "shift", "ctrl", "graph", "kana", "caps", "break".
+
+[keys]
+KeyA = { char = 0x41 }
+KeyB = { char = 0x42 }
+KeyC = { char = 0x43 }
+KeyD = { char = 0x44 }
+KeyE = { char = 0x45 }
+KeyF = { char = 0x46 }
+KeyG = { char = 0x47 }
+KeyH = { char = 0x48 }
+KeyI = { char = 0x49 }
+KeyJ = { char = 0x4A }
+KeyK = { char = 0x4B }
+KeyL = { char = 0x4C }
+KeyM = { char = 0x4D }
+KeyN = { char = 0x4E }
+KeyO = { char = 0x4F }
+KeyP = { char = 0x50 }
+KeyQ = { char = 0x51 }
+KeyR = { char = 0x52 }
+KeyS = { char = 0x53 }
+KeyT = { char = 0x54 }
+KeyU = { char = 0x55 }
+KeyV = { char = 0x56 }
+KeyW = { char = 0x57 }
+KeyX = { char = 0x58 }
+KeyY = { char = 0x59 }
+KeyZ = { char = 0x5A }
+Digit0 = { char = 0x30 }
+Digit1 = { char = 0x31 }
+Digit2 = { char = 0x32 }
+Digit3 = { char = 0x33 }
+Digit4 = { char = 0x34 }
+Digit5 = { char = 0x35 }
+Digit6 = { char = 0x36 }
+Digit7 = { char = 0x37 }
+Digit8 = { char = 0x38 }
+Digit9 = { char = 0x39 }
+Minus = { char = 0x2D }   # -
+Equal = { char = 0x5E }   # ^
+IntlYen = { char = 0x5C }   # ¥
+BracketLeft = { char = 0x40 }   # @
+BracketRight = { char = 0x5B }   # [
+Backslash = { char = 0x5D }   # ]
+Semicolon = { char = 0x3B }   # ;
+Quote = { char = 0x3A }   # :
+Comma = { char = 0x2C }   # ,
+Period = { char = 0x2E }   # .
+Slash = { char = 0x2F }   # /
+IntlRo = { char = 0x5F }   # _
+Space = { char = 0x20 }
+Enter = { fixed = 0x0D }   # RETURN
+Backspace = { fixed = 0x08 }   # DEL
+Delete = { fixed = 0x08 }   # DEL
+Insert = { fixed = 0x12 }   # INS
+Tab = { fixed = 0x09 }   # TAB
+Escape = { fixed = 0x1B }   # ESC
+ArrowRight = { fixed = 0x1C }
+ArrowLeft = { fixed = 0x1D }
+ArrowUp = { fixed = 0x1E }
+ArrowDown = { fixed = 0x1F }
+Home = { fixed = 0x0B }   # HOME
+End = { fixed = 0x0C }   # CLR
+Numpad0 = { ten = 0x30 }
+Numpad1 = { ten = 0x31 }
+Numpad2 = { ten = 0x32 }
+Numpad3 = { ten = 0x33 }
+Numpad4 = { ten = 0x34 }
+Numpad5 = { ten = 0x35 }
+Numpad6 = { ten = 0x36 }
+Numpad7 = { ten = 0x37 }
+Numpad8 = { ten = 0x38 }
+Numpad9 = { ten = 0x39 }
+NumpadEnter = { ten = 0x0D }
+NumpadMultiply = { ten = 0x2A }
+NumpadAdd = { ten = 0x2B }
+NumpadComma = { ten = 0x2C }
+NumpadSubtract = { ten = 0x2D }
+NumpadDecimal = { ten = 0x2E }
+NumpadDivide = { ten = 0x2F }
+NumpadEqual = { ten = 0x3D }
+F1 = { func = 1 }
+F2 = { func = 2 }
+F3 = { func = 3 }
+F4 = { func = 4 }
+F5 = { func = 5 }
+ShiftLeft = "shift"
+ShiftRight = "shift"
+ControlLeft = "ctrl"
+ControlRight = "ctrl"
+AltLeft = "graph"
+AltRight = "kana"
+KanaMode = "kana"
+CapsLock = "caps"
+Pause = "break"
+F10 = "break"

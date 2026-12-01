@@ -1,0 +1,29 @@
+FNT0808.X1, FNT0816.X1, FNT1616.X1 in this folder
+=================================================
+
+Font ROM images in the layouts Sharp X1 emulators use, made from free fonts by
+tools/make_x1_fonts.py out of the PC-8801 font ROMs in ../pc8801fh-ipl (see
+FONTS.txt there). They contain no data from Sharp's ROMs.
+
+  FNT0808.X1  8x8 character generator (256 characters, 8 bytes each)
+  FNT0816.X1  8x16 characters (256 characters, 16 bytes each)
+  FNT1616.X1  16x16 kanji ROM, JIS level 1 and 2, in shift-JIS order:
+              8140h-84BFh, 8890h-9FFFh, E040h-EAAFh, 32 bytes per code
+              (16 rows of left byte, right byte)
+
+Glyphs:
+  * Misaki Gothic (美咲ゴシック) by Num Kadoma: the 8x8 letters, digits and
+    kana. https://littlelimit.net/misaki.htm
+    License: "These fonts are free software. Unlimited permission is granted to
+    use, copy, and distribute them, with or without modification, either
+    commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
+    WARRANTY."
+  * Shinonome (東雲フォント) 0.9.11 by The Electronic Font Open Laboratory:
+    the 16x16 kanji and the 8x16 characters.
+    http://openlab.ring.gr.jp/efont/shinonome/  License: public domain.
+  * tools/make_font_roms.py: the block, line and card symbols (in the shapes
+    of the PC-8801 character set; the X1's own symbols at 80h-9Fh and E0h-FFh
+    differ).
+
+To make them again:
+  python tools/make_x1_fonts.py --src machines/roms/pc8801fh-ipl --out machines/roms/x1

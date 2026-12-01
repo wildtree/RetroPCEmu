@@ -1,0 +1,49 @@
+# X1 on-screen keyboard (touch screens; toolbar ⌨ キー).
+# Each key sends a host key (W3C code) that x1_keymap.toml turns into the X1's
+# key; see machines/README.md "画面キーボード".
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "F1", key = "F1", w = 1.25 }, { label = "F2", key = "F2", w = 1.25 }, { label = "F3", key = "F3", w = 1.25 },
+   { label = "F4", key = "F4", w = 1.25 }, { label = "F5", key = "F5", w = 1.25 },
+   { label = "HOME", key = "Home", gap = 0.5 }, { label = "CLR", key = "End" }, { label = "INS", key = "Insert" }, { label = "DEL", key = "Delete" },
+   { label = "BREAK", key = "Pause", gap = 0.5 }],
+  [{ label = "ESC", key = "Escape" },
+   { label = "1", shift = "!", key = "Digit1" }, { label = "2", shift = "\"", key = "Digit2" }, { label = "3", shift = "#", key = "Digit3" },
+   { label = "4", shift = "$", key = "Digit4" }, { label = "5", shift = "%", key = "Digit5" }, { label = "6", shift = "&", key = "Digit6" },
+   { label = "7", shift = "'", key = "Digit7" }, { label = "8", shift = "(", key = "Digit8" }, { label = "9", shift = ")", key = "Digit9" },
+   "0", { label = "-", shift = "=", key = "Minus" }, { label = "^", shift = "~", key = "Equal" }, { label = "¥", shift = "|", key = "IntlYen" },
+   { label = "BS", key = "Backspace" }],
+  [{ label = "TAB", key = "Tab", w = 1.5 }, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+   { label = "@", shift = "`", key = "BracketLeft" }, { label = "[", shift = "{", key = "BracketRight" },
+   { label = "RETURN", key = "Enter", w = 1.5 }],
+  [{ label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.75 }, "A", "S", "D", "F", "G", "H", "J", "K", "L",
+   { label = ";", shift = "+", key = "Semicolon" }, { label = ":", shift = "*", key = "Quote" }, { label = "]", shift = "}", key = "Backslash" },
+   { label = "RET", key = "Enter", w = 1.25 }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 2.25 }, "Z", "X", "C", "V", "B", "N", "M",
+   { label = ",", shift = "<", key = "Comma" }, { label = ".", shift = ">", key = "Period" }, { label = "/", shift = "?", key = "Slash" },
+   { label = "_", key = "IntlRo" },
+   { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
+  [{ label = "CAPS", key = "CapsLock", mode = "lock", w = 1.25 }, { label = "GRAPH", key = "AltLeft", mode = "sticky", w = 1.5 },
+   { label = "", key = "Space", w = 6 },
+   { label = "かな", label_en = "KANA", key = "KanaMode", mode = "lock", w = 1.25 },
+   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "テンキー", label_en = "10-key", goto = "ten", w = 1.25 }],
+]
+
+[[page]]
+name = "ten"
+rows = [
+  [{ label = "BREAK", key = "Pause" }, { label = "ESC", key = "Escape" },
+   { label = "7", key = "Numpad7", gap = 1.5 }, { label = "8", key = "Numpad8" }, { label = "9", key = "Numpad9" }, { label = "/", key = "NumpadDivide" }],
+  [{ label = "HOME", key = "Home" }, { label = "INS", key = "Insert" },
+   { label = "4", key = "Numpad4", gap = 1.5 }, { label = "5", key = "Numpad5" }, { label = "6", key = "Numpad6" }, { label = "*", key = "NumpadMultiply" }],
+  [{ label = "↑", key = "ArrowUp", gap = 0.5 },
+   { label = "1", key = "Numpad1", gap = 2 }, { label = "2", key = "Numpad2" }, { label = "3", key = "Numpad3" }, { label = "-", key = "NumpadSubtract" }],
+  [{ label = "←", key = "ArrowLeft" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "0", key = "Numpad0", gap = 0.5 }, { label = ",", key = "NumpadComma" }, { label = ".", key = "NumpadDecimal" }, { label = "+", key = "NumpadAdd" }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 1.5 }, { label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.5 },
+   { label = "", key = "Space", w = 3 }, { label = "RETURN", key = "Enter", w = 1.5 },
+   { label = "ABC", goto = "main", w = 1.5, gap = 0.5 }],
+]

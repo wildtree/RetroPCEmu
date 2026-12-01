@@ -27,6 +27,9 @@ pub mod v99x8;
 pub mod video;
 pub mod ym2203;
 pub mod ym2413;
+pub mod ym2151;
+pub mod z80ctc;
+pub mod x1;
 pub mod z80pio;
 
 use emu_core::Registry;
@@ -40,6 +43,12 @@ pub fn register(reg: &mut Registry) {
     reg.add("mb8877", "Fujitsu MB8877/MB8876 (WD1793 family) floppy disk controller with D88 drives", |bc| Ok(Box::new(mb8877::Mb8877::new(bc)?)));
     reg.add("upd1990", "NEC uPD1990A calendar clock", |bc| Ok(Box::new(upd1990::Upd1990::new(bc)?)));
     reg.add("ym2608", "Yamaha YM2608 OPNA (FM 6ch, SSG, rhythm, ADPCM)", |bc| Ok(Box::new(ym2203::opna::Ym2608::new(bc)?)));
+    reg.add("ym2151", "Yamaha YM2151 OPM (FM 8ch, LFO, noise, stereo)", |bc| Ok(Box::new(ym2151::Ym2151::new(bc)?)));
+    reg.add("z80ctc", "Zilog Z80 CTC (4 counter/timer channels, IM2 vectors)", |bc| Ok(Box::new(z80ctc::Z80Ctc::new(bc)?)));
+    reg.add("z80_daisy", "Z80 IM2 interrupt daisy chain (passes the acknowledge to the first requesting device)", |bc| Ok(Box::new(z80ctc::Z80Daisy::new(bc)?)));
+    reg.add("x1_sub", "Sharp X1 sub CPU (keyboard, cassette deck, clock), protocol level", |bc| Ok(Box::new(x1::X1Sub::new(bc)?)));
+    reg.add("x1_video", "Sharp X1 screen: HD46505 CRTC, text / PCG / graphics, palette, priority", |bc| Ok(Box::new(x1::X1Video::new(bc)?)));
+    reg.add("x1_kanji", "Sharp X1 kanji ROM interface (0E80h-0E82h)", |bc| Ok(Box::new(x1::X1Kanji::new(bc)?)));
     reg.add("ym2203", "Yamaha YM2203 OPN (FM + SSG)", |bc| Ok(Box::new(ym2203::Ym2203::new(bc)?)));
     reg.add("priority_intc", "Priority interrupt controller (i8214 style)", |bc| Ok(Box::new(misc::PriorityIntc::new(bc)?)));
     reg.add("periodic", "Periodic pulse generator", |bc| Ok(Box::new(misc::Periodic::new(bc)?)));

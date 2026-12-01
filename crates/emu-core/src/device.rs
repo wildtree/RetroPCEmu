@@ -501,6 +501,15 @@ impl<'a> Ctx<'a> {
     // ------------------------------------------------------------ I/O
 
     pub fn io_read(&mut self, io: IoId, port: u32) -> u8 {
+        if let Some((dev, sig)) = self.w.iospaces[io as usize].hook {
+            if self.signal(sig) != 0 {
+                let devs = self.devs;
+                self.io_port = port;
+                if let Ok(mut d) = devs[dev as usize].try_borrow_mut() {
+                    d.io_read(crate::io::IO_HOOK | port, self);
+                }
+            }
+        }
         let sp = &self.w.iospaces[io as usize];
         let p = port & sp.mask;
         let h = sp.read[p as usize];
@@ -528,6 +537,17 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn io_write(&mut self, io: IoId, port: u32, v: u8) {
+        if let Some((dev, sig)) = self.w.iospaces[io as usize].hook {
+            if self.signal(sig) != 0 {
+                let devs = self.devs;
+                self.io_port = port;
+                if let Ok(mut d) = devs[dev as usize].try_borrow_mut() {
+                    d.io_write(crate::io::IO_HOOK | port, v, self);
+                }
+                self.flush_pending();
+                return;
+            }
+        }
         let sp = &self.w.iospaces[io as usize];
         let p = port & sp.mask;
         let h = sp.write[p as usize];

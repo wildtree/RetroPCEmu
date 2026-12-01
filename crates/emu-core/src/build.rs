@@ -617,10 +617,13 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             let sp = w.iospaces.iter().position(|s| s.name == sname).ok_or_else(|| format!("device '{}': unknown iospace '{}'", name, sname))?;
             let base = io.get("base").or_else(|| io.get("port")).and_then(|v| v.as_integer()).ok_or_else(|| format!("device '{}': io needs 'base'", name))?;
             let reg0 = io.get("reg").and_then(|v| v.as_integer()).unwrap_or(0);
-            let count = io.get("count").and_then(|v| v.as_integer()).unwrap_or(regs as i64 - reg0);
+            // `step`: ports per register (mirrors), `cycle`: registers before they repeat
+            let step = io.get("step").and_then(|v| v.as_integer()).unwrap_or(1).max(1);
+            let cycle = io.get("cycle").and_then(|v| v.as_integer()).unwrap_or(i64::MAX).max(1);
+            let count = io.get("count").and_then(|v| v.as_integer()).unwrap_or((regs as i64 - reg0) * step);
             let dir = io.get("dir").and_then(|v| v.as_str()).unwrap_or("rw");
             for k in 0..count {
-                let h = (i as u32, (reg0 + k) as u32);
+                let h = (i as u32, (reg0 + (k / step) % cycle) as u32);
                 let port = (base + k) as u32;
                 if dir.contains('r') {
                     w.iospaces[sp].bind_read(port, IoRead::Dev { dev: h.0, reg: h.1 }).map_err(|e| format!("device '{}': {}", name, e))?;
@@ -666,6 +669,11 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         }
     }
     for (i, s) in cfg.iospace.iter().enumerate() {
+        if let Some(h) = &s.hook {
+            let dev = *dev_ids.get(h.device.as_str()).ok_or_else(|| format!("iospace '{}': hook: unknown device '{}'", s.name, h.device))?;
+            let sig = w.signals.find(&h.when).ok_or_else(|| format!("iospace '{}': hook: unknown signal '{}'", s.name, h.when))?;
+            w.iospaces[i].hook = Some((dev, sig));
+        }
         if let Some(src) = &s.wait {
             let k = compile(&mut w, &src.to_src(), &[]).map_err(|e| format!("iospace '{}': wait: {}", s.name, e))?;
             let e = w.exprs[k as usize].clone();

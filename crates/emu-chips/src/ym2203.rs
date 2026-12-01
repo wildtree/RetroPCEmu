@@ -55,7 +55,7 @@ static EG_INC: [[u8; 8]; 19] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Default)]
-enum Eg {
+pub(crate) enum Eg {
     Attack,
     Decay,
     Sustain,
@@ -64,25 +64,25 @@ enum Eg {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Op {
-    dt: u8,
-    mul: u8,
-    tl: u8,
-    ks: u8,
-    ar: u8,
-    dr: u8,
-    sr: u8,
-    sl: u8,
-    rr: u8,
-    phase: u32,
-    inc: u32,
-    env: i32,
-    eg: Eg,
-    key: bool,
-    kc: u8,
+pub(crate) struct Op {
+    pub(crate) dt: u8,
+    pub(crate) mul: u8,
+    pub(crate) tl: u8,
+    pub(crate) ks: u8,
+    pub(crate) ar: u8,
+    pub(crate) dr: u8,
+    pub(crate) sr: u8,
+    pub(crate) sl: u8,
+    pub(crate) rr: u8,
+    pub(crate) phase: u32,
+    pub(crate) inc: u32,
+    pub(crate) env: i32,
+    pub(crate) eg: Eg,
+    pub(crate) key: bool,
+    pub(crate) kc: u8,
     /// OPNA: amplitude modulation on (AM-ON) and the LFO's attenuation now
-    am: bool,
-    am_att: i32,
+    pub(crate) am: bool,
+    pub(crate) am_att: i32,
 }
 
 impl Op {
@@ -107,7 +107,7 @@ impl Op {
     fn sl_level(&self) -> i32 {
         if self.sl == 15 { 1023 } else { (self.sl as i32) << 5 }
     }
-    fn key_on(&mut self) {
+    pub(crate) fn key_on(&mut self) {
         if !self.key {
             self.key = true;
             self.phase = 0;
@@ -118,13 +118,13 @@ impl Op {
             }
         }
     }
-    fn key_off(&mut self) {
+    pub(crate) fn key_off(&mut self) {
         if self.key {
             self.key = false;
             self.eg = Eg::Release;
         }
     }
-    fn eg_step(&mut self, counter: u32) {
+    pub(crate) fn eg_step(&mut self, counter: u32) {
         let rate = self.rate() as u32;
         let shift = if rate < 48 { 11 - (rate >> 2).min(11) } else { 0 };
         if counter & ((1 << shift) - 1) != 0 {
@@ -169,7 +169,7 @@ impl Op {
         self.inc = if self.mul == 0 { fd >> 1 } else { fd * self.mul as u32 };
     }
     #[inline]
-    fn output(&self, modulation: i32) -> i32 {
+    pub(crate) fn output(&self, modulation: i32) -> i32 {
         let att = (self.env + ((self.tl as i32) << 3) + self.am_att).min(1023);
         if att >= 1023 {
             return 0;

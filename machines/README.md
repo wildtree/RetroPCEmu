@@ -15,14 +15,15 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc6001.toml` | NEC PC-6001 (RAM 16KB / 32KB をスイッチで) |
 | `pc6001mk2.toml` | NEC PC-6001mkII |
 | `pc6601.toml` | NEC PC-6601 (PC-6001mkII + 内蔵 3.5 インチドライブ) |
+| `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
-| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml` | キー配列 |
-| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml` | 画面キーボード (タッチパネル用) |
+| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml` | キー配列 |
+| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml`, `x1_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
 ```
@@ -215,6 +216,9 @@ page_bits = 8      # バンク切り替えの最小単位 (256 バイト)
 name = "main_io"
 mask = 0xFF        # ポートアドレスのデコード幅
 ```
+`hook = { device = "名前", when = "信号" }` を書くと、信号が 0 でない間、その空間へのすべての書き込みは
+各ポートではなくその部品に `IO_HOOK | ポート` のレジスタとして渡り、読み出しは通常どおり行う前に部品へ
+知らせます (X1 の VRAM 同時書き込み)。
 
 #### ウェイト
 アクセスごとに CPU のクロックを足すウェイトは 4 か所で書けます。どれも数値か式で、式に使った信号が
@@ -283,7 +287,7 @@ latch = "port32"                        # write=port32, read=port32 の省略形
 |---|---|
 | `name`, `type` | インスタンス名と部品の種類 |
 | `clock` | クロックドメイン |
-| `io` | `{ space, base, count?, reg?, dir? }` またはその配列 |
+| `io` | `{ space, base, count?, reg?, dir?, step?, cycle? }` またはその配列。`step`: 1 つのレジスタに割り当てるポートの数 (ミラー)、`cycle`: この数のレジスタで繰り返す (例: `{ base = 0x1A00, count = 0x100, cycle = 4 }` で 1A00h〜1AFFh がレジスタ 0〜3 の繰り返し) |
 | `inputs` | 入力ピン → シグナル名 / 式 / 定数 |
 | `outputs` | 出力ピン → シグナル名 |
 | `volume` | 音を出す部品の音量 |
@@ -335,6 +339,12 @@ layers = [                      # 奥から手前へ
 | `sn76489` | SN76489 (矩形波 3ch + ノイズ)。1 つの部品に複数のチップを持てる: レジスタ 0 はすべてのチップ、1 から順に各チップへ書く | `chips`, `pan` (チップごとの左右 -1〜1); クロックは部品の `clock` |
 | `z80pio` | Z80 PIO (モード 0/1/3、モード 3 の AND/OR 割り込み、モード 2 のベクタ)。CPU の `int_ack` に指定する。ハンドシェイク線は無し | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御; in: `pa`, `pb`; out: `pa_out`, `pb_out`, `int` |
 | `quickdisk` | シャープのクイックディスクと、それを動かす Z80 SIO (チャネル A の bisync 受信・送信、B の DTR/DCD)。`.qdf` / `.mzt` | レジスタ 0 A データ, 1 B データ, 2 A 制御, 3 B 制御 |
+| `ym2151` | YM2151 OPM (FM 8ch、LFO、ノイズ、ステレオ)。レジスタ 0 アドレス / ステータス, 1 データ / ステータス。サンプリングはクロック / 64 | `fm_volume`; in: `connected` (0 = ボードなし); out: `irq`, `ct` |
+| `z80ctc` | Z80 CTC (カウンタ / タイマー 4ch、モード 2 のベクタ)。レジスタ 0〜3 がチャンネル | `link` (`[[0, 3]]`: ch0 のゼロカウントで ch3 を数える); in: `trg0`〜`trg3`, `connected`; out: `int`, `zc0`〜`zc3` |
+| `z80_daisy` | Z80 のモード 2 割り込みのデイジーチェーン。CPU の `int_ack` にこれを書くと、要求している最初の部品に応答を渡す | `devices` (優先順); in: `int0`, `int1`, ...; out: `int` |
+| `x1_sub` | X1 のサブ CPU (キーボード、カセットデッキ、時計、TV) をコマンドレベルで。レジスタ 0 がポート 1900h。キー割り込みのベクタは応答時に返す | in: `cmt_out` (8255 PC0); out: `int`, `obf` (PB5), `ibf` (PB6), `brk` (PB0), `ear` (PB1); メディア `tape` (.tap) |
+| `x1_video` | X1 の画面 (HD46505 CRTC、テキスト・属性・PCG、グラフィック 3 プレーン、パレット、プライオリティ)。レジスタは I/O アドレスそのもの (1000h〜18FFh, 2000h〜FFFFh を `reg` = `base` で割り当てる)。`IO_HOOK` で同時書き込み | `font`; in: `pc` (8255 ポート C: bit 6 で 40 桁のドットクロック、bit 5 の立ち下がりで同時書き込み); out: `vdisp`, `vsync`, `dam` |
+| `x1_kanji` | X1 の漢字 ROM インタフェース (0E80h〜0E82h) | `kanji` (FNT1616.X1 のリージョン), `ank` (FNT0816.X1、任意) |
 | `ay8910` | AY-3-8910 / YM2149 (矩形波 3ch + ノイズ + エンベロープ、I/O ポート 2 つ)。レジスタ 0 アドレス, 1 データ書き込み, 2 データ読み出し | in: `porta`, `portb` (入力に設定したポートで読める値); out: `porta_out`, `portb_out`; クロックは部品の `clock` |
 | `ym2413` | YM2413 OPLL (FM 9ch / 6ch + リズム 5 音、内蔵音色 15 + ユーザー音色)。レジスタ 0 アドレス, 1 データ | クロックは部品の `clock` (3.58MHz) |
 | `tms9918a`, `v9938`, `v9958` | VDP (MSX / MSX2 / MSX2+)。レジスタ 0 VRAM データ, 1 ステータス / 制御, 2 パレット, 3 間接レジスタ (V99x8)。全画面モード、スプライト (モード 1・2)、V99x8 のコマンド、V9958 の YJK と横スクロール。レイヤーは 544x240 | `vram_kb`; out: `int`, `vsync` (screen の `vsync` へ); クロックはマスタークロック (21.477MHz) |

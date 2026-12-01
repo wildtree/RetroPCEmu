@@ -2,7 +2,7 @@
 //! so a frontend binary carries the stock machines with it and needs nothing from
 //! the source tree at run time. Z80 sources there (`*.asm`, the emulator's own
 //! replacement ROMs) are assembled and embedded as `*.rom` beside them; ROM images
-//! kept there (`*.rom`, the font ROMs built from free fonts) are embedded as they are.
+//! kept there (`*.rom`, `*.X1`: the font ROMs built from free fonts) are embedded as they are.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
         let r = if rel.is_empty() { name.clone() } else { format!("{}/{}", rel, name) };
         if p.is_dir() {
             walk(&p, &r, out);
-        } else if p.extension().is_some_and(|x| x == "toml" || x == "asm" || x == "rom") {
+        } else if p.extension().is_some_and(|x| x == "toml" || x == "asm" || x == "rom" || x.eq_ignore_ascii_case("x1")) {
             out.push((r, p));
         }
     }

@@ -11,6 +11,7 @@
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
+| Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -29,7 +30,7 @@ crates/
                 クロックドメイン, 音声ミキサ, 定義ファイルとモジュールの読み込み。GUI 非依存。
   emu-z80       Z80 CPU
   emu-chips     汎用チップ: i8255, i8253, i8251, i8257, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
-                YM2203, YM2608 (OPNA), SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
+                YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
                 漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
                 テープ, PCG-8100/8200/8800, PC-6001 サブ CPU・画面,
@@ -187,6 +188,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-8801FH-IPL | なし (本体・ディスクユニットの ROM、文字フォント、漢字 ROM はすべて内蔵) |
 | MZ-700 | ipl.rom, font.rom |
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
+| X1 | IPLROM.x1 (IPL, 4KB 以下)、FNT0808.X1 (8x8 フォント 2KB)、FNT1616.X1 (漢字 ROM、4AC00h バイト)、FNT0816.X1 (8x16 フォント 4KB)。フォント 3 つは無ければフリーフォントから作った内蔵のものを使う (`machines/roms/x1/FONTS.txt`) |
 | MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
 | PC-6001 | BASICROM.60 (16KB), CGROM60.60 (4KB) (SUBCPU.60 は使わない) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
@@ -330,6 +332,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 | PC-8001 / PC-8801 | `.cmt` (生データ), `.t88` | 8251 経由。ポート 30h のモーター/速度設定に従って 600/1200bps で送る。`CSAVE` / `SAVE "CAS:…"` は録音して `.cmt` で保存 |
 | MZ-700 / MZ-1500 | `.mzt`, `.mzf`, `.m12` | MZ 形式のパルス列を生成して 8255 PC5 へ。モニタの `L` で読み込み。録音は PC1 に書かれるパルス幅を測って MZF に戻す |
 | PC-6001 / PC-6001mkII / PC-6601 | `.p6`, `.cas` | サブ CPU がバイト単位で渡す (600/1200bps)。`CLOAD` で読み込み、`CSAVE` で録音 |
+| X1 | `.tap` | サンプリングレート (4 バイト) とサンプルごとの 1 ビット (MSB から) の X1 用テープイメージ (「TAPE」ヘッダ付きも可)。サブ CPU のデッキ制御 (再生・停止・早送り・巻き戻し・APSS・録音) に従って 8255 ポート B bit 1 へ。録音はポート C bit 0 の波形を 48kHz で記録 |
 | MSX2 | `.cas` | 1200 ボーの FSK (1200Hz / 2400Hz) を作って PSG ポート A bit 7 へ。BIOS がそのまま読む。録音は PPI ポート C bit 5 の波形から `.cas` に戻す (1200 / 2400 ボーとも) |
 
 #### MZ-1500 のクイックディスク
@@ -518,6 +521,13 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   レベル 4 と決めている (ジャンパで変えられる実機の設定には未対応)
 * PC-8801MH/MA の 2HD: ポート F4h の意味 (bit n = ドライブ n を 2HD に) は資料からの推定で、実機の ROM での
   確認はまだ。2HD のデータ転送速度 (2D の倍) は、転送待ちを再現していないので区別していない
+* X1: サブ CPU (80C49) は ROM が無いため動作を模倣している (CSCP の擬似サブ CPU に準拠。タイマー割り込み、
+  TV コントロールは記憶するだけ)。画面はフレーム単位で描くので、表示途中のレジスタ変更 (ラスター処理) は
+  反映されない。PCG の読み書きは CSCP と同じく「その時ビームがいる文字」に対して行う。倍角 (縦) の扱い、
+  ブリンクの周期は推定。FM 音源ボードの YM2151 は 4MHz、割り込みはつないでいない (CTC は FM ボードの
+  もの 1 つ、デイジーチェーンは CTC → キーボードの順)。内蔵フォントの 80h〜9Fh・E0h〜FFh の記号は
+  PC-8801 の形 (X1 の CG ROM とは違う)。漢字 ROM はポート 0E80h〜0E82h から読めるだけで、X1 本体の画面には
+  漢字を出さない (X1turbo の機能)。2DD・2HD のディスクと X1turbo の機能は未対応
 * MSX2: VDP のインターレース (424 ライン) と偶数/奇数ページの交互表示、表示位置の調整 (R18)、ライトペン・
   マウスは未対応。VDP コマンドは一度に実行し、CE (実行中) だけ実機に近い時間立てている。
   YM2413 は振る舞いを似せたモデルで、音色はよく使われる ROM のダンプの値。メガ ROM の方式は推定なので、

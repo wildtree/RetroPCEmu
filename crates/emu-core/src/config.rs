@@ -352,6 +352,17 @@ pub struct IoSpaceCfg {
     /// Extra wait states on every port access (expression)
     #[serde(default)]
     pub wait: Option<NumExpr>,
+    /// A device that takes over the space while a signal is set (see `IoSpace::hook`)
+    #[serde(default)]
+    pub hook: Option<IoHookCfg>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct IoHookCfg {
+    pub device: String,
+    /// signal name
+    pub when: String,
 }
 
 #[derive(Deserialize, Debug)]
