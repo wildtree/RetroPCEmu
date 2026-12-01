@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the browser version into dist/web/, a folder any static web server can
 # serve (open index.html through http(s), not as a file).
-#   sh packaging/web/build.sh [--font <ttf/otf>] [--data <folder>] [--site <toml>] [--zip]
+#   sh packaging/web/build.sh [--font <ttf/otf>] [--data <folder>] [--site <toml>]
+#                             [--name <name>] [--zip]
 #
 #   --font  Japanese UI font copied to fonts/ui.ttf (e.g. NotoSansJP, IPAexGothic).
 #           Without one the menus are in English.
@@ -13,6 +14,9 @@
 #   --site  site.toml for the page: which machines it offers and whether visitors
 #           may open their own definitions (see packaging/web/site.toml). It can
 #           also be put next to index.html later; without it every machine is offered.
+#   --name  the app's name: what an installed app (PWA) is called and the page's
+#           title (manifest.webmanifest "name" / "short_name"; default "emu").
+#           The site's manifest.webmanifest can also be edited later.
 #   --zip   also pack the folder as dist/emu-<version>-web.zip
 #
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli of the same
@@ -26,12 +30,14 @@ cd "$root"
 font=""
 data=""
 site=""
+name=""
 zip=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --font) font=$2; shift 2 ;;
         --data) data=$2; shift 2 ;;
         --site) site=$2; shift 2 ;;
+        --name) name=$2; shift 2 ;;
         --zip) zip=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -64,7 +70,16 @@ for f in emu.svg emu-32.png emu-192.png emu-512.png; do
 done
 # for browsers and tools that ask the site root for /favicon.ico without reading the page
 cp packaging/icons/emu.ico "$out/favicon.ico"
-cp packaging/web/manifest.webmanifest "$out/manifest.webmanifest"
+if [ -n "$name" ]; then
+    # the name as a JSON string, in the "name" and "short_name" lines
+    EMU_NAME=$name awk '
+        BEGIN { n = ENVIRON["EMU_NAME"]; gsub(/\\/, "\\\\", n); gsub(/"/, "\\\"", n) }
+        /^  "(name|short_name)": "/ { k = $0; sub(/:.*/, "", k); print k ": \"" n "\","; next }
+        { print }
+    ' packaging/web/manifest.webmanifest > "$out/manifest.webmanifest"
+else
+    cp packaging/web/manifest.webmanifest "$out/manifest.webmanifest"
+fi
 if [ -n "$font" ]; then
     mkdir -p "$out/fonts"
     cp "$font" "$out/fonts/ui.ttf"
@@ -89,9 +104,9 @@ echo "emu $version" > "$out/VERSION"
 
 # the service worker: keeps the page's files (offline, installed app); a build
 # whose files differ is a new version, which the open page offers to switch to.
-# site.toml stays out: the site may change it at any time (it is read from the
-# server, the last copy kept for offline use)
-files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js ! -name site.toml | sed 's|^\./||' | LC_ALL=C sort)
+# site.toml and manifest.webmanifest stay out: the site may change them at any
+# time (they are read from the server, the last copy kept for offline use)
+files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js ! -name site.toml ! -name manifest.webmanifest |sed 's|^\./||' | LC_ALL=C sort)
 # shellcheck disable=SC2086
 build=$(cd "$out" && cat $files | cksum | awk '{print $1}')
 list=$(for f in ./ $files; do printf "'%s', " "$f"; done | sed 's/, $//')

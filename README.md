@@ -174,6 +174,12 @@ sh packaging/web/build.sh --font <日本語フォント>
 * PWA: https (か localhost) で開くと、アプリとしてインストールできます (Chrome・Edge のアドレスバーの
   インストールボタン、Android の「アプリをインストール」/「ホーム画面に追加」、iPhone の「ホーム画面に追加」)。
   一度開いたページはオフラインでも起動します。サーバー上の ROM (`data/`) も、一度読んだものは手元に残ります。
+* アプリの名前: インストールしたときの名前 (とページのタイトル) は `manifest.webmanifest` の `"name"` (正式名) と
+  `"short_name"` (ホーム画面などの短い名前) です。既定は `emu`。サイトごとに変えるには、サーバー上の
+  `manifest.webmanifest` を書き換えるか、`build.sh --name <名前>` でビルドします。`site.toml` と同じく
+  ページを開くたびにサーバーから読むので、書き換えれば次から反映されます (インストール済みのアプリの名前は、
+  ブラウザが manifest を読み直したとき、またはインストールし直したときに変わります)。
+  例: `emu.example.jp` は既定のまま、`retro.example.jp` は `"name": "retro"` に。
 * 更新: サーバーの `dist/web/` を新しいビルドで置き換えると、開いているページ (インストールしたアプリも)
   が次に開いたときか 1 時間ごとの確認で気づき、ツールバーの下に「新しいバージョン <版> があります」と
   「更新して再読み込み」「あとで」を出します。更新すると新しい版でページを読み込み直します
@@ -537,7 +543,7 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   `emu_<版>_<arch>.deb` ができます (amd64 / arm64 など)。
   依存ライブラリのバージョンはビルドした端末に合わせて決まるので、配る先と同じか古い Ubuntu/Debian でビルドします。
   `--no-build` で既存のバイナリを使い、`DEB_MAINTAINER` で Maintainer 欄を変えられます。
-* Web: `sh packaging/web/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--site <site.toml>] [--zip]` で `dist/web/` ができます
+* Web: `sh packaging/web/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--site <site.toml>] [--name <アプリ名>] [--zip]` で `dist/web/` ができます
   (上記「Web (ブラウザ)」)。`--zip` を付けると `emu-<版>-web.zip` にもまとめます。
   Windows では Git Bash から実行します。
 * Android: `sh packaging/android/build.sh [--font <フォント>] [--data <ROM フォルダ>] [--aab]` で

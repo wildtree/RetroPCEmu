@@ -6,8 +6,9 @@
 // * A new build on the server (sw.js differs) installs beside the running one
 //   and waits; the page shows a notice and sends "activate" when the user
 //   agrees, then reloads (glue.js).
-// * Other files of the site (ROM images under data/) come from the server,
-//   with the last copy kept for when it cannot be reached.
+// * Other files of the site (ROM images under data/, site.toml, the manifest,
+//   which the site may edit) come from the server, with the last copy kept for
+//   when it cannot be reached.
 
 const VERSION = '@VERSION@';
 const CACHE = 'emu-page-@BUILD@';

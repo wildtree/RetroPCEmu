@@ -17,9 +17,16 @@
                  align-items: center; justify-content: center; font: 16px sans-serif; pointer-events: none; }
   #emu_loading img { width: 128px; height: 128px; image-rendering: pixelated; }
 </style>
+<meta name="apple-mobile-web-app-title" content="emu">
 <script>
   // Where ROM images on this server live: <data>/<machine name>/ROM/<file>
   window.EMU_CONFIG = { data: "data/" };
+  // the page is called what the site's manifest calls the app
+  fetch("manifest.webmanifest").then((r) => r.json()).then((m) => {
+    const n = m.short_name || m.name;
+    if (m.name) document.title = m.name;
+    if (n) document.querySelector('meta[name="apple-mobile-web-app-title"]').content = n;
+  }).catch(() => {});
 </script>
 </head>
 <body>
