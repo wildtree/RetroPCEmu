@@ -15,6 +15,8 @@ pub enum MachineRef {
     Builtin(String),
     /// A definition the user added (file name, contents).
     User(String, Vec<u8>),
+    /// A definition on the site (path from site.toml, contents).
+    Site(String, Vec<u8>),
 }
 
 impl MachineRef {
@@ -22,12 +24,15 @@ impl MachineRef {
         match self {
             MachineRef::Builtin(f) => format!("builtin:{}", f),
             MachineRef::User(f, _) => format!("user:{}", f),
+            MachineRef::Site(p, _) => format!("site:{}", p),
         }
     }
 
     pub fn file(&self) -> &str {
         match self {
             MachineRef::Builtin(f) | MachineRef::User(f, _) => f,
+            // the file name alone: the parts and keymaps it names are the stock ones
+            MachineRef::Site(p, _) => p.rsplit('/').next().unwrap_or(p),
         }
     }
 
@@ -35,7 +40,7 @@ impl MachineRef {
     pub fn name(&self) -> Option<String> {
         match self {
             MachineRef::Builtin(f) => emu_modules::machine_name(emu_modules::builtin_file(f)?),
-            MachineRef::User(_, d) => emu_modules::machine_name(d),
+            MachineRef::User(_, d) | MachineRef::Site(_, d) => emu_modules::machine_name(d),
         }
     }
 }
@@ -103,6 +108,13 @@ pub fn rom_key(machine: &str, file: &str) -> String {
     format!("rom/{}/{}", machine, file)
 }
 
+/// URL of a file under the machine's folder in the server's data folder
+/// (`rel` with `/` between folders).
+pub fn data_url(machine: &str, rel: &str) -> String {
+    let parts: Vec<String> = rel.split('/').map(|p| String::from(js_sys::encode_uri_component(p))).collect();
+    format!("{}{}/{}", glue::data_base(), String::from(js_sys::encode_uri_component(&machine_dir(machine))), parts.join("/"))
+}
+
 /// URL of a ROM image in the server's data folder.
 pub fn rom_url(machine: &str, file: &str) -> String {
     format!(
@@ -113,10 +125,26 @@ pub fn rom_url(machine: &str, file: &str) -> String {
     )
 }
 
-async fn find_rom(machine: &str, file: &str) -> Option<(Vec<u8>, RomSrc)> {
+/// The site's media.toml for a machine (None: there is none).
+pub async fn media_config(machine: &str) -> Option<Result<emu_modules::ServerMedia, String>> {
+    let b = glue::fetch_bytes(&data_url(machine, "media.toml")).await?;
+    Some(emu_modules::ServerMedia::parse(&b))
+}
+
+/// Does the site keep this machine to its own ROMs (`lock_roms`)? A media.toml that
+/// cannot be read keeps it too.
+pub async fn roms_locked(machine: &str) -> bool {
+    match media_config(machine).await {
+        None => false,
+        Some(Ok(m)) => m.lock_roms,
+        Some(Err(_)) => true,
+    }
+}
+
+async fn find_rom(machine: &str, file: &str, browser: bool) -> Option<(Vec<u8>, RomSrc)> {
     let prefix = rom_key(machine, "");
     let want = file.to_lowercase();
-    for k in glue::db_keys(&prefix).await {
+    for k in if browser { glue::db_keys(&prefix).await } else { vec![] } {
         if k[prefix.len()..].to_lowercase() == want {
             if let Some(d) = glue::db_get(&k).await {
                 return Some((d, RomSrc::Browser));
@@ -143,11 +171,13 @@ pub async fn build(r: &MachineRef) -> (Result<Machine, String>, Vec<RomEntry>) {
     let mut roms: RomMap = HashMap::new();
     let mut order: Vec<(String, String)> = vec![];
     let registry = emu_modules::registry();
+    // machines the site keeps to its own ROMs (media.toml lock_roms)
+    let mut locked: HashMap<String, bool> = HashMap::new();
     loop {
         let (res, asked) = {
             let fs = WebFs {
                 main: match r {
-                    MachineRef::User(f, d) => Some((f.as_str(), d.as_slice())),
+                    MachineRef::User(_, d) | MachineRef::Site(_, d) => Some((r.file(), d.as_slice())),
                     MachineRef::Builtin(_) => None,
                 },
                 roms: &roms,
@@ -162,7 +192,10 @@ pub async fn build(r: &MachineRef) -> (Result<Machine, String>, Vec<RomEntry>) {
             if roms.contains_key(&k) {
                 continue;
             }
-            let found = find_rom(&m, &f).await;
+            if !locked.contains_key(&m) {
+                locked.insert(m.clone(), roms_locked(&m).await);
+            }
+            let found = find_rom(&m, &f, !locked[&m]).await;
             roms.insert(k, found);
             order.push((m, f));
             new = true;

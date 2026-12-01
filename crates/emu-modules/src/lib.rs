@@ -50,16 +50,19 @@ pub fn machine_name(toml_text: &[u8]) -> Option<String> {
 /// open their own definitions.
 ///
 /// ```toml
-/// # stock machines offered, in menu order (file names in machines/ or
-/// # `[machine] name`s); the first is the default
-/// machines = ["pc8801fh.toml", "MSX2"]
+/// # machines offered, in menu order: stock ones (file names in machines/ or
+/// # `[machine] name`s), definitions on the site (paths ending in .toml, relative
+/// # to index.html) and "*" for every stock machine not named; the first is the
+/// # default
+/// machines = ["machines/shiba88.toml", "*", "MSX2"]
 /// # false: no "open definition" item, and definitions dropped on the page or
 /// # stored in the browser earlier are not used
 /// open_definitions = false
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct SiteConfig {
-    /// file names of the stock definitions offered, in order (None: all of them)
+    /// the machines offered, in order (None: all the stock ones): file names of
+    /// stock definitions, or paths of definitions on the site (see `site_paths`)
     pub machines: Option<Vec<String>>,
     pub open_definitions: bool,
 }
@@ -83,14 +86,33 @@ impl SiteConfig {
                 "machines" => {
                     let list = v.as_array().ok_or("site.toml: machines must be a list of names")?;
                     let stock = builtin_machines();
-                    let mut files: Vec<String> = vec![];
+                    // entries, with None where "*" (every stock machine not named) goes
+                    let mut entries: Vec<Option<String>> = vec![];
                     for x in list {
                         let want = x.as_str().ok_or("site.toml: machines must be a list of names")?;
+                        if want == "*" {
+                            entries.push(None);
+                            continue;
+                        }
                         let hit = stock.iter().find(|(f, n)| f.eq_ignore_ascii_case(want) || n.eq_ignore_ascii_case(want) || f.trim_end_matches(".toml").eq_ignore_ascii_case(want));
                         match hit {
-                            Some((f, _)) if !files.iter().any(|g| g == f) => files.push(f.to_string()),
-                            Some(_) => {}
+                            Some((f, _)) => entries.push(Some(f.to_string())),
+                            // a definition kept on the site
+                            None if want.to_lowercase().ends_with(".toml") => entries.push(Some(want.trim_start_matches("./").trim_start_matches('/').to_string())),
                             None => notes.push(format!("site.toml: no machine '{}'", want)),
+                        }
+                    }
+                    let named: Vec<String> = entries.iter().flatten().cloned().collect();
+                    let mut files: Vec<String> = vec![];
+                    for e in entries {
+                        let add: Vec<String> = match e {
+                            Some(f) => vec![f],
+                            None => stock.iter().map(|(f, _)| f.to_string()).filter(|f| !named.contains(f)).collect(),
+                        };
+                        for f in add {
+                            if !files.contains(&f) {
+                                files.push(f);
+                            }
                         }
                     }
                     if files.is_empty() {
@@ -114,6 +136,16 @@ impl SiteConfig {
         }
     }
 
+    /// Is this entry of `machines` a stock definition (else a path on the site)?
+    pub fn is_stock(entry: &str) -> bool {
+        builtin_machines().iter().any(|(f, _)| *f == entry)
+    }
+
+    /// The definitions to fetch from the site, in order.
+    pub fn site_paths(&self) -> Vec<String> {
+        self.machines.iter().flatten().filter(|e| !Self::is_stock(e)).cloned().collect()
+    }
+
     /// Is this stock definition offered?
     pub fn allows(&self, file: &str) -> bool {
         self.machines.as_ref().is_none_or(|l| l.iter().any(|f| f == file))
@@ -126,8 +158,9 @@ mod site_tests {
 
     #[test]
     fn site_config_limits_and_orders_machines() {
-        let (c, notes) = SiteConfig::parse(b"machines = [\"msx2.toml\", \"PC-8801FH\", \"pc6001\", \"nope\"]\nopen_definitions = false\n").unwrap();
-        assert_eq!(c.machines.as_deref(), Some(&["msx2.toml".to_string(), "pc8801fh.toml".into(), "pc6001.toml".into()][..]));
+        let (c, notes) = SiteConfig::parse(b"machines = [\"msx2.toml\", \"PC-8801FH\", \"pc6001\", \"nope\", \"./machines/shiba88.toml\"]\nopen_definitions = false\n").unwrap();
+        assert_eq!(c.site_paths(), vec!["machines/shiba88.toml".to_string()]);
+        assert_eq!(c.machines.as_deref(), Some(&["msx2.toml".to_string(), "pc8801fh.toml".into(), "pc6001.toml".into(), "machines/shiba88.toml".into()][..]));
         assert!(!c.open_definitions);
         assert_eq!(notes.len(), 1, "{:?}", notes);
         let m = c.machines();
@@ -140,7 +173,168 @@ mod site_tests {
         assert!(d.allows("mz700.toml") && d.machines().len() == builtin_machines().len());
         // unusable files are errors
         assert!(SiteConfig::parse(b"machines = [\"nope\"]").is_err());
+        // "*": every stock machine not named elsewhere, at that place
+        let (c, _) = SiteConfig::parse(b"machines = [\"machines/a.toml\", \"*\", \"msx2.toml\", \"machines/b.toml\"]\n").unwrap();
+        let m = c.machines.unwrap();
+        let n = builtin_machines().len();
+        assert_eq!(m.len(), n + 2);
+        assert_eq!(m[0], "machines/a.toml");
+        assert_eq!(&m[n..], &["msx2.toml".to_string(), "machines/b.toml".into()]);
+        assert!(!m[1..n].contains(&"msx2.toml".to_string()));
         assert!(SiteConfig::parse(b"machines = \"msx2.toml\"").is_err());
         assert!(SiteConfig::parse(b"machines = [").is_err());
+    }
+}
+
+/// Media images a site offers for one machine in the browser version: files in
+/// `data/<machine>/DISK`, `TAPE` and `SLOT`, and `data/<machine>/media.toml`:
+///
+/// ```toml
+/// # the files offered (without these lists the page reads files.txt, which
+/// # packaging/web/build.sh writes, or the folders' listing when the server makes one)
+/// disk = ["SHIBA88.D88"]
+/// tape = []
+/// slot = []
+/// # put in at start (slot = folder/file); a file of the same name the visitor
+/// # keeps in the browser is used instead
+/// [insert]
+/// fdd0 = "DISK/SHIBA88.D88"
+/// ```
+///
+/// `lock_media = true`: only these images (and blank ones, and what the machine
+/// writes to them) can be used: no opening or dropping files.
+/// `lock_roms = true`: only the site's ROMs (data/<machine>/ROM) and the built-in
+/// ones: none added in the browser.
+/// `lock_download = true`: images in the drives cannot be downloaded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerMedia {
+    /// (folder: "DISK" / "TAPE" / "SLOT", file name)
+    pub files: Vec<(String, String)>,
+    /// (slot, "FOLDER/file")
+    pub insert: Vec<(String, String)>,
+    /// the lists were given (no need to look for others)
+    pub listed: bool,
+    pub lock_media: bool,
+    pub lock_roms: bool,
+    pub lock_download: bool,
+}
+
+/// The folders of `ServerMedia`.
+pub const MEDIA_FOLDERS: [&str; 3] = ["DISK", "TAPE", "SLOT"];
+
+impl ServerMedia {
+    /// `media.toml`.
+    pub fn parse(text: &[u8]) -> Result<ServerMedia, String> {
+        let text = std::str::from_utf8(text).map_err(|_| "media.toml is not UTF-8".to_string())?;
+        let t: toml::Table = toml::from_str(text).map_err(|e| format!("media.toml: {}", e))?;
+        let mut m = ServerMedia::default();
+        for (k, v) in &t {
+            match k.as_str() {
+                "disk" | "tape" | "slot" => {
+                    let a = v.as_array().ok_or_else(|| format!("media.toml: {} must be a list of file names", k))?;
+                    for x in a {
+                        let n = x.as_str().ok_or_else(|| format!("media.toml: {} must be a list of file names", k))?;
+                        m.files.push((k.to_uppercase(), n.trim_start_matches(&format!("{}/", k.to_uppercase())).to_string()));
+                    }
+                    m.listed = true;
+                }
+                "insert" => {
+                    let tb = v.as_table().ok_or("media.toml: [insert] must be a table of slot = \"FOLDER/file\"")?;
+                    for (slot, p) in tb {
+                        let p = p.as_str().ok_or("media.toml: [insert] values are \"FOLDER/file\"")?;
+                        m.insert.push((slot.clone(), p.to_string()));
+                    }
+                }
+                "lock_media" => m.lock_media = v.as_bool().ok_or("media.toml: lock_media must be true or false")?,
+                "lock_roms" => m.lock_roms = v.as_bool().ok_or("media.toml: lock_roms must be true or false")?,
+                "lock_download" => m.lock_download = v.as_bool().ok_or("media.toml: lock_download must be true or false")?,
+                _ => return Err(format!("media.toml: unknown setting '{}'", k)),
+            }
+        }
+        Ok(m)
+    }
+
+    /// `files.txt`: one "FOLDER/file" per line.
+    pub fn add_list(&mut self, text: &str) {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some((dir, name)) = line.split_once('/') {
+                let dir = dir.to_uppercase();
+                if MEDIA_FOLDERS.contains(&dir.as_str()) && !name.is_empty() && !name.contains('/') {
+                    self.files.push((dir, name.to_string()));
+                }
+            }
+        }
+    }
+
+    /// File names linked from a server's folder listing (HTML), without folders,
+    /// parent links or queries.
+    pub fn listing_names(html: &str) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut rest = html;
+        while let Some(i) = rest.find("href=") {
+            rest = &rest[i + 5..];
+            let q = rest.chars().next().unwrap_or(' ');
+            let (end_ch, start) = if q == '"' || q == '\'' { (q, 1) } else { (' ', 0) };
+            let body = &rest[start..];
+            let end = body.find([end_ch, '>']).unwrap_or(body.len());
+            let href = &body[..end];
+            let href = href.rsplit('/').next().unwrap_or("");
+            if href.is_empty() || href.starts_with('?') || href.starts_with('.') || href.contains('?') || href.contains('#') {
+                continue;
+            }
+            let name = percent_decode(href);
+            if name.contains('.') && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// The files in a folder.
+    pub fn in_folder<'a>(&'a self, folder: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.files.iter().filter(move |(d, _)| d == folder).map(|(_, n)| n.as_str())
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn server_media_lists_and_inserts() {
+        let m = ServerMedia::parse(b"disk = [\"SHIBA88.D88\", \"DISK/b.d88\"]\n[insert]\nfdd0 = \"DISK/SHIBA88.D88\"\n").unwrap();
+        assert_eq!(m.files, vec![("DISK".to_string(), "SHIBA88.D88".to_string()), ("DISK".into(), "b.d88".into())]);
+        assert_eq!(m.insert, vec![("fdd0".to_string(), "DISK/SHIBA88.D88".to_string())]);
+        assert!(m.listed);
+        assert!(ServerMedia::parse(b"disc = []").is_err());
+        let l = ServerMedia::parse(b"lock_media = true\nlock_roms = true\nlock_download = true\n").unwrap();
+        assert!(l.lock_media && l.lock_roms && l.lock_download && !l.listed);
+        assert!(ServerMedia::parse(b"lock_roms = 1").is_err());
+        let mut m = ServerMedia::default();
+        m.add_list("DISK/a.d88\nTAPE/x.tap\nROM/no.rom\n\n");
+        assert_eq!(m.in_folder("TAPE").collect::<Vec<_>>(), vec!["x.tap"]);
+        assert_eq!(m.files.len(), 2);
+        // a directory listing (python http.server / nginx style)
+        let html = "<a href=\"../\">../</a><a href=\"SHIBA%2088.D88\">x</a><a href='game.tap'>g</a><a href=\"?C=N\">n</a><a href=\"sub/\">s</a>";
+        assert_eq!(ServerMedia::listing_names(html), vec!["SHIBA 88.D88".to_string(), "game.tap".into()]);
     }
 }

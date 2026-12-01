@@ -1,0 +1,23 @@
+# media.toml: put it in data/<machine>/ (e.g. data/PC-8801FH-IPL/media.toml) of the
+# browser version's site. Images go in data/<machine>/DISK, TAPE and SLOT.
+
+# The images the media panels offer, by folder. Without these lists the page reads
+# files.txt (written by packaging/web/build.sh and packaging/web/list_media.sh) or,
+# when the web server makes them, the folders' listings.
+# disk = ["SHIBA88.D88"]
+# tape = []
+# slot = []
+
+# Put in when the machine starts (slot = "FOLDER/file"; slots as the media panel
+# names them: fdd0, fdd1, tape, cart...). A file of the same name a visitor keeps in
+# the browser (opened or saved there) is used instead of the site's.
+# [insert]
+# fdd0 = "DISK/SHIBA88.D88"
+
+# Locks, for a site that only offers its own software for this machine:
+# lock_media = true   # only the images above, which can be swapped freely (a
+#                     # several-disk game works); no opening or dropping files; blank
+#                     # disks and new tapes still work, and what the machine writes
+#                     # to the site's images is kept in the browser as before)
+# lock_roms = true    # only the ROMs in data/<machine>/ROM and the built-in ones
+# lock_download = true  # no downloading of the images in the drives

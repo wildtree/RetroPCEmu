@@ -44,6 +44,8 @@ extern "C" {
     pub fn download(name: &str, data: &[u8]);
     #[wasm_bindgen(js_name = fetchBytes)]
     fn fetch_bytes_raw(url: &str) -> Promise;
+    #[wasm_bindgen(js_name = fetchText)]
+    fn fetch_text_raw(url: &str) -> Promise;
     #[wasm_bindgen(js_name = toggleFullscreen)]
     pub fn toggle_fullscreen();
     #[wasm_bindgen(js_name = isFullscreen)]
@@ -143,4 +145,8 @@ pub async fn pick_files(accept: &str, multiple: bool) -> Vec<(String, Vec<u8>)> 
 
 pub async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     bytes(JsFuture::from(fetch_bytes_raw(url)).await.ok()?)
+}
+
+pub async fn fetch_text(url: &str) -> Option<String> {
+    JsFuture::from(fetch_text_raw(url)).await.ok()?.as_string()
 }

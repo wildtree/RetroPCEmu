@@ -167,6 +167,17 @@ export function download(name, data) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+/** Text of a server page (a list, a folder listing), or null. */
+export async function fetchText(url) {
+    try {
+        const r = await fetch(url, { cache: 'no-cache' });
+        if (!r.ok) return null;
+        return await r.text();
+    } catch (e) {
+        return null;
+    }
+}
+
 /** Bytes of a file on the server, or null (missing, or an HTML fallback page). */
 export async function fetchBytes(url) {
     try {

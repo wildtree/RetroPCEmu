@@ -91,6 +91,8 @@ enum Panel {
     Slot(String),
     /// files kept in the browser that fit a slot
     Stored(String),
+    /// files the site offers for a slot (data/<machine>/DISK, TAPE, SLOT)
+    Server(String),
     Settings,
     Choice(String),
     Speed,
@@ -105,7 +107,7 @@ impl Panel {
         match self {
             Panel::Machines => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
-            Panel::Stored(s) => Some(Panel::Slot(s.clone())),
+            Panel::Stored(s) | Panel::Server(s) => Some(Panel::Slot(s.clone())),
             Panel::Choice(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput => Some(Panel::Settings),
             _ => None,
         }
@@ -135,6 +137,8 @@ enum Done {
     Picked(Purpose, Vec<(String, Vec<u8>)>),
     LibraryFile(String, String, Option<Vec<u8>>),
     Library(Vec<String>),
+    /// the site's media for a machine, and what to put in at start (slot, name, data)
+    ServerMedia(String, emu_modules::ServerMedia, Vec<(String, String, Vec<u8>)>),
     UserMachines(Vec<(String, Vec<u8>)>),
     RomsStored(usize),
     Note(String),
@@ -148,6 +152,8 @@ enum Action {
     OpenMachineDef,
     InsertDialog(String),
     InsertLibrary(String, String),
+    /// a file the site offers: slot, folder, name
+    InsertServer(String, String, String),
     Eject(String),
     Save(String),
     Download(String),
@@ -197,6 +203,15 @@ fn fnv(d: &[u8]) -> u64 {
 
 fn media_key(machine: &str, name: &str) -> String {
     format!("media/{}/{}", machine, name)
+}
+
+/// The site's folder for a kind of slot.
+fn server_folder(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Floppy | MediaKind::QuickDisk => "DISK",
+        MediaKind::Tape => "TAPE",
+        MediaKind::Other => "SLOT",
+    }
 }
 
 fn ext_of(name: &str) -> String {
@@ -252,9 +267,15 @@ pub struct WebApp {
     leds: HashMap<String, (u64, Instant)>,
     stored: HashMap<String, Stored>,
     library: Vec<String>,
+    /// the site's media for the current machine
+    server: emu_modules::ServerMedia,
+    /// `server` is known for the current machine (until then the locks hold)
+    server_ready: bool,
     user_machines: Vec<(String, Vec<u8>)>,
     /// what the site offers (site.toml)
     site: emu_modules::SiteConfig,
+    /// machine definitions kept on the site (path, contents)
+    site_defs: Vec<(String, Vec<u8>)>,
     autosave: Instant,
     dip: Option<(String, u32)>,
     about: bool,
@@ -321,7 +342,7 @@ pub struct WebApp {
 }
 
 impl WebApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, font: Option<Vec<u8>>, site: Result<(emu_modules::SiteConfig, Vec<String>), String>) -> WebApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, font: Option<Vec<u8>>, site: Result<(emu_modules::SiteConfig, Vec<String>), String>, site_defs: Vec<(String, Vec<u8>)>) -> WebApp {
         let (site, site_note) = match site {
             Ok((s, notes)) => {
                 notes.iter().for_each(|n| log::warn!("{}", n));
@@ -349,21 +370,21 @@ impl WebApp {
             _ => !japanese_keyboard,
         };
         let rate = glue::audio_rate();
-        let builtin = site.machines();
+        let menu = Self::menu_of(&site, &site_defs);
         // the last machine, if this site still offers it (a user definition only where
         // the site lets visitors open their own)
-        let saved = glue::pref_get("machine").filter(|k| match k.strip_prefix("builtin:") {
-            Some(f) => site.allows(f),
-            None => site.open_definitions,
+        let saved = glue::pref_get("machine").filter(|k| match k.split_once(':') {
+            Some(("builtin", f)) => site.allows(f) && emu_modules::builtin_file(f).is_some(),
+            Some(("site", _)) => menu.iter().any(|(r, _)| r.key() == *k),
+            _ => site.open_definitions,
         });
         // the default: the site's first machine, or the PC-8801FH when it offers all
-        let default = if site.machines.is_some() { builtin.first() } else { builtin.iter().find(|(f, _)| *f == "pc8801fh.toml").or(builtin.first()) };
+        let default = if site.machines.is_some() { menu.first() } else { menu.iter().find(|(r, _)| r.file() == "pc8801fh.toml").or(menu.first()) };
         let mref = saved
             .as_deref()
-            .and_then(|k| k.strip_prefix("builtin:"))
-            .filter(|f| emu_modules::builtin_file(f).is_some())
-            .map(|f| MachineRef::Builtin(f.to_string()))
-            .or_else(|| default.map(|(f, _)| MachineRef::Builtin(f.to_string())))
+            .and_then(|k| menu.iter().find(|(r, _)| r.key() == k))
+            .or(default)
+            .map(|(r, _)| r.clone())
             .unwrap_or(MachineRef::Builtin(String::new()));
         let mut app = WebApp {
             m: None,
@@ -384,8 +405,11 @@ impl WebApp {
             leds: HashMap::new(),
             stored: HashMap::new(),
             library: vec![],
+            server: Default::default(),
+            server_ready: false,
             user_machines: vec![],
             site,
+            site_defs,
             autosave: Instant::now(),
             dip: None,
             about: false,
@@ -461,6 +485,25 @@ impl WebApp {
         app
     }
 
+    /// The machines the menu offers: (reference, name), in the site's order.
+    fn menu_of(site: &emu_modules::SiteConfig, defs: &[(String, Vec<u8>)]) -> Vec<(MachineRef, String)> {
+        match &site.machines {
+            None => site.machines().into_iter().map(|(f, n)| (MachineRef::Builtin(f.to_string()), n)).collect(),
+            Some(list) => list
+                .iter()
+                .filter_map(|e| {
+                    if emu_modules::SiteConfig::is_stock(e) {
+                        let n = emu_modules::machine_name(emu_modules::builtin_file(e)?)?;
+                        Some((MachineRef::Builtin(e.clone()), n))
+                    } else {
+                        let (p, d) = defs.iter().find(|(p, _)| p == e)?;
+                        Some((MachineRef::Site(p.clone(), d.clone()), emu_modules::machine_name(d)?))
+                    }
+                })
+                .collect(),
+        }
+    }
+
     fn notify(&mut self, s: impl Into<String>) {
         let s = s.into();
         log::info!("{}", s);
@@ -520,9 +563,13 @@ impl WebApp {
                 self.last = Instant::now();
                 glue::pref_set("machine", &r.key());
                 self.refresh_library();
+                self.fetch_server_media(name.clone());
                 self.notify(name);
             }
             Err(e) => {
+                if let Some(n) = r.name() {
+                    self.fetch_server_media(n);
+                }
                 // keep running what was there before, if anything
                 if self.m.as_ref().is_some_and(|m| Some(m.info.name.clone()) != r.name()) {
                     self.flush_media();
@@ -575,6 +622,75 @@ impl WebApp {
             v.sort_by_key(|s| s.to_lowercase());
             inbox.borrow_mut().push(Done::Library(v));
         });
+    }
+
+    /// What the site offers for the machine (data/<machine>/media.toml, files.txt or
+    /// the folders' listings), and the files to put in at start: a file of the same
+    /// name kept in the browser takes the place of the site's.
+    fn fetch_server_media(&mut self, machine: String) {
+        self.server = Default::default();
+        self.server_ready = false;
+        let inbox = self.inbox.clone();
+        spawn(async move {
+            let mut sm = match loader::media_config(&machine).await {
+                Some(Ok(m)) => m,
+                Some(Err(e)) => {
+                    inbox.borrow_mut().push(Done::Note(e));
+                    // a media.toml that cannot be read still keeps the machine locked
+                    emu_modules::ServerMedia { lock_media: true, lock_roms: true, lock_download: true, ..Default::default() }
+                }
+                None => Default::default(),
+            };
+            if !sm.listed {
+                match glue::fetch_text(&loader::data_url(&machine, "files.txt")).await.filter(|t| !t.trim_start().starts_with('<')) {
+                    Some(t) => sm.add_list(&t),
+                    None => {
+                        for f in emu_modules::MEDIA_FOLDERS {
+                            if let Some(h) = glue::fetch_text(&loader::data_url(&machine, &format!("{}/", f))).await {
+                                for n in emu_modules::ServerMedia::listing_names(&h) {
+                                    sm.files.push((f.to_string(), n));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut pre = vec![];
+            for (slot, path) in sm.insert.clone() {
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                let d = match glue::db_get(&media_key(&machine, &name)).await {
+                    Some(d) => Some(d),
+                    None => glue::fetch_bytes(&loader::data_url(&machine, &path)).await,
+                };
+                match d {
+                    Some(d) => pre.push((slot, name, d)),
+                    None => inbox.borrow_mut().push(Done::Note(format!("{}: {}", path, t("見つかりません", "not found")))),
+                }
+            }
+            inbox.borrow_mut().push(Done::ServerMedia(machine, sm, pre));
+        });
+    }
+
+    /// Only the site's images may be used (media.toml `lock_media`; also while it is
+    /// being read).
+    fn media_locked(&self) -> bool {
+        !self.server_ready || self.server.lock_media
+    }
+
+    /// Images may not be downloaded (`lock_download`; also while media.toml is read).
+    fn download_locked(&self) -> bool {
+        !self.server_ready || self.server.lock_download
+    }
+
+    /// Only the site's ROMs may be used (`lock_roms`).
+    fn roms_locked(&self) -> bool {
+        !self.server_ready || self.server.lock_roms
+    }
+
+    /// A file kept in the browser that may go into a slot of this folder: any, or
+    /// with the media locked, only one of the site's (a copy the machine wrote to).
+    fn stored_ok(&self, folder: &str, name: &str) -> bool {
+        !self.media_locked() || self.server.in_folder(folder).any(|n| n == name)
     }
 
     // ------------------------------------------------------------ media
@@ -682,15 +798,20 @@ impl WebApp {
             }
             return;
         }
-        if self.roms.iter().any(|r| r.src == RomSrc::Missing && r.file.eq_ignore_ascii_case(&name)) {
-            self.store_roms(vec![(name, data)]);
+        if self.roms.iter().any(|r| r.src == RomSrc::Missing && r.file.eq_ignore_ascii_case(&name)) || self.m.is_none() {
+            // no machine yet: everything else must be ROMs for the one being set up
+            if self.roms_locked() {
+                self.notify(format!("{}: {}", name, t("このサイトでは ROM を追加できません", "this site does not take ROM files")));
+            } else {
+                self.store_roms(vec![(name, data)]);
+            }
             return;
         }
-        let Some(m) = &self.m else {
-            // no machine yet: everything else must be ROMs for the one being set up
-            self.store_roms(vec![(name, data)]);
+        if self.media_locked() {
+            self.notify(format!("{}: {}", name, t("このサイトではサーバーのイメージだけが使えます", "this site only takes its own images")));
             return;
-        };
+        }
+        let Some(m) = &self.m else { return };
         let slots: Vec<_> = m.media_slots().into_iter().filter(|s| s.info.extensions.contains(&ext)).collect();
         let pick = if self.shift { slots.get(1).or(slots.first()) } else { slots.first() };
         match pick.map(|s| s.name.clone()) {
@@ -769,6 +890,7 @@ impl WebApp {
             }
             Action::LoadMachine(r) => self.load(r),
             Action::OpenMachineDef => self.pick(Purpose::MachineDef, ".toml", false),
+            Action::InsertDialog(_) if self.media_locked() => {}
             Action::InsertDialog(slot) => {
                 let exts = self.m.as_ref().and_then(|m| m.media_slots().into_iter().find(|s| s.name == slot)).map(|s| s.info.extensions).unwrap_or_default();
                 let accept = exts.iter().map(|e| format!(".{}", e)).collect::<Vec<_>>().join(",");
@@ -779,6 +901,18 @@ impl WebApp {
                 let inbox = self.inbox.clone();
                 spawn(async move {
                     let d = glue::db_get(&key).await;
+                    inbox.borrow_mut().push(Done::LibraryFile(slot, name, d));
+                });
+            }
+            Action::InsertServer(slot, folder, name) => {
+                // a file of the same name kept in the browser comes first
+                let machine = self.machine_name();
+                let inbox = self.inbox.clone();
+                spawn(async move {
+                    let d = match glue::db_get(&media_key(&machine, &name)).await {
+                        Some(d) => Some(d),
+                        None => glue::fetch_bytes(&loader::data_url(&machine, &format!("{}/{}", folder, name))).await,
+                    };
                     inbox.borrow_mut().push(Done::LibraryFile(slot, name, d));
                 });
             }
@@ -796,6 +930,7 @@ impl WebApp {
                     self.notify(format!("{} → {}", slot, n));
                 }
             }
+            Action::Download(_) if self.download_locked() => {}
             Action::Download(slot) => {
                 let Some(m) = &self.m else { return };
                 match m.save_media(&slot) {
@@ -881,6 +1016,7 @@ impl WebApp {
                     self.soft_keys(ev);
                 }
             }
+            Action::AddRoms | Action::ReplaceRoms if self.roms_locked() => {}
             Action::AddRoms => {
                 self.pick(Purpose::Roms, "", true);
             }
@@ -938,6 +1074,21 @@ impl WebApp {
             Done::LibraryFile(slot, name, Some(d)) => self.insert_data(&slot, &name, d, false),
             Done::LibraryFile(_, name, None) => self.notify(format!("{}: {}", name, t("見つかりません", "not found"))),
             Done::Library(v) => self.library = v,
+            Done::ServerMedia(machine, sm, pre) => {
+                if self.machine_name() == machine {
+                    self.server = sm;
+                    self.server_ready = true;
+                    if !pre.is_empty() {
+                        for (slot, name, d) in pre {
+                            self.insert_data(&slot, &name, d, false);
+                        }
+                        // start again with them in
+                        if let Some(m) = &mut self.m {
+                            m.reset();
+                        }
+                    }
+                }
+            }
             Done::UserMachines(v) => self.user_machines = v,
             Done::RomsStored(n) => {
                 if n > 0 {
@@ -1712,6 +1863,10 @@ impl WebApp {
     fn rom_buttons(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         let machine = self.rom_machine();
         // one button per line: a row would not stay centred on the start screen
+        if self.roms_locked() {
+            ui.small(t("このサイトでは、サーバーにある ROM だけを使います。", "This site uses only the ROMs it provides."));
+            return;
+        }
         let stored = self.roms.iter().any(|r| r.src == RomSrc::Browser);
         if ui.button(t("ROM ファイルを追加…", "Add ROM files…")).clicked() {
             acts.push(Action::AddRoms);
@@ -1777,9 +1932,8 @@ impl WebApp {
             }
             Panel::Machines => {
                 title(ui, t("機種の選択", "Machine"));
-                for (f, name) in self.site.machines() {
-                    let r = MachineRef::Builtin(f.to_string());
-                    if pick(ui, self.mref == r, &name).clicked() {
+                for (r, name) in Self::menu_of(&self.site, &self.site_defs) {
+                    if pick(ui, self.mref.key() == r.key(), &name).clicked() {
                         acts.push(Action::LoadMachine(r));
                         *nav = Some(None);
                     }
@@ -1828,9 +1982,12 @@ impl WebApp {
                 title(ui, &slot_label(slots, name));
                 ui.label(if st.loaded { format!("{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }) } else { t("(空)", "(empty)").to_string() });
                 let s = name.clone();
-                let stored = self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n))).count();
+                let folder = server_folder(sl.info.kind);
+                let stored = self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n)) && self.stored_ok(folder, n)).count();
+                let served = self.server.in_folder(folder).filter(|n| sl.info.extensions.contains(&ext_of(n))).count();
+                let locked = self.media_locked();
                 ui.columns(2, |c| {
-                    if big(&mut c[0], t("開く…", "Open…")).clicked() {
+                    if c[0].add_enabled_ui(!locked, |ui| big(ui, t("開く…", "Open…"))).inner.clicked() {
                         acts.push(Action::InsertDialog(s.clone()));
                         *nav = Some(None);
                     }
@@ -1838,6 +1995,9 @@ impl WebApp {
                         *nav = Some(Some(Panel::Stored(s.clone())));
                     }
                 });
+                if served > 0 && big(ui, format!("{} ({})  ▶", t("サーバー", "On the site"), served)).clicked() {
+                    *nav = Some(Some(Panel::Server(s.clone())));
+                }
                 ui.separator();
                 match sl.info.kind {
                     MediaKind::Tape => {
@@ -1881,7 +2041,7 @@ impl WebApp {
                         if c[0].add_enabled_ui(st.modified, |ui| big(ui, t("ブラウザ内に保存", "Save in browser"))).inner.clicked() {
                             acts.push(Action::Save(s.clone()));
                         }
-                        if big(&mut c[1], t("ダウンロード", "Download")).clicked() {
+                        if c[1].add_enabled_ui(!self.download_locked(), |ui| big(ui, t("ダウンロード", "Download"))).inner.clicked() {
                             acts.push(Action::Download(s.clone()));
                         }
                     });
@@ -1890,13 +2050,30 @@ impl WebApp {
                     }
                 });
             }
+            Panel::Server(name) => {
+                let Some(sl) = slots.iter().find(|x| x.name == *name) else {
+                    *nav = Some(Some(Panel::Media));
+                    return;
+                };
+                title(ui, &format!("{} — {}", slot_label(slots, name), t("サーバー", "on the site")));
+                let folder = server_folder(sl.info.kind);
+                for n in self.server.in_folder(folder).filter(|n| sl.info.extensions.contains(&ext_of(n))) {
+                    // a file of the same name kept in the browser is the one used
+                    let label = if self.library.iter().any(|l| l == n) { format!("{}  {}", n, t("(ブラウザ内)", "(stored)")) } else { n.to_string() };
+                    if big(ui, label).clicked() {
+                        acts.push(Action::InsertServer(name.clone(), folder.to_string(), n.to_string()));
+                        *nav = Some(None);
+                    }
+                }
+            }
             Panel::Stored(name) => {
                 let Some(sl) = slots.iter().find(|x| x.name == *name) else {
                     *nav = Some(Some(Panel::Media));
                     return;
                 };
                 title(ui, &format!("{} — {}", slot_label(slots, name), t("ブラウザ内", "stored")));
-                for n in self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n))) {
+                let folder = server_folder(sl.info.kind);
+                for n in self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n)) && self.stored_ok(folder, n)) {
                     if big(ui, n).clicked() {
                         acts.push(Action::InsertLibrary(name.clone(), n.clone()));
                         *nav = Some(None);
