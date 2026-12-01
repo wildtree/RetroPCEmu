@@ -212,6 +212,23 @@ fn ym2151_plays_a440() {
 }
 
 #[test]
+fn ym2151_is_busy_after_a_data_write() {
+    let mut m = machine();
+    assert_eq!(m.io_read("io", 0x0701).unwrap() & 0x80, 0);
+    // an address write does not make it busy
+    m.io_write("io", 0x0700, 0x20);
+    assert_eq!(m.io_read("io", 0x0701).unwrap() & 0x80, 0);
+    // a data write: busy for 64 clocks of 4MHz (16us), on both status ports
+    m.io_write("io", 0x0701, 0xC7);
+    assert_eq!(m.io_read("io", 0x0701).unwrap() & 0x80, 0x80);
+    assert_eq!(m.io_read("io", 0x0700).unwrap() & 0x80, 0x80);
+    m.run_for(15 * US);
+    assert_eq!(m.io_read("io", 0x0701).unwrap() & 0x80, 0x80);
+    m.run_for(2 * US);
+    assert_eq!(m.io_read("io", 0x0701).unwrap() & 0x80, 0);
+}
+
+#[test]
 fn ctc_timer_interrupts_through_the_daisy_chain() {
     let mut m = machine();
     m.io_write("io", 0x0704, 0x10); // vector 10h

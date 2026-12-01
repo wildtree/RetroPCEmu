@@ -3,7 +3,9 @@
 //! stereo output. The operators and envelopes are the OPN ones (`ym2203`); the
 //! pitch, detune, LFO and noise follow ymfm's OPM (BSD-3-Clause, Aaron Giles).
 //!
-//! regs:    0 = address (w) / status (r), 1 = data (w) / status (r)
+//! regs:    0 = address (w) / status (r), 1 = data (w) / status (r); status bit 7
+//!          (busy) is set for 64 chip clocks after a data write (ymfm's OPM),
+//!          bits 1-0 are the timer flags
 //! inputs:  connected (default 1; 0: the board is absent, reads FFh, writes ignored)
 //! outputs: irq (timer A / B flags), ct (register 1Bh bits 7-6)
 //! params:  volume; the clock domain is the chip clock (sample rate clock / 64)
@@ -77,8 +79,13 @@ pub struct Ym2151 {
     noise_count: u32,
     noise_state: bool,
     status: u8,
+    /// busy (status bit 7) until then
+    busy_end: Time,
     volume: f32,
 }
+
+/// Chip clocks the chip is busy after a data write.
+const BUSY_CLOCKS: u64 = 64;
 
 const EV_TA: u32 = 0;
 const EV_TB: u32 = 1;
@@ -106,6 +113,7 @@ impl Ym2151 {
             noise_count: 0,
             noise_state: false,
             status: 0,
+            busy_end: 0,
             volume: bc.float("fm_volume", 1.0) as f32,
         })
     }
@@ -425,6 +433,7 @@ impl Device for Ym2151 {
             self.update_pitch(c, 0);
         }
         self.status = 0;
+        self.busy_end = 0;
         self.lfo_counter = 0;
         ctx.cancel(self.id, EV_TA);
         ctx.cancel(self.id, EV_TB);
@@ -437,7 +446,8 @@ impl Device for Ym2151 {
         if ctx.signal(self.connected) == 0 {
             return 0xFF;
         }
-        self.status & 3
+        let busy = if ctx.now() < self.busy_end { 0x80 } else { 0 };
+        busy | (self.status & 3)
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
         if ctx.signal(self.connected) == 0 {
@@ -449,6 +459,7 @@ impl Device for Ym2151 {
             let now = ctx.now();
             self.render(now, ctx);
             self.write_reg(self.addr, v, ctx);
+            self.busy_end = now + ctx.clock_freq(self.clock).cycles_to_time(BUSY_CLOCKS);
         }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
