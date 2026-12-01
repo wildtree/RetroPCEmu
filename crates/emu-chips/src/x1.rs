@@ -10,7 +10,7 @@
 use emu_core::host::{key_code, Layer, OPAQUE};
 use emu_core::io::IO_HOOK;
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, Time, MS, SEC, US};
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, Time, MS, SEC, US};
 use std::collections::{HashMap, VecDeque};
 
 // ====================================================================== x1_sub
@@ -66,6 +66,25 @@ fn kana_of(code: u8, shift: bool) -> Option<u8> {
     Some(k)
 }
 
+/// Kana of the X1turbo keyboard's B mode (the 50-on layout; the CSCP's tables), by
+/// unshifted code: (kana, kana with SHIFT).
+fn kana_b_of(code: u8, shift: bool) -> Option<u8> {
+    #[rustfmt::skip]
+    let t: &[(u8, u8, u8)] = &[
+        (0x30,0xC9,0),(0x31,0xB1,0xA7),(0x32,0xB2,0xA8),(0x33,0xB3,0xA9),(0x34,0xB4,0xAA),(0x35,0xB5,0xAB),(0x36,0xC5,0),
+        (0x37,0xC6,0),(0x38,0xC7,0),(0x39,0xC8,0),
+        (0x41,0xBB,0),(0x42,0xC4,0),(0x43,0xC2,0xAF),(0x44,0xBD,0),(0x45,0xB8,0),(0x46,0xBE,0),(0x47,0xBF,0),(0x48,0xCF,0),
+        (0x49,0xCC,0),(0x4A,0xD0,0),(0x4B,0xD1,0),(0x4C,0xD2,0),(0x4D,0xD5,0xAD),(0x4E,0xD4,0xAC),(0x4F,0xCD,0),(0x50,0xCE,0),
+        (0x51,0xB6,0),(0x52,0xB9,0),(0x53,0xBC,0),(0x54,0xBA,0),(0x55,0xCB,0),(0x56,0xC3,0),(0x57,0xB7,0),(0x58,0xC1,0),
+        (0x59,0xCA,0),(0x5A,0xC0,0),
+        (0x3A,0xDE,0xB0),(0x3B,0xD3,0),(0x2C,0xD6,0xAE),(0x2D,0xD7,0),(0x2E,0xDC,0xA4),(0x2F,0xA6,0xA1),(0x40,0xDA,0),
+        (0x5B,0xDB,0xA2),(0x5C,0xD9,0x20),(0x5D,0xDF,0xA3),(0x5E,0xD8,0),(0x5F,0xDD,0xA5),
+    ];
+    let e = t.iter().find(|e| e.0 == code)?;
+    let k = if shift && e.2 != 0 { e.2 } else { e.1 };
+    Some(k)
+}
+
 fn host_keys() -> HashMap<KeyCode, XKey> {
     let mut m = HashMap::new();
     let mut put = |name: &str, k: XKey| {
@@ -110,6 +129,9 @@ fn host_keys() -> HashMap<KeyCode, XKey> {
         ("ArrowDown", 0x1F),
         ("Home", 0x0B),
         ("End", 0x0C),
+        ("PageUp", 0x0E),
+        ("PageDown", 0x0F),
+        ("Convert", 0xE8),
     ] {
         put(n, XKey::Fixed(c));
     }
@@ -157,7 +179,10 @@ fn host_keys() -> HashMap<KeyCode, XKey> {
 ///          sample, MSB first; or the same after a "TAPE" header). Recording writes
 ///          the first kind at 48kHz.
 ///
-/// params:  keymap (file, see machines/x1_keymap.toml; default: the same table built in)
+/// params:  keymap (file, see machines/x1_keymap.toml; default: the same table built in),
+///          turbo (the X1turbo's sub CPU: E3h answers only in the keyboard's B mode,
+///          E6h gives the modifiers as they are now)
+/// inputs:  mode_b (turbo: 1 = the keyboard's B mode: game keys, the 50-on kana layout)
 ///
 /// Keys: the X1's JIS keyboard by position; ALT = GRAPH, right ALT / KANA key = カナ,
 /// F1-F5, PAUSE / F10 = BREAK. In character input mode the host's characters are
@@ -181,6 +206,8 @@ pub struct X1Sub {
     resp: VecDeque<u8>,
     // ---- keyboard
     keys: HashMap<KeyCode, XKey>,
+    turbo: bool,
+    mode_b: SigId,
     vector: u8,
     intr: bool,
     fifo: VecDeque<u16>,
@@ -321,6 +348,8 @@ impl X1Sub {
             want: 0,
             resp: VecDeque::new(),
             keys,
+            turbo: bc.bool("turbo", false),
+            mode_b: bc.input("mode_b", 0),
             vector: 0,
             intr: false,
             fifo: VecDeque::new(),
@@ -364,9 +393,10 @@ impl X1Sub {
     }
 
     /// The code a character key gives with the current modifiers.
-    fn translate(&self, base: u8) -> u8 {
+    fn translate(&self, base: u8, ctx: &Ctx) -> u8 {
         if self.kana {
-            if let Some(k) = kana_of(base, self.shift) {
+            let k = if self.turbo && ctx.signal(self.mode_b) != 0 { kana_b_of(base, self.shift) } else { kana_of(base, self.shift) };
+            if let Some(k) = k {
                 return k;
             }
         }
@@ -445,6 +475,10 @@ impl X1Sub {
         } else if let Some(e) = self.fifo.pop_front() {
             self.keydata = [e as u8, (e >> 8) as u8];
         }
+        if self.turbo {
+            // the turbo reports the modifiers as they are now
+            self.keydata[0] = (self.keydata[0] & !0x1F) | (self.flags() & 0x1F);
+        }
         self.resp.extend(self.keydata);
     }
 
@@ -473,6 +507,8 @@ impl X1Sub {
                 let n = (self.cmd - 0xD8) as usize;
                 self.resp.extend(self.timers[n]);
             }
+            // game keys: on the turbo only in the keyboard's B mode
+            0xE3 if self.turbo && ctx.signal(self.mode_b) == 0 => self.resp.extend([0, 0, 0]),
             0xE3 => self.resp.extend(self.game_keys()),
             0xE4 => {
                 self.vector = p[0];
@@ -853,7 +889,7 @@ impl Device for X1Sub {
             }
             _ if !down => self.key_up(key, ctx),
             XKey::Char(base) => {
-                let c = self.translate(base);
+                let c = self.translate(base, ctx);
                 self.key_down(key, c, false, true, ctx);
             }
             XKey::Fixed(c) => self.key_down(key, c, false, true, ctx),
@@ -1030,17 +1066,25 @@ fn rgb8(c: u32) -> u32 {
 ///          turbo: also 1FB0h-1FEFh);
 ///          IO_HOOK | address: the simultaneous graphics write (see `dam`)
 /// params:  font (the 2KB CG ROM)
-///          turbo = true (X1turbo):
-///            * 1FD0h (write): bits 1-0 = 11 the 400-line mode (24kHz, one raster per
-///              line; graphics: even rasters from page 0, odd ones from page 1),
-///              bit 0 alone 24kHz timing, bit 2 the 8x16 ANK font (`ank16`), bit 3
-///              the graphic page shown, bit 4 the page the CPU reaches at 4000h-FFFFh
-///              (two 48KB pages; `gvram_pages = 1` for a model without the second)
+///          turbo = true (X1turbo), after the CSCP's X1turbo:
+///            * a frame of more than 400 rasters (24kHz, set in the CRTC) is drawn
+///              one raster a line (400 lines), otherwise each raster twice
+///            * 1FD0h: bit 0 the 24kHz dot clock (1.5 times), bit 2 16-raster
+///              characters (the 8x16 font, `ank16`; graphics in 16 bands of 1KB),
+///              bit 1 = 0 in 400 lines: even rasters from graphic page 0, odd ones
+///              from page 1; otherwise bit 3 the page shown; bit 4 the page the CPU
+///              reaches at 4000h-FFFFh (two 48KB pages; `gvram_pages = 1` for a model
+///              without the second); bit 5 the high-speed PCG mode: PCG / CG accesses
+///              take the character at text address 7FFh, 3FFh, 5FFh or 1FFh (the first
+///              with the PCG attribute; for the CG, the first without) and the line from
+///              the port address (bits 3-1; bits 3-0 for 16-line glyphs), and the CPU
+///              waits for the blank (`cpu`, `clock`); bit 7 KSEN: underlines, no graphics
 ///            * 1FE0h: black clip (bit 3 + bits 2-0: that text colour is black;
 ///              bit 4 / 5: graphic colour 0 / 1 is black)
-///            * 3800h-3FFFh kanji VRAM: bit 7 the cell is kanji (code = text byte +
-///              bits 3-0 * 256, from `kanji`, FNT1616.X1), bit 6 its right half,
-///              bit 5 underline
+///            * 3800h-3FFFh kanji VRAM: bit 7 the cell is kanji (bits 4-0 and the text
+///              byte: the kanji ROM code, `kanji` = FNT1616.X1), bit 6 its right half,
+///              bit 5 underline (in KSEN mode, in graphic colour 1); with the PCG
+///              attribute, bit 7 or 4 makes two PCG characters one 16-line glyph
 ///          z = true (X1turbo Z): 1FB0h (bit 7: the analog palette), 1FB8h-1FBFh
 ///            text palette (--GGRRBB), 1FC0h-1FC5h (kept; 1FC5h bit 7 lets
 ///            1000h-12FFh reach the 4096-colour table: index = (address & FFh) << 4 |
@@ -1088,13 +1132,20 @@ pub struct X1Video {
     txt_pal: [u8; 8],
     /// 4096-colour table: (blue, red, green) levels 0-15
     pal4096: Vec<[u8; 3]>,
+    /// the CPU held in the high-speed PCG mode, and its clock
+    cpu: Option<(DevId, ClockId)>,
 }
 
 impl X1Video {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let turbo = bc.bool("turbo", false) || bc.bool("z", false);
         let pages = if turbo { bc.int("gvram_pages", 2).clamp(1, 2) as usize } else { 1 };
+        let cpu = match bc.device("cpu")? {
+            Some(d) => Some((d, bc.clock()?)),
+            None => None,
+        };
         Ok(X1Video {
+            cpu,
             turbo,
             z: bc.bool("z", false),
             kanji: bc.region_opt("kanji")?,
@@ -1139,9 +1190,14 @@ impl X1Video {
         ((self.crtc[12] as u32 & 0x3F) << 8) | self.crtc[13] as u32
     }
 
-    /// The 400-line mode (turbo): one raster per line.
-    fn v400(&self) -> bool {
-        self.turbo && self.scrn & 3 == 3
+    /// High resolution (turbo): a frame of more than 400 rasters, one per line.
+    fn hireso(&self) -> bool {
+        let total = ((self.crtc[4] as u32 & 0x7F) + 1) * self.rasters() + (self.crtc[5] as u32 & 0x1F);
+        self.turbo && total > 400
+    }
+    /// 1FD0h bits 2 / 0: 16-raster characters
+    fn font16(&self) -> bool {
+        self.turbo && self.scrn & 5 != 0
     }
     /// Where the CPU's / the display's graphic page starts.
     fn cpu_page(&self) -> usize {
@@ -1210,8 +1266,86 @@ impl X1Video {
         let htotal = self.crtc[0] as u64 + 1;
         let h = ((t % lt) * htotal / lt) as u32;
         let r = self.rasters();
-        let addr = (self.start() + h + self.cols() * (line / r)) & 0x7FF;
-        (self.text[addr as usize] as usize, ((line % r) & 7) as usize)
+        let addr = ((self.start() + h + self.cols() * (line / r)) & 0x7FF) as usize;
+        let mut code = self.text[addr] as usize;
+        let mut l = line % r;
+        if self.turbo {
+            // a kanji cell: its two PCG characters by raster; 16-raster characters
+            if self.kv[addr] & 0x80 != 0 {
+                code = (code & 0xFE) | (l as usize & 1);
+            }
+            if self.font16() {
+                l >>= 1;
+            }
+        }
+        (code, (l & 7) as usize)
+    }
+
+    /// The high-speed PCG mode (turbo, 1FD0h bit 5).
+    fn fast_pcg(&self) -> bool {
+        self.turbo && self.scrn & 0x20 != 0
+    }
+
+    /// The text cell the high-speed mode reaches: the first of 7FFh, 3FFh, 5FFh, 1FFh
+    /// whose PCG attribute is `pcg` (3FFh if none).
+    fn fast_cell(&self, pcg: bool) -> usize {
+        [0x7FF, 0x3FF, 0x5FF, 0x1FF].into_iter().find(|&a| (self.attr[a] & 0x20 != 0) == pcg).unwrap_or(0x3FF)
+    }
+
+    /// The PCG character and line an access to `port` (15xxh-17xxh) reaches.
+    fn pcg_target(&self, port: u32, ctx: &mut Ctx) -> (usize, usize) {
+        if self.fast_pcg() {
+            self.wait_blank(ctx);
+            let a = self.fast_cell(true);
+            let mut code = self.text[a] as usize;
+            if self.kv[a] & 0x90 != 0 {
+                code = (code & 0xFE) + (port as usize & 1);
+            }
+            (code, (port as usize >> 1) & 7)
+        } else {
+            self.beam_cell(ctx)
+        }
+    }
+
+    /// A read of the CG ROM window (14xxh).
+    fn cg_read(&self, port: u32, ctx: &mut Ctx) -> u8 {
+        if !self.fast_pcg() {
+            let (code, line) = self.beam_cell(ctx);
+            return ctx.w.mem.region(self.font).get(code * 8 + line).copied().unwrap_or(0xFF);
+        }
+        self.wait_blank(ctx);
+        let a = self.fast_cell(false);
+        let (code, kv) = (self.text[a] as usize, self.kv[a]);
+        let row = port as usize & 15;
+        let mem = &ctx.w.mem;
+        if kv & 0x80 != 0 {
+            match x1t_kanji_locate((kv as u16 & 0x1F) << 8 | code as u16) {
+                (true, off) => self.ank16.and_then(|r| mem.region(r).get(off + row).copied()).unwrap_or(0),
+                (false, usize::MAX) => 0,
+                (false, off) => self.kanji.and_then(|r| mem.region(r).get(off + row * 2 + (kv >> 6 & 1) as usize).copied()).unwrap_or(0),
+            }
+        } else if self.scrn & 0x40 != 0 {
+            self.ank16.and_then(|r| mem.region(r).get(code * 16 + row).copied()).unwrap_or(0)
+        } else {
+            mem.region(self.font).get(code * 8 + ((port as usize >> 1) & 7)).copied().unwrap_or(0)
+        }
+    }
+
+    /// Hold the CPU until the beam leaves the displayed part of the line.
+    fn wait_blank(&self, ctx: &mut Ctx) {
+        let Some((cpu, clock)) = self.cpu else { return };
+        let t = ctx.now().saturating_sub(self.frame_start);
+        let lt = self.line_time.max(1);
+        let line = (t / lt) as u32;
+        if line >= (self.crtc[6] as u32 & 0x7F) * self.rasters() {
+            return;
+        }
+        let disp_end = lt * self.cols() as u64 / (self.crtc[0] as u64 + 1);
+        let pos = t % lt;
+        if pos < disp_end {
+            let cycles = ctx.clock_freq(clock).time_to_cycles_ceil(disp_end - pos);
+            ctx.stall_cpu(cpu, cycles);
+        }
     }
 
     fn gv_write(&mut self, port: u32, v: u8) {
@@ -1292,12 +1426,9 @@ impl Device for X1Video {
             return 0xFF;
         }
         match reg {
-            0x1400..=0x14FF => {
-                let (code, line) = self.beam_cell(ctx);
-                ctx.w.mem.region(self.font).get(code * 8 + line).copied().unwrap_or(0xFF)
-            }
+            0x1400..=0x14FF => self.cg_read(reg, ctx),
             0x1500..=0x17FF => {
-                let (code, line) = self.beam_cell(ctx);
+                let (code, line) = self.pcg_target(reg, ctx);
                 self.pcg[((reg as usize >> 8) - 0x15) * 0x800 + code * 8 + line]
             }
             0x2000..=0x2FFF => self.attr[reg as usize & 0x7FF],
@@ -1327,7 +1458,7 @@ impl Device for X1Video {
             0x3800..=0x3FFF if self.turbo => self.kv[reg as usize & 0x7FF] = v,
             0x1300..=0x13FF => self.pri = v,
             0x1500..=0x17FF => {
-                let (code, line) = self.beam_cell(ctx);
+                let (code, line) = self.pcg_target(reg, ctx);
                 self.pcg[((reg as usize >> 8) - 0x15) * 0x800 + code * 8 + line] = v;
             }
             0x1800..=0x18FF => {
@@ -1374,14 +1505,18 @@ impl Device for X1Video {
         let start = self.start() as usize;
         let cw = if cols <= 40 { 16 } else { 8 };
         let blink_off = (self.frames / 32) % 2 == 1;
-        // 400-line mode: one raster per output line; otherwise each is drawn twice
-        let v400 = self.v400();
-        let (lines, rep) = if v400 { (400, 1) } else { (200, 2) };
-        let disp = self.disp_page();
-        let big_ank = self.turbo && self.scrn & 4 != 0 && ank16.is_some();
-        let clip = self.turbo && self.blackclip & 8 != 0;
+        let turbo = self.turbo;
+        // high resolution: one raster per output line; otherwise each is drawn twice
+        let hireso = self.hireso();
+        let (lines, rep) = if hireso { (400, 1) } else { (200, 2) };
+        let scrn = self.scrn as usize;
+        let font16 = self.font16();
+        // KSEN: rasters from 16 (8) blank, 18 (9) the underline, no graphics
+        let ksen = turbo && scrn & 0x80 != 0;
+        let (ul_start, ul_raster) = if font16 { (16, 18) } else { (8, 9) };
+        let clip = turbo && self.blackclip & 8 != 0;
         let gcol: [u32; 8] = std::array::from_fn(|k| {
-            let black = self.turbo && ((k == 0 && self.blackclip & 0x10 != 0) || (k == 1 && self.blackclip & 0x20 != 0));
+            let black = turbo && ((k == 0 && self.blackclip & 0x10 != 0) || (k == 1 && self.blackclip & 0x20 != 0));
             if black {
                 OPAQUE
             } else {
@@ -1406,58 +1541,97 @@ impl Device for X1Video {
                 let cell = (start + row * cols + col) & 0x7FF;
                 let code = self.text[cell] as usize;
                 let at = self.attr[cell];
-                let kv = if self.turbo { self.kv[cell] } else { 0 };
-                let is_kanji = kv & 0x80 != 0;
+                let kv = if turbo { self.kv[cell] } else { 0 };
                 let wide = at & 0x80 != 0 && col + 1 < cols;
-                let tall = at & 0x40 != 0 && !is_kanji;
+                let tall = at & 0x40 != 0 && kv & 0x80 == 0;
                 if tall {
                     next_lower[col] = !lower[col];
                 }
                 let colour = (at & 7) as u32;
                 let span = if wide { 2 } else { 1 };
-                // the glyph's height: kanji and the 8x16 ANK font 16, CG / PCG 8
-                let h = if is_kanji || (big_ank && at & 0x20 == 0) { 16 } else { 8 };
-                // turbo: a cell twice the glyph's height draws each glyph row twice
-                let scale = if self.turbo && r >= 2 * h { 2 } else { 1 };
+                // turbo: the glyph's height, and how rasters map to its rows (1: two
+                // rasters a row, -1: every other row)
+                let pcg = at & 0x20 != 0;
+                let gaiji = turbo && pcg && kv & 0x90 != 0;
+                let is_kanji = turbo && !pcg && kv & 0x80 != 0;
+                let big_ank = turbo && !pcg && !is_kanji && font16;
+                let h = if gaiji || is_kanji || big_ank { 16 } else { 8 };
+                let shift: i32 = if h == 16 {
+                    match scrn & 5 {
+                        5 => 1,
+                        0 => -1,
+                        _ => 0,
+                    }
+                } else if turbo && pcg && scrn & 1 != 0 {
+                    1
+                } else {
+                    0
+                };
+                let kanji_at = if is_kanji { x1t_kanji_locate((kv as u16 & 0x1F) << 8 | code as u16) } else { (false, usize::MAX) };
                 for yi in 0..r {
                     let y = y0 + yi;
                     if y >= lines {
                         break;
                     }
-                    let gl = if tall { yi / 2 + if lower[col] { r / 2 } else { 0 } } else { yi } / scale;
-                    let (tb, tr, tg) = if is_kanji && kv & 0x20 != 0 && yi == r - 1 {
-                        (0xFF, 0xFF, 0xFF)
-                    } else if gl >= h {
+                    let raster = if tall { yi / 2 + if lower[col] { r / 2 } else { 0 } } else { yi };
+                    let underline = ksen && yi == ul_raster && kv & 0x20 != 0;
+                    let (tb, tr, tg) = if !turbo {
+                        // the X1: 8 rows, the rest of a taller cell blank
+                        if raster >= 8 {
+                            (0, 0, 0)
+                        } else if pcg {
+                            let i = code * 8 + raster;
+                            (self.pcg[i], self.pcg[0x800 + i], self.pcg[0x1000 + i])
+                        } else {
+                            let b = font.get(code * 8 + raster).copied().unwrap_or(0);
+                            (b, b, b)
+                        }
+                    } else if ksen && yi >= ul_start {
                         (0, 0, 0)
-                    } else if is_kanji {
-                        let c = (kv as u32 & 15) << 8 | code as u32;
-                        let b = match kanji_locate(c << 4) {
-                            (true, off) => ank16.and_then(|a| a.get(off + gl).copied()).unwrap_or(0),
-                            (false, usize::MAX) => 0,
-                            (false, off) => kanji.and_then(|k| k.get(off + gl * 2 + (kv >> 6 & 1) as usize).copied()).unwrap_or(0),
-                        };
-                        (b, b, b)
-                    } else if at & 0x20 != 0 {
-                        let i = code * 8 + gl;
-                        (self.pcg[i], self.pcg[0x800 + i], self.pcg[0x1000 + i])
-                    } else if h == 16 {
-                        let b = ank16.and_then(|a| a.get(code * 16 + gl).copied()).unwrap_or(0);
-                        (b, b, b)
                     } else {
-                        let b = font.get(code * 8 + gl).copied().unwrap_or(0);
-                        (b, b, b)
+                        let line = match shift {
+                            1 => raster >> 1,
+                            -1 => raster << 1 | if tall { yi & 1 } else { 0 },
+                            _ => raster,
+                        } % h;
+                        if gaiji {
+                            // two PCG characters, alternating by row
+                            let i = ((code & 0xFE) | (line & 1)) * 8 + (line >> 1);
+                            (self.pcg[i], self.pcg[0x800 + i], self.pcg[0x1000 + i])
+                        } else if pcg {
+                            let i = code * 8 + line;
+                            (self.pcg[i], self.pcg[0x800 + i], self.pcg[0x1000 + i])
+                        } else {
+                            let b = if is_kanji {
+                                match kanji_at {
+                                    (true, off) => ank16.and_then(|a| a.get(off + line).copied()).unwrap_or(0),
+                                    (false, usize::MAX) => 0,
+                                    (false, off) => kanji.and_then(|k| k.get(off + line * 2 + (kv >> 6 & 1) as usize).copied()).unwrap_or(0),
+                                }
+                            } else if big_ank {
+                                ank16.and_then(|a| a.get(code * 16 + line).copied()).unwrap_or(0)
+                            } else {
+                                font.get(code * 8 + line).copied().unwrap_or(0)
+                            };
+                            (b, b, b)
+                        }
                     };
-                    // graphics: 8 bands of 2KB by raster; in 400 lines two rasters a
-                    // band, even ones from page 0 and odd ones from page 1
-                    let (page, band) = if v400 {
-                        (if self.pages == 2 { (yi & 1) * 0xC000 } else { disp }, (yi >> 1) & 7)
+                    // graphics: 8 bands of 2KB (16 of 1KB with 1FD0h bit 2) by raster;
+                    // in high resolution two rasters a band, and without 1FD0h bit 1
+                    // even ones from page 0 and odd ones from page 1
+                    let ll = if hireso { yi >> 1 } else { yi };
+                    let page = if self.pages < 2 {
+                        0
+                    } else if hireso && scrn & 2 == 0 {
+                        (yi & 1) * 0xC000
                     } else {
-                        (disp, yi & 7)
+                        self.disp_page()
                     };
+                    let band = if turbo && scrn & 4 != 0 { 0x400 * (ll & 15) } else { 0x800 * (ll & 7) };
                     for k in 0..span {
                         let gcell = (start + row * cols + col + k) & 0x7FF;
-                        let ga = page + ((gcell + band * 0x800) & 0x3FFF);
-                        let (gb, gr, gg) = (self.gv[ga], self.gv[0x4000 + ga], self.gv[0x8000 + ga]);
+                        let ga = page + ((band | gcell) & 0x3FFF);
+                        let (gb, gr, gg) = if ksen { (0, 0, 0) } else { (self.gv[ga], self.gv[0x4000 + ga], self.gv[0x8000 + ga]) };
                         for xi in 0..8 {
                             // text pixel (a wide character spreads its 8 dots over 2 cells)
                             let tx = if wide { (k * 8 + xi) / 2 } else { xi };
@@ -1471,7 +1645,12 @@ impl Device for X1Video {
                                 tp = 0;
                             }
                             let gm = 0x80 >> xi;
-                            let gp = ((gb & gm != 0) as u32) | ((gr & gm != 0) as u32) << 1 | ((gg & gm != 0) as u32) << 2;
+                            let mut gp = ((gb & gm != 0) as u32) | ((gr & gm != 0) as u32) << 1 | ((gg & gm != 0) as u32) << 2;
+                            if underline {
+                                // the underline shows graphic colour 1
+                                tp = 0;
+                                gp = 1;
+                            }
                             let c = if tp != 0 && self.pri & (1 << gp) == 0 { tcol[tp as usize] } else { gcol[gp as usize] };
                             let x = ((col + k) * 8 + xi) * cw / 8;
                             if x + cw / 8 > 640 {
@@ -1563,7 +1742,45 @@ fn jis2sjis(jis: u16) -> u16 {
 /// ROM, byte offset). In FNT1616.X1 a glyph is 16 rows of (left byte, right byte);
 /// usize::MAX: no glyph.
 fn kanji_locate(adr: u32) -> (bool, usize) {
-    let sjis = jis2sjis(adr2jis(adr));
+    sjis_locate(jis2sjis(adr2jis(adr)))
+}
+
+/// The X1turbo's kanji VRAM code (bits 4-0 of the kanji VRAM byte, then the text
+/// byte) as JIS (after the CSCP's adr2knj_x1t).
+fn x1t_jis(code: u16) -> u16 {
+    let rh = (code >> 8) & 0x1F;
+    let rl = code & 0xFF;
+    if rl == 0 && rh == 0 {
+        return 0;
+    }
+    let mut j2 = rl & 0x1F;
+    let mut j1 = (rl >> 5) & 7;
+    if !(0x04..=0x1C).contains(&rh) {
+        // rows 21h-27h, 70h-77h
+        j1 |= if rh < 0x04 { 0x20 } else { 0x70 };
+        match rh & 3 {
+            0 => j2 |= 0x20,
+            1 => j2 |= 0x60,
+            2 => j2 |= 0x40,
+            _ => return 0,
+        }
+    } else {
+        j1 |= (((rh >> 1) + 7) / 3) * 0x10;
+        j1 |= (rh & 1) * 8;
+        j2 |= ((((rh >> 1) + 1) % 3) + 1) * 0x20;
+    }
+    (j1 << 8) | j2
+}
+
+/// The glyph of an X1turbo kanji VRAM code: (in the 8x16 ANK ROM, byte offset).
+fn x1t_kanji_locate(code: u16) -> (bool, usize) {
+    match x1t_jis(code) {
+        0 => (true, 0),
+        jis => sjis_locate(jis2sjis(jis)),
+    }
+}
+
+fn sjis_locate(sjis: u16) -> (bool, usize) {
     let s = sjis as usize;
     if s < 0x100 {
         return (true, s * 16);

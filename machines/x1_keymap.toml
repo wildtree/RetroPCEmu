@@ -66,6 +66,9 @@ ArrowUp = { fixed = 0x1E }
 ArrowDown = { fixed = 0x1F }
 Home = { fixed = 0x0B }   # HOME
 End = { fixed = 0x0C }   # CLR
+PageUp = { fixed = 0x0E }   # ROLL UP
+PageDown = { fixed = 0x0F }   # ROLL DOWN
+Convert = { fixed = 0xE8 }   # XFER
 Numpad0 = { ten = 0x30 }
 Numpad1 = { ten = 0x31 }
 Numpad2 = { ten = 0x32 }

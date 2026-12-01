@@ -2,7 +2,7 @@
 //! the EMM, the bank memory (0B00h, glue in the definition) and the screen's turbo
 //! and Z registers.
 
-use emu_modules::emu_core::{self, Machine, MemFs, MS};
+use emu_modules::emu_core::{self, Machine, MemFs, MS, US};
 
 const DEF: &str = r#"
 [machine]
@@ -106,6 +106,27 @@ slot_prefix = "fdd"
 io = { space = "io", base = 0x0FF8, count = 4 }
 inputs = { drive = "fdc_ctl[1:0]", side = "fdc_ctl[4]", motor = "fdc_ctl[7]" }
 outputs = { drq = "fdc_drq" }
+
+[[latch]]
+name = "kbmode"
+
+[[io]]
+space = "io"
+port = 0x0F01
+write = "kbmode"
+
+[[device]]
+name = "sub"
+type = "x1_sub"
+turbo = true
+io = { space = "io", base = 0x1900, count = 0x100, step = 0x100 }
+inputs = { mode_b = "kbmode" }
+outputs = { int = "sub_int", obf = "sub_obf", ibf = "sub_ibf" }
+
+[[io]]
+space = "io"
+port = 0x1A01
+read = "(sub_obf << 5) | (sub_ibf << 6)"
 
 [[device]]
 name = "sio"
@@ -352,10 +373,15 @@ fn turbo_kanji_vram_draws_kanji() {
     assert_eq!(pixel(&m, 7, 1), 0xFFFFFF);
     assert_eq!(pixel(&m, 8, 0), 0x000000);
     assert_eq!(pixel(&m, 12, 0), 0xFFFFFF);
-    // underline (bit 5) on the cell's last raster
+    // KSEN mode (1FD0h bit 7), 10 rasters a row: the underline (bit 5) on raster 9 in
+    // graphic colour 1 (blue with the default palette)
+    m.io_write("io", 0x1800, 9).unwrap();
+    m.io_write("io", 0x1801, 9).unwrap();
+    m.io_write("io", 0x1FD0, 0x80).unwrap();
     m.io_write("io", 0x3801, 0xE4).unwrap();
     m.run_for(40 * MS);
-    assert_eq!(pixel(&m, 8, 14), 0xFFFFFF);
+    assert_eq!(pixel(&m, 8, 18), 0x0000FF);
+    assert_eq!(pixel(&m, 0, 18), 0x000000);
 }
 
 #[test]
@@ -365,12 +391,12 @@ fn turbo_400_lines_take_odd_rasters_from_page_1() {
     for a in 0..0x800 {
         m.io_write("io", 0x2000 + a, 0x00).unwrap();
     }
-    // 16 rasters a row, 400-line mode, CPU on page 1
+    // 16 rasters a row: a frame of 32 x 16 + 6 rasters is high resolution; CPU on page 1
     m.io_write("io", 0x1800, 9).unwrap();
     m.io_write("io", 0x1801, 15).unwrap();
-    m.io_write("io", 0x1FD0, 0x13).unwrap();
+    m.io_write("io", 0x1FD0, 0x10).unwrap();
     m.io_write("io", 0x4000, 0xFF).unwrap(); // page 1, blue, band 0, cell 0
-    m.io_write("io", 0x1FD0, 0x03).unwrap();
+    m.io_write("io", 0x1FD0, 0x00).unwrap();
     m.io_write("io", 0x8000, 0xFF).unwrap(); // page 0, red, band 0, cell 0
     assert_eq!(m.io_read("io", 0x4000).unwrap(), 0x00);
     m.run_for(40 * MS);
@@ -378,6 +404,50 @@ fn turbo_400_lines_take_odd_rasters_from_page_1() {
     assert_eq!(pixel(&m, 0, 0), 0xFF0000);
     assert_eq!(pixel(&m, 0, 1), 0x0000FF);
     assert_eq!(pixel(&m, 0, 2), 0x000000);
+    // 1FD0h bit 1: no interleave, page 0 on every raster
+    m.io_write("io", 0x1FD0, 0x02).unwrap();
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 1), 0xFF0000);
+}
+
+#[test]
+fn turbo_high_speed_pcg_and_16_line_pcg() {
+    let mut m = machine();
+    clear_text(&mut m);
+    for a in 0..0x800 {
+        m.io_write("io", 0x2000 + a, 0x00).unwrap();
+    }
+    // the high-speed mode reaches the character at 7FFh (PCG attribute), line = port bits 3-1
+    m.io_write("io", 0x27FF, 0x20).unwrap();
+    m.io_write("io", 0x37FF, 0x41).unwrap();
+    m.io_write("io", 0x1FD0, 0x20).unwrap();
+    m.io_write("io", 0x1502, 0xAA).unwrap(); // blue, line 1
+    m.io_write("io", 0x1602, 0x55).unwrap(); // red, line 1
+    assert_eq!(m.io_read("io", 0x1502).unwrap(), 0xAA);
+    m.io_write("io", 0x1FD0, 0x00).unwrap();
+    // cell 0 shows PCG 41h: its line 1
+    m.io_write("io", 0x3000, 0x41).unwrap();
+    m.io_write("io", 0x2000, 0x27).unwrap();
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 2), 0x0000FF);
+    assert_eq!(pixel(&m, 1, 2), 0xFF0000);
+    // a 16-line PCG glyph (kanji VRAM bit 4): characters 40h / 41h by raster, written
+    // in the high-speed mode with port bit 0 choosing the odd one
+    m.io_write("io", 0x37FF, 0x40).unwrap();
+    m.io_write("io", 0x3FFF, 0x10).unwrap();
+    m.io_write("io", 0x1FD0, 0x24).unwrap();
+    m.io_write("io", 0x1500, 0xFF).unwrap(); // character 40h, line 0
+    m.io_write("io", 0x1501, 0x0F).unwrap(); // character 41h, line 0
+    m.io_write("io", 0x1FD0, 0x04).unwrap();
+    m.io_write("io", 0x3000, 0x40).unwrap();
+    m.io_write("io", 0x3800, 0x10).unwrap();
+    m.io_write("io", 0x1800, 9).unwrap();
+    m.io_write("io", 0x1801, 15).unwrap();
+    m.run_for(40 * MS);
+    // high resolution (one raster a line): raster 0 = 40h line 0, raster 1 = 41h line 0
+    assert_eq!(pixel(&m, 0, 0), 0x0000FF);
+    assert_eq!(pixel(&m, 0, 1), 0x000000);
+    assert_eq!(pixel(&m, 4, 1), 0x0000FF);
 }
 
 #[test]
@@ -429,4 +499,60 @@ fn dma_reads_a_floppy_sector_on_drq() {
     assert_eq!(got, (0..=255u8).collect::<Vec<_>>());
     // the command ended without lost data
     assert_eq!(m.io_read("io", 0x0FF8).unwrap() & 0x05, 0x00);
+}
+
+/// A command (and its parameters) to the sub CPU, then `n` bytes back.
+fn sub(m: &mut Machine, bytes: &[u8], n: usize) -> Vec<u8> {
+    for &b in bytes {
+        while m.io_read("io", 0x1A01).unwrap() & 0x40 != 0 {
+            m.run_for(10 * US);
+        }
+        m.io_write("io", 0x1900, b);
+        m.run_for(100 * US);
+    }
+    let mut out = vec![];
+    for _ in 0..n {
+        let mut t = 0;
+        while m.io_read("io", 0x1A01).unwrap() & 0x20 != 0 && t < 100 {
+            m.run_for(10 * US);
+            t += 1;
+        }
+        out.push(m.io_read("io", 0x1900).unwrap());
+    }
+    out
+}
+
+fn key(m: &mut Machine, name: &str, down: bool) {
+    m.key_event(emu_core::key_code(name).unwrap(), down);
+    m.run_for(MS);
+}
+
+#[test]
+fn turbo_keyboard_modes() {
+    let mut m = machine();
+    // game keys (E3h) only in the B mode
+    key(&mut m, "Space", true);
+    assert_eq!(sub(&mut m, &[0xE3], 3), vec![0, 0, 0]);
+    m.io_write("io", 0x0F01, 1).unwrap();
+    assert_eq!(sub(&mut m, &[0xE3], 3)[2] & 0x02, 0x02);
+    key(&mut m, "Space", false);
+    // kana: 1 is ヌ in the A mode (JIS layout), ア in the B mode (50-on layout)
+    key(&mut m, "KanaMode", true);
+    key(&mut m, "KanaMode", false);
+    m.io_write("io", 0x0F01, 0).unwrap();
+    key(&mut m, "Digit1", true);
+    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xC7);
+    key(&mut m, "Digit1", false);
+    m.io_write("io", 0x0F01, 1).unwrap();
+    key(&mut m, "Digit1", true);
+    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xB1);
+    key(&mut m, "Digit1", false);
+    key(&mut m, "KanaMode", true);
+    key(&mut m, "KanaMode", false);
+    // PageUp = ROLL UP, 変換 = XFER
+    key(&mut m, "PageUp", true);
+    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0x0E);
+    key(&mut m, "PageUp", false);
+    key(&mut m, "Convert", true);
+    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xE8);
 }

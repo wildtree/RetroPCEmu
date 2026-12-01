@@ -16,9 +16,9 @@
 # DIP switches - alone). FNT0808.X1, FNT1616.X1 / FNT0816.X1 (kanji ROM) as on the X1;
 # without them the built-in ones made from free fonts are used.
 #
-# Not emulated: the turbo keyboard's extra keys and its A/B modes, the high-speed PCG
-# mode (1FD0h bit 5), VRAM access waits, mouse / RS-232C, SASI. The 400-line mode's use
-# of the two graphic pages is inferred (see crates/emu-chips/src/x1.rs).
+# The keyboard's A / B modes are a switch (設定 > キーボードのモード); PageUp / PageDown /
+# 変換 are ROLL UP / ROLL DOWN / XFER. Not emulated: VRAM access waits, mouse / RS-232C,
+# SASI. The screen follows the CSCP's X1turbo (crates/emu-chips/src/x1.rs).
 
 [machine]
 name = "X1turbo"
@@ -75,6 +75,19 @@ files = [{ file = "FNT1616.X1", offset = 0, alt = "roms/x1/FNT1616.X1" }]
 name = "ank16"
 size = 0x1000
 files = [{ file = "FNT0816.X1", offset = 0, alt = "roms/x1/FNT0816.X1" }]
+
+# The keyboard's A / B mode switch: B gives the game keys (sub CPU E3h) and the
+# 50-on kana layout
+[[switch]]
+name = "kbd_mode"
+label = "Keyboard mode"
+label_ja = "キーボードのモード"
+group = "Front panel"
+default = 0
+choices = [
+  { label = "A", label_ja = "A", value = 0 },
+  { label = "B (game keys, 50-on kana)", label_ja = "B (ゲームキー、50 音配列)", value = 1 },
+]
 
 # The DIP switches read at 1FF0h: bit 0 interlace (1 = off), bits 3-1 the device the
 # IPL starts from
@@ -176,9 +189,10 @@ outputs = { int = "irq" }
 [[device]]
 name = "sub"
 type = "x1_sub"
+turbo = true
 keymap = "x1_keymap.toml"
 io = { space = "io", base = 0x1900, count = 0x100, step = 0x100 }
-inputs = { cmt_out = "ppi_pc[0]" }
+inputs = { cmt_out = "ppi_pc[0]", mode_b = "kbd_mode" }
 outputs = { int = "sub_int", obf = "sub_obf", ibf = "sub_ibf", brk = "brk", ear = "ear" }
 
 [[device]]
@@ -284,6 +298,8 @@ outputs = { int = "ctc_int" }
 name = "video"
 type = "x1_video"
 turbo = true
+cpu = "maincpu"        # held in the high-speed PCG mode until the blank
+clock = "cpu"
 font = "font"
 kanji = "kanji"
 ank16 = "ank16"

@@ -12,7 +12,7 @@
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
-| Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
+| Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -608,25 +608,30 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
     (MAME は DRQ を反転して RDY につないでいる)。
   * Z80 SIO (1F90h〜1F93h): `z80sio`。シリアルの先には何もつながっていない (マウス、RS-232C は未対応)。
   * 本体の CTC (1FA0h): `z80ctc` をもう 1 つ。
-  * 画面の turbo 機能: `x1_video` の `turbo = true`。漢字 VRAM (3800h)、400 ライン (1FD0h)、
-    グラフィック 2 ページ、ブラッククリップ (1FE0h) を扱う。
+  * 画面の turbo 機能: `x1_video` の `turbo = true`。漢字 VRAM (3800h)、高解像度 (400 ライン)、
+    16 ラスター文字と 8x16 フォント、グラフィック 2 ページ、高速 PCG モード、KSEN (下線)、
+    ブラッククリップ (1FE0h) を扱う。
+  * キーボード: `x1_sub` の `turbo = true` と `mode_b` (定義では設定の「キーボードのモード」)。
+    B モードではゲームキー (E3h) が読め、カナが 50 音配列になる。PageUp / PageDown / 変換キーが
+    ROLL UP / ROLL DOWN / XFER (X1 でも同じ)。
   * turbo Z の機能: `x1_video` の `z = true`。4096 色のアナログパレット、テキストパレット。
   * EMM (0D00h〜0D03h): `x1_emm`。
   * バンクメモリ (0B00h): 部品は作らず、定義のラッチとメモリマップの規則で書く
     (bit 4 = 0 のとき、bits 3-0 番の 64KB バンクが 0000h〜FFFFh に出る)。
   * DIP スイッチ (1FF0h): `[[switch]]` と `[[io]]` の読み出し式で書く。
 
-  実機の資料が無く MAME (未実装が多い) から推定したところがある。
-  * 400 ライン表示: 偶数ラスターを 1 ページ目、奇数ラスターを 2 ページ目から出している。
-  * 24kHz のドットクロック: 15kHz の 1.5 倍としている。
-  * アナログパレット: 8 色モードの色を表の G*F00h+R*0F0h+B*00Fh 番から取る。
-  * 漢字 VRAM のコード: ポート 0E80h のアドレスの 1/16 としている。
+  画面とキーボードの turbo の機能は CSCP (eX1turbo) の作りに合わせている。
+  * 高解像度: CRTC の 1 フレームが 400 ラスターを超えると 400 ラインで描く。
+  * 2 ページの交互表示: 1FD0h bit 1 が 0 のとき、偶数ラスターを 1 ページ目、奇数ラスターを 2 ページ目から出す。
+  * 漢字 VRAM のコードは turbo の規則で JIS に直す。
+  * 高速 PCG モード: 文字はテキストの 7FFh / 3FFh / 5FFh / 1FFh から、ラインはポートのアドレスから取り、
+    CPU は帰線期間まで待つ。
+
+  turbo Z のアナログパレットで 8 色モードの色を表の G*F00h+R*0F0h+B*00Fh 番から取るのは推定。
 
   turbo 専用のソフトでの確認はまだ。2HD の D88 はセクタ単位では読み書きできるが、転送速度の違いは再現していない。
   未実装:
   * Z の 64 色・4096 色の表示モード、スクロール・モザイクなど (1FC1h〜1FC4h)
-  * 高速 PCG モード (1FD0h bit 5)
-  * turbo キーボードの追加キーと A/B モード
   * SASI・8 インチ FDD
   * VRAM アクセスのウェイト
 * MSX2: VDP のインターレース (424 ライン) と偶数/奇数ページの交互表示、表示位置の調整 (R18)、ライトペン・
