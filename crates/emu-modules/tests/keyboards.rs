@@ -44,3 +44,52 @@ fn generic_keyboard_is_valid() {
     let k = emu_modules::generic_keyboard();
     assert!(k.page[0].rows.len() >= 5);
 }
+
+/// Keys that belong in the same column line up: the cursor cross (up over down) and
+/// the ten-key pad's columns.
+#[test]
+fn soft_keyboards_line_up() {
+    let files: Vec<&str> = emu_modules::BUILTIN_FILES.iter().map(|(p, _)| *p).filter(|p| p.ends_with("keyboard.toml")).collect();
+    let mut bad = vec![];
+    for f in files {
+        let layout = emu_modules::emu_core::config::KeyboardLayout::parse(std::str::from_utf8(builtin_file(f).unwrap()).unwrap()).unwrap();
+        for p in &layout.page {
+            // (row, left, right) of each host key
+            let mut pos: std::collections::HashMap<String, Vec<(usize, f32, f32)>> = Default::default();
+            let mut widths = vec![];
+            for (ri, row) in p.rows.iter().enumerate() {
+                let mut x = 0.0f32;
+                for k in row {
+                    let k = k.full();
+                    x += k.gap;
+                    let w = k.w.unwrap_or(1.0);
+                    pos.entry(k.key.clone()).or_default().push((ri, x, x + w));
+                    x += w;
+                }
+                widths.push(x);
+            }
+            eprintln!("{} [{}] row widths {:?}", f, p.name, widths);
+            let centre = |s: &(usize, f32, f32)| (s.1 + s.2) / 2.0;
+            let get = |k: &str| pos.get(k).cloned().unwrap_or_default();
+            for u in get("ArrowUp") {
+                for d in get("ArrowDown") {
+                    if d.0 == u.0 + 1 && (centre(&u) - centre(&d)).abs() > 0.01 {
+                        bad.push(format!("{} [{}]: ↑ at {} is not over ↓ at {}", f, p.name, u.1, d.1));
+                    }
+                }
+            }
+            for col in [["Numpad7", "Numpad4", "Numpad1"], ["Numpad8", "Numpad5", "Numpad2"], ["Numpad9", "Numpad6", "Numpad3"]] {
+                let xs: Vec<f32> = col.iter().filter_map(|k| get(k).first().map(|s| s.1)).collect();
+                if xs.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01) {
+                    bad.push(format!("{} [{}]: {:?} not in one column: {:?}", f, p.name, col, xs));
+                }
+            }
+            if let (Some(z), Some(one)) = (get("Numpad0").first(), get("Numpad1").first()) {
+                if (z.1 - one.1).abs() > 0.01 {
+                    bad.push(format!("{} [{}]: 0 at {} not under 1 at {}", f, p.name, z.1, one.1));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
