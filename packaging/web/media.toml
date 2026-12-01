@@ -1,5 +1,9 @@
 # media.toml: put it in data/<machine>/ (e.g. data/PC-8801FH-IPL/media.toml) of the
 # browser version's site. Images go in data/<machine>/DISK, TAPE and SLOT.
+#
+# Order: the plain settings (name = value) first, the tables ([insert], [on_update])
+# last. In TOML everything below a [table] line belongs to that table. (The page
+# still takes these settings when they are written below a table.)
 
 # The images the media panels offer, by folder. Without these lists the page reads
 # files.txt (written by packaging/web/build.sh and packaging/web/list_media.sh) or,
@@ -7,12 +11,6 @@
 # disk = ["SHIBA88.D88"]
 # tape = []
 # slot = []
-
-# Put in when the machine starts (slot = "FOLDER/file"; slots as the media panel
-# names them: fdd0, fdd1, tape, cart...). A file of the same name a visitor keeps in
-# the browser (opened or saved there) is used instead of the site's.
-# [insert]
-# fdd0 = "DISK/SHIBA88.D88"
 
 # Locks, for a site that only offers its own software for this machine:
 # lock_media = true   # only the images above, which can be swapped freely (a
@@ -27,7 +25,16 @@
 # on_update = "ask"      # (default) ask the visitor; the new one drops the browser's copy
 # on_update = "server"   # the new one, without asking
 # on_update = "local"    # keep the browser's copy
-# or per file, "*" for the rest:
+
+# --- tables: keep them at the end ---
+
+# Put in when the machine starts (slot = "FOLDER/file"; slots as the media panel
+# names them: fdd0, fdd1, tape, cart...). A file of the same name a visitor keeps in
+# the browser (opened or saved there) is used instead of the site's.
+# [insert]
+# fdd0 = "DISK/SHIBA88.D88"
+
+# on_update per file; "*" is every other file (and wins over on_update above)
 # [on_update]
 # "*" = "server"
 # "SAVE.D88" = "local"

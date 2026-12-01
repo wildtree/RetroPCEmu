@@ -212,6 +212,8 @@ mod site_tests {
 /// "ask" (the default: the visitor chooses), "server" (the new file; the copy in the
 /// browser is dropped) or "local" (the copy stays). A table sets it per file, with
 /// "*" for the rest: `[on_update]` `"*" = "server"`, `"SAVE.D88" = "local"`.
+/// A plain `on_update` and the table may both be given. The plain settings are
+/// also taken when written below `[insert]` or `[on_update]` (inside the table, to TOML).
 /// What to do when the site's image changed after the browser made its copy.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum OnUpdate {
@@ -251,13 +253,51 @@ pub struct ServerMedia {
 /// The folders of `ServerMedia`.
 pub const MEDIA_FOLDERS: [&str; 3] = ["DISK", "TAPE", "SLOT"];
 
+/// `[on_update]` as read (beside a plain `on_update`).
+const ON_UPDATE_TABLE: &str = "__on_update_table";
+/// media.toml's plain settings.
+const TOP_LEVEL: [&str; 7] = ["disk", "tape", "slot", "lock_media", "lock_roms", "lock_download", "on_update"];
+
 impl ServerMedia {
     /// `media.toml`.
     pub fn parse(text: &[u8]) -> Result<ServerMedia, String> {
         let text = std::str::from_utf8(text).map_err(|_| "media.toml is not UTF-8".to_string())?;
-        let t: toml::Table = toml::from_str(text).map_err(|e| format!("media.toml: {}", e))?;
+        // `on_update = "..."` and an `[on_update]` table may both be there (a TOML
+        // duplicate): the table is read under another name
+        let text: String = text
+            .lines()
+            .map(|l| {
+                let t = l.trim();
+                let head = t.split('#').next().unwrap_or("").trim();
+                if head.strip_prefix('[').and_then(|r| r.strip_suffix(']')).map(|r| r.trim()) == Some("on_update") {
+                    format!("[{}]", ON_UPDATE_TABLE)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut t: toml::Table = toml::from_str(&text).map_err(|e| format!("media.toml: {}", e))?;
+        // Settings written below `[insert]` / `[on_update]` land in that table in
+        // TOML; they are never slot or file names, so they are taken as top-level.
+        for table in ["insert", ON_UPDATE_TABLE] {
+            if let Some(toml::Value::Table(tb)) = t.get_mut(table) {
+                let moved: Vec<String> = tb.keys().filter(|k| TOP_LEVEL.contains(&k.as_str())).cloned().collect();
+                let moved: Vec<(String, toml::Value)> = moved.into_iter().filter_map(|k| tb.remove(&k).map(|v| (k, v))).collect();
+                for (k, v) in moved {
+                    if t.contains_key(&k) {
+                        return Err(format!("media.toml: '{}' is set twice", k));
+                    }
+                    t.insert(k, v);
+                }
+            }
+        }
         let mut m = ServerMedia::default();
-        for (k, v) in &t {
+        let mut keys: Vec<&String> = t.keys().collect();
+        // the table (per file, and "*") after a plain `on_update`
+        keys.sort_by_key(|k| k.as_str() == ON_UPDATE_TABLE);
+        for k in keys {
+            let v = &t[k];
             match k.as_str() {
                 "disk" | "tape" | "slot" => {
                     let a = v.as_array().ok_or_else(|| format!("media.toml: {} must be a list of file names", k))?;
@@ -277,7 +317,7 @@ impl ServerMedia {
                 "lock_media" => m.lock_media = v.as_bool().ok_or("media.toml: lock_media must be true or false")?,
                 "lock_roms" => m.lock_roms = v.as_bool().ok_or("media.toml: lock_roms must be true or false")?,
                 "lock_download" => m.lock_download = v.as_bool().ok_or("media.toml: lock_download must be true or false")?,
-                "on_update" => match v.as_table() {
+                "on_update" | ON_UPDATE_TABLE => match v.as_table() {
                     Some(tb) => {
                         for (f, p) in tb {
                             let p = OnUpdate::parse(p)?;
@@ -383,6 +423,16 @@ mod media_tests {
         assert_eq!((u.update_policy("save.d88"), u.update_policy("game.d88")), (OnUpdate::Local, OnUpdate::Server));
         assert_eq!(ServerMedia::default().update_policy("a"), OnUpdate::Ask);
         assert!(ServerMedia::parse(b"on_update = \"never\"").is_err());
+        // settings written below a table still count; a plain on_update beside the table
+        let u = ServerMedia::parse(b"disk = [\"A.D88\"]\n[insert]\nfdd0 = \"DISK/A.D88\"\non_update = \"local\"\nlock_media = true\n").unwrap();
+        assert_eq!(u.insert, vec![("fdd0".to_string(), "DISK/A.D88".to_string())]);
+        assert!(u.lock_media && u.update_policy("A.D88") == OnUpdate::Local);
+        let u = ServerMedia::parse(b"on_update = \"local\"\n[on_update]  # per file\n\"SAVE.D88\" = \"server\"\nlock_roms = true\n").unwrap();
+        assert_eq!((u.update_policy("save.d88"), u.update_policy("game.d88")), (OnUpdate::Server, OnUpdate::Local));
+        assert!(u.lock_roms);
+        let u = ServerMedia::parse(b"[on_update]\n\"*\" = \"server\"\n[insert]\nfdd0 = \"DISK/A.D88\"\non_update = \"local\"\n").unwrap();
+        assert_eq!(u.update_policy("x"), OnUpdate::Server);
+        assert!(ServerMedia::parse(b"lock_media = true\n[insert]\nlock_media = true\n").is_err());
         let mut m = ServerMedia::default();
         m.add_list("DISK/a.d88\nTAPE/x.tap\nROM/no.rom\n\n");
         assert_eq!(m.in_folder("TAPE").collect::<Vec<_>>(), vec!["x.tap"]);
