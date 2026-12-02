@@ -418,11 +418,15 @@ space = "textdma"
 range = [0x0000, 0xFFFF]
 read = "mainram"
 
+# Port 32h bit 4 only moves what the CPU sees at F000h-FFFFh; the picture keeps
+# coming from the high-speed text VRAM, so a program can map main RAM in and go on
+# using those 4KB (LSX-Dodgers does, switching the bit for every screen write). In
+# V1S / N the text is main RAM and the DMA steals the bus for it instead.
 [[map]]
 space = "textdma"
 range = [0xF000, 0xFFFF]
 read = "tvram"
-when = "!port32[4]"
+when = "basic_mode != 0 && basic_mode != 3"
 
 # ======================================================================= glue I/O
 

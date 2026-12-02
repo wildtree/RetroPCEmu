@@ -213,10 +213,14 @@ impl Z80Dma {
 
     /// The registers to read in turn (the read mask's RR0-RR6).
     fn start_read_sequence(&mut self, ctx: &Ctx) {
+        // the byte counter holds one less than the number of bytes moved: it is 0
+        // while the first byte moves and has reached the block length when the
+        // last one has gone (a block is the block length plus one byte long)
+        let counted = self.count.saturating_sub(1);
         let regs = [
             self.status(ctx),
-            self.count as u8,
-            (self.count >> 8) as u8,
+            counted as u8,
+            (counted >> 8) as u8,
             self.a.counter as u8,
             (self.a.counter >> 8) as u8,
             self.b.counter as u8,

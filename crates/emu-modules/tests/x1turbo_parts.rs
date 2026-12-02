@@ -209,11 +209,14 @@ fn dma_copies_memory_to_memory() {
         assert_eq!(m.mem_read("main", 0x2000 + i).unwrap(), 0x40 + i as u8, "byte {}", i);
     }
     assert_eq!(m.mem_read("main", 0x2010).unwrap(), 0);
-    // the read sequence: status (end of block: bit 5 = 0, a byte moved: bit 0), counter, A, B
+    // the read sequence: status (end of block: bit 5 = 0, a byte moved: bit 0), counter, A, B.
+    // A block is the block length plus one byte, and the byte counter it leaves behind is
+    // the block length itself: 0Fh here, one less than the sixteen bytes moved. LSX-Dodgers
+    // reads it to work out where the next sector goes, so one too many shifts its buffer.
     dma(&mut m, &[0xBB, 0x7F, 0xA7]);
     let rr: Vec<u8> = (0..7).map(|_| m.io_read("io", 0x1F80).unwrap()).collect();
     assert_eq!(rr[0] & 0x21, 0x01);
-    assert_eq!(&rr[1..], &[0x10, 0x00, 0x10, 0x10, 0x10, 0x20]);
+    assert_eq!(&rr[1..], &[0x0F, 0x00, 0x10, 0x10, 0x10, 0x20]);
 }
 
 #[test]

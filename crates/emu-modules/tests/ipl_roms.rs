@@ -310,3 +310,28 @@ fn fonts_are_built_in() {
     assert_eq!(got, rom[0x601 * 32..0x602 * 32]);
     assert!(got.iter().any(|&b| b != 0), "亜 is blank");
 }
+
+/// Port 32h bit 4 (TMODE) swaps what the CPU sees at F000h-FFFFh between the
+/// high-speed text V-RAM and main RAM, but the picture keeps coming from the text
+/// V-RAM either way. LSX-Dodgers flips the bit around every screen write and goes
+/// on using those 4KB as ordinary RAM; while the DMA followed the bit, the screen
+/// showed its Z80 code.
+#[test]
+fn the_text_dma_does_not_follow_port_32h_bit_4() {
+    let mut m = machine();
+    m.run_for(2 * SEC); // the IPL has asked for a disk by now
+    assert_eq!(peek(&m, 0xF3C8), b'I', "the message is in the text V-RAM");
+    let before: Vec<u32> = m.screen(0).unwrap().pixels.to_vec();
+
+    // main RAM in its place, written through with something that is not text
+    m.io_write("main_io", 0x32, 0x10).unwrap();
+    for i in 0..40 {
+        m.mem_write("main", 0xF3C8 + i, 0xC3).unwrap();
+    }
+    assert_eq!(peek(&m, 0xF3C8), 0xC3, "the CPU sees main RAM at F000h-FFFFh");
+    assert_eq!(m.peek("textdma", 0xF3C8).unwrap(), b'I', "the DMA still fetches the text V-RAM");
+
+    // ... so the picture does not change
+    m.run_for(SEC / 30);
+    assert!(m.screen(0).unwrap().pixels.iter().eq(before.iter()), "the screen followed the CPU's view");
+}
