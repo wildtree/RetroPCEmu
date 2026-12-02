@@ -8,7 +8,8 @@
 //!          volume; the chip clock is the device's clock domain (3.579545 MHz typical)
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, Device, Freq, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, Device, Freq, StateIo, Time};
 
 /// Chip clocks per output sample: the tone counters step every 16 clocks; four
 /// of those steps are averaged into one sample (about 56 kHz at 3.58 MHz).
@@ -110,6 +111,20 @@ impl Psg {
     }
 }
 
+impl StateField for Psg {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.period);
+        s.f(&mut self.count);
+        s.f(&mut self.out);
+        s.f(&mut self.atten);
+        s.f(&mut self.noise_ctl);
+        s.f(&mut self.noise_count);
+        s.f(&mut self.noise_flip);
+        s.f(&mut self.lfsr);
+        s.f(&mut self.latched);
+    }
+}
+
 pub struct Sn76489 {
     chips: Vec<Psg>,
     stream: StreamId,
@@ -185,5 +200,9 @@ impl Device for Sn76489 {
     }
     fn sound_update(&mut self, until: Time, ctx: &mut Ctx) {
         self.render(until, ctx);
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.chips);
     }
 }

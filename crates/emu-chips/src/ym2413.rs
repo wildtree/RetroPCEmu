@@ -9,7 +9,8 @@
 //! bit-exact one; the instrument table is the commonly used dump of the chip's ROM.
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, Device, Freq, Time};
+use emu_core::state::StateField;
+use emu_core::{state_enum, BuildCtx, ClockId, Ctx, Device, Freq, StateIo, Time};
 
 #[rustfmt::skip]
 const ROM: [[u8; 8]; 19] = [
@@ -82,6 +83,24 @@ fn params(p: &[u8; 8], car: bool) -> Params {
     }
 }
 
+state_enum!(Eg { Eg::Attack, Eg::Decay, Eg::Sustain, Eg::Release });
+
+impl StateField for Params {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.am);
+        s.f(&mut self.pm);
+        s.f(&mut self.eg);
+        s.f(&mut self.kr);
+        s.f(&mut self.ml);
+        s.f(&mut self.ksl);
+        s.f(&mut self.ar);
+        s.f(&mut self.dr);
+        s.f(&mut self.sl);
+        s.f(&mut self.rr);
+        s.f(&mut self.half);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Slot {
     p: Params,
@@ -92,6 +111,18 @@ struct Slot {
     att: f64,
     key: bool,
     out: [f64; 2],
+}
+
+impl StateField for Slot {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.p);
+        s.f(&mut self.tl);
+        s.f(&mut self.phase);
+        s.f(&mut self.eg);
+        s.f(&mut self.att);
+        s.f(&mut self.key);
+        s.f(&mut self.out);
+    }
 }
 
 pub struct Ym2413 {
@@ -407,5 +438,14 @@ impl Device for Ym2413 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:02X} r0E={:02X} f={:02X?} k={:02X?} v={:02X?}", self.addr, self.regs[0x0E], &self.regs[0x10..0x19], &self.regs[0x20..0x29], &self.regs[0x30..0x39])
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.regs);
+        s.f(&mut self.addr);
+        s.f(&mut self.slots);
+        s.f(&mut self.lfo_am);
+        s.f(&mut self.lfo_pm);
+        s.f(&mut self.noise);
     }
 }

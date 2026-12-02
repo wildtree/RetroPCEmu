@@ -31,7 +31,8 @@
 //! drives the computer sees; 0 = no unit, ports read FFh).
 
 use crate::d88::{Disk, Sector};
-use emu_core::{BuildCtx, Ctx, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, Ctx, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo};
 
 const CMD_INIT: u8 = 0x00;
 const CMD_WRITE: u8 = 0x01;
@@ -61,6 +62,14 @@ struct Drive {
 impl Drive {
     fn disk_mut(&mut self) -> Option<&mut Disk> {
         self.disks.get_mut(self.cur)
+    }
+}
+
+impl StateField for Drive {
+    /// Which disk is selected and the activity count; the images are the media.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.cur);
+        s.f(&mut self.activity);
     }
 }
 
@@ -602,6 +611,33 @@ impl Device for Pc6031 {
             self.error
         ) + if self.fast { " fast" } else { "" }
             + if self.mode_1dd { " 1DD" } else { "" }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.drives);
+        s.f(&mut self.units);
+        s.f(&mut self.atn);
+        s.f(&mut self.pdac);
+        s.f(&mut self.prfd);
+        s.f(&mut self.pdav);
+        s.f(&mut self.dac);
+        s.f(&mut self.rfd);
+        s.f(&mut self.dav);
+        s.f(&mut self.command);
+        s.f(&mut self.step);
+        s.f(&mut self.blk);
+        s.f(&mut self.drv);
+        s.f(&mut self.trk);
+        s.f(&mut self.sct);
+        s.block(&mut self.rbuf);
+        s.f(&mut self.ridx);
+        s.block(&mut self.wbuf);
+        s.f(&mut self.error);
+        s.f(&mut self.last_out);
+        s.f(&mut self.fast);
+        s.f(&mut self.fast_odd);
+        s.f(&mut self.gm_left);
+        s.f(&mut self.mode_1dd);
     }
 }
 

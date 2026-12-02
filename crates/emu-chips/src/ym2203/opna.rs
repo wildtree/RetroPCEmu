@@ -22,7 +22,8 @@
 use super::{Channel, Eg, Ssg};
 use emu_core::audio::StreamId;
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, StateIo, Time};
 
 const EV_TA: u32 = 0;
 const EV_TB: u32 = 1;
@@ -132,6 +133,30 @@ impl DeltaT {
     }
     fn delta_n(&self) -> u32 {
         self.regs[9] as u32 | (self.regs[10] as u32) << 8
+    }
+}
+
+impl StateField for Drum {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.pos);
+        s.f(&mut self.level);
+        s.f(&mut self.pan);
+    }
+}
+
+impl StateField for DeltaT {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.regs);
+        s.f(&mut self.pos);
+        s.f(&mut self.end);
+        s.f(&mut self.playing);
+        s.f(&mut self.acc);
+        s.f(&mut self.step);
+        s.f(&mut self.frac);
+        s.f(&mut self.prev);
+        s.f(&mut self.mem);
+        s.f(&mut self.read_buf);
+        s.f(&mut self.dummy);
     }
 }
 
@@ -803,5 +828,30 @@ impl Device for Ym2608 {
             self.adpcm.mem,
             self.drums.iter().filter(|d| !d.pcm.is_empty()).count()
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.regs);
+        s.f(&mut self.prescaler);
+        s.f(&mut self.ch);
+        s.f(&mut self.fnum_latch);
+        s.f(&mut self.ch3_latch);
+        s.f(&mut self.ch3_fnum);
+        s.f(&mut self.ch3_block);
+        s.f(&mut self.mode);
+        s.f(&mut self.eg_timer);
+        s.f(&mut self.eg_counter);
+        s.f(&mut self.status);
+        s.f(&mut self.irq_enable);
+        s.f(&mut self.flag_mask);
+        s.f(&mut self.six);
+        s.f(&mut self.pan);
+        s.f(&mut self.lfo_phase);
+        s.f(&mut self.ssg);
+        s.f(&mut self.ssg_acc);
+        s.f(&mut self.drums);
+        s.f(&mut self.rhythm_tl);
+        s.f(&mut self.adpcm);
     }
 }

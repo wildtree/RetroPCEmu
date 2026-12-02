@@ -9,7 +9,7 @@
 //! host's clock; setting it keeps an offset from there.
 
 use crate::upd1990::{civil, days_from_civil, host_unix_time, host_utc_offset};
-use emu_core::{BuildCtx, Ctx, Device};
+use emu_core::{BuildCtx, Ctx, Device, StateIo};
 
 pub struct Rp5c01 {
     addr: u8,
@@ -145,5 +145,12 @@ impl Device for Rp5c01 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:X} mode={:X} ram2={:X?} ram3={:X?}", self.addr, self.mode, self.blocks[2], self.blocks[3])
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.mode);
+        s.f(&mut self.blocks);
+        s.f(&mut self.adjust);
     }
 }

@@ -29,7 +29,8 @@
 //! params: volume, phrases (list of WAV file names for built-in voices 0, 1, ...)
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, Ctx, DevId, Device, Freq, Time, MS, US};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, Ctx, DevId, Device, Freq, StateIo, Time, MS, US};
 use std::collections::VecDeque;
 
 const RATE: f64 = 9943.0;
@@ -96,6 +97,25 @@ struct Sub {
 struct Reso {
     y1: i32,
     y2: i32,
+}
+
+impl StateField for Sub {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.df);
+        s.f(&mut self.db);
+        s.f(&mut self.dp);
+        s.f(&mut self.amp);
+        s.f(&mut self.voiced);
+        s.f(&mut self.noise_too);
+        s.f(&mut self.interpolate);
+    }
+}
+
+impl StateField for Reso {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.y1);
+        s.f(&mut self.y2);
+    }
 }
 
 pub struct Upd7752 {
@@ -553,5 +573,36 @@ impl Device for Upd7752 {
             self.pitch,
             self.amp
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.mode);
+        s.f(&mut self.busy);
+        s.f(&mut self.req);
+        s.f(&mut self.ext);
+        s.f(&mut self.err);
+        s.f(&mut self.ended);
+        s.f(&mut self.rx);
+        s.f(&mut self.rx_need);
+        s.f(&mut self.queue);
+        s.f(&mut self.f);
+        s.f(&mut self.b);
+        s.f(&mut self.amp);
+        s.f(&mut self.pitch);
+        s.f(&mut self.next_f);
+        s.f(&mut self.next_b);
+        s.f(&mut self.next_amp);
+        s.f(&mut self.next_pitch);
+        s.f(&mut self.step_f);
+        s.f(&mut self.step_b);
+        s.f(&mut self.step_amp);
+        s.f(&mut self.step_pitch);
+        s.f(&mut self.voiced);
+        s.f(&mut self.noise_too);
+        s.f(&mut self.pitch_count);
+        s.f(&mut self.noise);
+        s.f(&mut self.reso);
+        s.f(&mut self.last_t);
+        s.f(&mut self.playing);
     }
 }

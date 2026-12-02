@@ -1,11 +1,15 @@
 //! A running machine: the scheduler loop plus the host-facing API.
 
 use crate::config::MachineInfo;
+use crate::debug::{Bp, BpKind, DebugCtl, Insn, InsnKind, Reg, Step, StepAction, StopReason};
 use crate::device::*;
 use crate::expr::NO_VARS;
 use crate::host::{Frame, KeyCode};
+use crate::io::IoId;
 use crate::media::{MediaCmd, MediaInfo, MediaStatus};
+use crate::memory::SpaceId;
 use crate::signal::SigKind;
+use crate::state::{StateHeader, StateIo, MAGIC, VERSION};
 use crate::time::Time;
 use std::collections::HashMap;
 
@@ -35,7 +39,10 @@ impl Machine {
         quantum: Time,
         sound_devs: Vec<DevId>,
     ) -> Machine {
-        Machine { w, devs, dev_ids, info, quantum, sound_devs }
+        let mut m = Machine { w, devs, dev_ids, info, quantum, sound_devs };
+        let cpus = m.w.cpus.iter().map(|s| crate::debug::CpuDbg { dev: s.dev, ..Default::default() }).collect();
+        m.w.debug.cpus = cpus;
+        m
     }
 
     pub fn now(&self) -> Time {
@@ -74,6 +81,16 @@ impl Machine {
         }
     }
 
+    /// Tell each address space whether the debugger is watching it, so that a bus
+    /// access can see it without reaching into the debugger's own data.
+    fn sync_watchpoints(&mut self) {
+        self.w.debug.dirty = false;
+        let w = &mut self.w;
+        for i in 0..w.spaces.len() {
+            w.spaces[i].watched = w.debug.watches_space(i as u32);
+        }
+    }
+
     /// Hardware reset (latches return to their reset values; switches keep their setting).
     pub fn reset(&mut self) {
         let s = &mut self.w.signals;
@@ -100,7 +117,14 @@ impl Machine {
     }
 
     pub fn run_until(&mut self, t_end: Time) {
+        if self.w.debug.dirty {
+            self.sync_watchpoints();
+        }
         while self.w.now < t_end {
+            // the debugger froze emulated time (a breakpoint, or the user)
+            if self.w.debug.stopped {
+                break;
+            }
             let now = self.w.now;
             let mut slice_end = t_end.min(now.saturating_add(self.quantum)).min(self.w.sched.next_time().max(now));
             let devs = &self.devs[..];
@@ -140,7 +164,9 @@ impl Machine {
                 self.w.now = keep;
             }
         }
-        // sound and mixing
+        // sound and mixing (only up to where the machine really got: a breakpoint
+        // may have stopped it early, and sound must not run ahead of it)
+        let t_end = t_end.min(self.w.now);
         let devs = &self.devs[..];
         let mut ctx = Ctx::new(&mut self.w, devs);
         for &d in &self.sound_devs {
@@ -394,4 +420,539 @@ impl Machine {
         let slot = self.w.cpus.iter().find(|s| s.dev == id)?;
         Some(self.w.clocks[slot.clock as usize].freq.hz())
     }
+
+    // ---------------------------------------------------------------- debugger
+
+    pub fn debug(&self) -> &DebugCtl {
+        &self.w.debug
+    }
+    pub fn debug_mut(&mut self) -> &mut DebugCtl {
+        &mut self.w.debug
+    }
+
+    /// Is the debugger switched on (its window open)?
+    pub fn debug_active(&self) -> bool {
+        self.w.debug.active
+    }
+
+    /// Switch the debugger on or off. While it is on, executing devices take a
+    /// slower path that checks breakpoints before every instruction; switching it
+    /// off lets the machine run again at full speed.
+    pub fn set_debug_active(&mut self, on: bool) {
+        if self.w.debug.cpus.len() != self.w.cpus.len() {
+            self.w.debug.cpus = self.w.cpus.iter().map(|s| crate::debug::CpuDbg { dev: s.dev, ..Default::default() }).collect();
+        }
+        self.w.debug.set_active(on);
+    }
+
+    /// Emulated time is frozen (a breakpoint was hit, or the user stopped it).
+    pub fn debug_stopped(&self) -> bool {
+        self.w.debug.stopped
+    }
+
+    pub fn debug_break(&mut self) {
+        self.w.debug.stop(StopReason::User);
+    }
+
+    pub fn debug_resume(&mut self) {
+        self.w.debug.resume();
+    }
+
+    /// Why the machine stopped, in words.
+    pub fn stop_reason(&self) -> Option<String> {
+        self.w.debug.reason.as_ref().map(|r| r.text())
+    }
+
+    /// Number of executing devices. A machine with a sub-CPU (the PC-80S31 disk
+    /// unit, say) has more than one, each with its own memory and I/O space.
+    pub fn cpu_count(&self) -> usize {
+        self.w.cpus.len()
+    }
+
+    pub fn cpu_name(&self, cpu: usize) -> Option<&str> {
+        let slot = self.w.cpus.get(cpu)?;
+        Some(&self.w.dev_names[slot.dev as usize])
+    }
+
+    /// Everything the register view needs about one executing device.
+    pub fn cpu_view(&self, cpu: usize) -> Option<CpuView> {
+        let slot = self.w.cpus.get(cpu)?;
+        let d = self.devs[slot.dev as usize].try_borrow().ok()?;
+        let c = d.cpu_debug()?;
+        let space = c.space();
+        Some(CpuView {
+            name: self.w.dev_names[slot.dev as usize].clone(),
+            arch: c.arch(),
+            addr_bits: c.addr_bits(),
+            pc: c.pc(),
+            sp: c.sp(),
+            halted: c.halted(),
+            space,
+            space_name: self.w.spaces.get(space as usize).map(|s| s.name.clone()).unwrap_or_default(),
+            iospace: c.iospace(),
+            iospace_name: c.iospace().and_then(|i| self.w.iospaces.get(i as usize)).map(|s| s.name.clone()).unwrap_or_default(),
+            regs: c.regs(),
+            cycles: slot.cycles,
+            clock_hz: self.w.clocks[slot.clock as usize].freq.hz(),
+        })
+    }
+
+    /// Change one of an executing device's registers.
+    pub fn set_cpu_reg(&mut self, cpu: usize, name: &str, v: u32) -> bool {
+        let Some(slot) = self.w.cpus.get(cpu) else { return false };
+        let Ok(mut d) = self.devs[slot.dev as usize].try_borrow_mut() else { return false };
+        d.cpu_debug_mut().is_some_and(|c| c.set_reg(name, v))
+    }
+
+    /// Disassemble `count` instructions from `addr` through the device's own
+    /// memory space, without disturbing anything.
+    pub fn disasm(&self, cpu: usize, addr: u32, count: usize) -> Vec<Insn> {
+        let Some(slot) = self.w.cpus.get(cpu) else { return vec![] };
+        let Ok(d) = self.devs[slot.dev as usize].try_borrow() else { return vec![] };
+        let Some(c) = d.cpu_debug() else { return vec![] };
+        let mask = addr_mask(c.addr_bits());
+        let Some(sp) = self.w.spaces.get(c.space() as usize) else { return vec![] };
+        let mem = &self.w.mem;
+        let mut out = Vec::with_capacity(count);
+        let mut a = addr & mask;
+        for _ in 0..count {
+            let mut i = c.disasm(a, &mut |x| sp.peek(mem, x & mask));
+            i.addr = a;
+            a = a.wrapping_add(i.len.max(1)) & mask;
+            out.push(i);
+        }
+        out
+    }
+
+    /// An address to start disassembling from so that `addr` comes out `lines`
+    /// rows down and on an instruction boundary. Instructions have no fixed
+    /// length, so this decodes from as far back as it can, which lets the stream
+    /// find the real boundaries, and then drops the rows above the `lines` wanted.
+    pub fn disasm_start(&self, cpu: usize, addr: u32, lines: u32) -> u32 {
+        let Some(slot) = self.w.cpus.get(cpu) else { return addr };
+        let Ok(d) = self.devs[slot.dev as usize].try_borrow() else { return addr };
+        let Some(c) = d.cpu_debug() else { return addr };
+        let mask = addr_mask(c.addr_bits());
+        let Some(sp) = self.w.spaces.get(c.space() as usize) else { return addr };
+        let mem = &self.w.mem;
+        let want = addr & mask;
+        let maxlen = c.max_insn_len().max(1);
+        for back in (1..=lines.saturating_mul(maxlen)).rev() {
+            if back > want {
+                continue;
+            }
+            let start = want - back;
+            let mut a = start;
+            let mut rows = vec![];
+            while a < want {
+                rows.push(a);
+                let i = c.disasm(a, &mut |x| sp.peek(mem, x & mask));
+                a += i.len.max(1);
+            }
+            if a == want {
+                let n = rows.len() as u32;
+                return if n > lines { rows[(n - lines) as usize] } else { start };
+            }
+        }
+        want
+    }
+
+    /// The words on the stack from the stack pointer up: (address, value).
+    pub fn cpu_stack(&self, cpu: usize, count: usize) -> Vec<(u32, u32)> {
+        let Some(slot) = self.w.cpus.get(cpu) else { return vec![] };
+        let Ok(d) = self.devs[slot.dev as usize].try_borrow() else { return vec![] };
+        let Some(c) = d.cpu_debug() else { return vec![] };
+        let mask = addr_mask(c.addr_bits());
+        let Some(sp) = self.w.spaces.get(c.space() as usize) else { return vec![] };
+        let mem = &self.w.mem;
+        let w = c.stack_width().max(1);
+        (0..count as u32)
+            .map(|k| {
+                let a = c.sp().wrapping_add(k * w) & mask;
+                let mut v = 0u32;
+                for b in (0..w).rev() {
+                    v = (v << 8) | sp.peek(mem, (a + b) & mask) as u32;
+                }
+                (a, v)
+            })
+            .collect()
+    }
+
+    /// The program counters of the instructions last executed, oldest first
+    /// (only collected while [`DebugCtl::keep_history`] is set).
+    pub fn cpu_history(&self, cpu: usize) -> Vec<u32> {
+        self.w.debug.cpus.get(cpu).map(|c| c.history.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// Start a step on one executing device. The step is carried out by the normal
+    /// `run_for` the frontend already calls, so the interface stays responsive
+    /// even when stepping over a long subroutine.
+    pub fn debug_step(&mut self, cpu: usize, action: StepAction) {
+        use crate::debug::StepAction as A;
+        let step = match action {
+            A::Into => Step::Count(1),
+            A::Count(n) => Step::Count(n.max(1)),
+            A::Out => {
+                let Some(v) = self.cpu_view(cpu) else { return };
+                Step::Until { pc: None, min_sp: Some(v.sp.saturating_add(1)) }
+            }
+            A::Over => {
+                let Some(v) = self.cpu_view(cpu) else { return };
+                let i = self.disasm(cpu, v.pc, 1).into_iter().next().unwrap_or_default();
+                if i.kind == InsnKind::Call {
+                    let mask = addr_mask(v.addr_bits);
+                    Step::Until { pc: Some(v.pc.wrapping_add(i.len) & mask), min_sp: Some(v.sp) }
+                } else {
+                    Step::Count(1)
+                }
+            }
+        };
+        self.w.debug.start_step(cpu, step);
+    }
+
+    /// Run until the given address is reached ("run to cursor"): a breakpoint that
+    /// removes itself once it fires.
+    pub fn debug_run_to(&mut self, cpu: usize, addr: u32) {
+        let space = self.cpu_view(cpu).map(|v| v.space).unwrap_or(0);
+        self.w.debug.add_bp(Bp {
+            id: 0,
+            kind: BpKind::Exec,
+            addr,
+            len: 1,
+            space,
+            enabled: true,
+            value: None,
+            pass: 0,
+            once: true,
+            hits: 0,
+        });
+        self.w.debug.resume();
+    }
+
+    // ---------------------------------------------------------------- spaces
+
+    /// Names of the machine's address spaces, in definition order.
+    pub fn space_names(&self) -> Vec<String> {
+        self.w.spaces.iter().map(|s| s.name.clone()).collect()
+    }
+
+    pub fn space_id(&self, name: &str) -> Option<SpaceId> {
+        self.w.spaces.iter().position(|s| s.name == name).map(|i| i as SpaceId)
+    }
+
+    /// The highest address a space has.
+    pub fn space_mask(&self, space: SpaceId) -> u32 {
+        self.w.spaces.get(space as usize).map(|s| s.addr_mask).unwrap_or(0xFFFF)
+    }
+
+    /// Side-effect-free read of a space by id (the debugger's memory view).
+    pub fn peek_at(&self, space: SpaceId, addr: u32) -> u8 {
+        self.w.spaces.get(space as usize).map(|s| s.peek(&self.w.mem, addr)).unwrap_or(0xFF)
+    }
+
+    /// Write straight into the RAM or ROM behind an address, without letting any
+    /// device see it. False when the address is not plain memory (use
+    /// [`mem_write`](Self::mem_write) to go through the device instead).
+    pub fn poke_at(&mut self, space: SpaceId, addr: u32, v: u8) -> bool {
+        let w = &mut self.w;
+        w.spaces.get(space as usize).is_some_and(|s| s.poke(&mut w.mem, addr, v))
+    }
+
+    pub fn iospace_names(&self) -> Vec<String> {
+        self.w.iospaces.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// Every device of the machine, in definition order.
+    pub fn device_names(&self) -> Vec<String> {
+        self.w.dev_names.clone()
+    }
+
+    /// Name and `[[device]] type` of every device, in definition order.
+    pub fn device_types(&self) -> Vec<(String, String)> {
+        self.w.dev_names.iter().cloned().zip(self.w.dev_types.iter().cloned()).collect()
+    }
+
+    /// What an address currently is: the region it lands in, the device that
+    /// answers for it, or nothing at all (the memory view's "what am I looking at").
+    pub fn page_desc(&self, space: SpaceId, addr: u32) -> String {
+        use crate::memory::{PAGE_DEV, PAGE_IO, PAGE_MEM};
+        let Some(sp) = self.w.spaces.get(space as usize) else { return String::new() };
+        let a = addr & sp.addr_mask;
+        let page = (a >> sp.page_bits) as usize;
+        let name = |pg: crate::memory::Page| -> String {
+            match pg.kind {
+                PAGE_MEM => self
+                    .w
+                    .mem
+                    .regions
+                    .iter()
+                    .find(|r| pg.base >= r.start && pg.base < r.start + r.size)
+                    .map(|r| format!("{}+{:04X}", r.name, pg.base - r.start + (a & (sp.page_size() - 1))))
+                    .unwrap_or_else(|| "memory".into()),
+                PAGE_DEV => format!("@{}", self.w.dev_names.get(pg.dev as usize).map(|s| s.as_str()).unwrap_or("?")),
+                PAGE_IO => format!("io:{}", self.w.iospaces.get(pg.dev as usize).map(|s| s.name.as_str()).unwrap_or("?")),
+                _ => "-".into(),
+            }
+        };
+        let r = name(sp.rpages[page]);
+        let w = name(sp.wpages[page]);
+        if r == w { format!("r/w {}", r) } else { format!("r {} / w {}", r, w) }
+    }
+
+    // ---------------------------------------------------------------- snapshots
+
+    /// Everything needed to put the machine back exactly where it is now. Media
+    /// images are not part of it (only the drives' own state), so a snapshot stays
+    /// small; the names of the inserted media are recorded in the header.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        let mut s = StateIo::writer();
+        let mut magic = *MAGIC;
+        s.raw(&mut magic);
+        let media = self.media_slots().iter().map(|m| (m.name.clone(), self.media_status(&m.name).map(|st| st.name).unwrap_or_default())).collect();
+        let mut h = StateHeader {
+            version: VERSION,
+            machine: self.info.name.clone(),
+            emu_version: env!("CARGO_PKG_VERSION").to_string(),
+            now: self.w.now,
+            wall: wall_clock(),
+            media,
+        };
+        s.f(&mut h);
+        self.state_body(&mut s);
+        s.into_bytes()
+    }
+
+    /// Put the machine back into the state a snapshot holds. On success it returns
+    /// the notes worth telling the user about (a device the machine no longer has,
+    /// different media in a slot).
+    ///
+    /// The file's own marker, its version and the machine it was taken from are
+    /// checked before anything is touched, so the usual mistakes (another
+    /// machine's snapshot, some other file) change nothing. A file that gets past
+    /// those and then turns out to be damaged can leave the machine part-way
+    /// loaded; reset it in that case.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<Vec<String>, String> {
+        let h = Machine::state_header(data)?;
+        if h.machine != self.info.name {
+            return Err(format!("this snapshot is of '{}', not '{}'", h.machine, self.info.name));
+        }
+        let mut s = StateIo::reader(data);
+        let mut magic = [0u8; 8];
+        s.raw(&mut magic);
+        let mut hh = StateHeader::default();
+        s.f(&mut hh);
+        self.w.sched.clear();
+        self.w.pending.clear();
+        self.w.now = h.now;
+        self.state_body(&mut s);
+        if let Some(e) = s.error() {
+            return Err(e.to_string());
+        }
+        // the host's side of the mixer starts afresh: emulated time has jumped
+        let now = self.w.now;
+        self.w.audio.rebase_output(now);
+        let mut notes = s.take_warnings();
+        for (slot, name) in &h.media {
+            let now_in = self.media_status(slot).map(|st| st.name).unwrap_or_default();
+            if *name != now_in {
+                notes.push(match (name.is_empty(), now_in.is_empty()) {
+                    (true, _) => format!("{}: the snapshot was taken with the slot empty", slot),
+                    (_, true) => format!("{}: the snapshot was taken with '{}' in the slot", slot, name),
+                    _ => format!("{}: the snapshot was taken with '{}', not '{}'", slot, name, now_in),
+                });
+            }
+        }
+        Ok(notes)
+    }
+
+    /// How many bytes of state each device writes into a snapshot, in definition
+    /// order. A device with no state of its own writes none; this is what the
+    /// snapshot tests check, so that a new chip is not forgotten.
+    pub fn state_report(&mut self) -> Vec<(String, String, usize)> {
+        self.device_types()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, ty))| {
+                let mut s = StateIo::writer();
+                if let Ok(mut d) = self.devs[i].try_borrow_mut() {
+                    d.state(&mut s);
+                }
+                (name, ty, s.into_bytes().len())
+            })
+            .collect()
+    }
+
+    /// Read just the header of a snapshot (to show what it is, before loading it).
+    pub fn state_header(data: &[u8]) -> Result<StateHeader, String> {
+        if data.len() < 8 || &data[..8] != MAGIC {
+            return Err("not an emu state file".into());
+        }
+        let mut s = StateIo::reader(data);
+        let mut magic = [0u8; 8];
+        s.raw(&mut magic);
+        let mut h = StateHeader::default();
+        s.f(&mut h);
+        if let Some(e) = s.error() {
+            return Err(e.to_string());
+        }
+        if h.version != VERSION {
+            return Err(format!("this snapshot is version {}, and this emulator reads version {}", h.version, VERSION));
+        }
+        Ok(h)
+    }
+
+    /// The body of a snapshot, written and read by the same code so the two can
+    /// never fall out of step.
+    fn state_body(&mut self, s: &mut StateIo) {
+        s.chunk("signals", |s| {
+            let mut n = self.w.signals.values.len() as u32;
+            s.f(&mut n);
+            if s.loading() && n as usize != self.w.signals.values.len() {
+                s.fail("snapshot: the machine has a different number of signals");
+                return;
+            }
+            for v in self.w.signals.values.iter_mut() {
+                s.f(v);
+            }
+        });
+        s.chunk("memory", |s| {
+            let mut n = self.w.mem.regions.len() as u32;
+            s.f(&mut n);
+            let count = if s.saving() { self.w.mem.regions.len() } else { n as usize };
+            for i in 0..count {
+                let mut name = if s.saving() { self.w.mem.regions[i].name.clone() } else { String::new() };
+                s.f(&mut name);
+                let mut size = if s.saving() { self.w.mem.regions[i].size } else { 0 };
+                s.f(&mut size);
+                let here = self.w.mem.find(&name).map(|id| self.w.mem.regions[id as usize].clone());
+                match here {
+                    Some(r) if r.size == size => {
+                        let (a, b) = (r.start as usize, (r.start + r.size) as usize);
+                        s.raw(&mut self.w.mem.data[a..b]);
+                    }
+                    other => {
+                        if s.saving() {
+                            s.fail("snapshot: a memory region vanished while saving");
+                            return;
+                        }
+                        // skip a region this machine does not have (or whose size changed)
+                        let mut skip = vec![0u8; size as usize];
+                        s.raw(&mut skip);
+                        match other {
+                            Some(_) => s.warn(format!("memory region '{}' has a different size and was not restored", name)),
+                            None => s.warn(format!("memory region '{}' is not in this machine", name)),
+                        }
+                    }
+                }
+            }
+        });
+        if s.loading() {
+            // rebuild the page tables, clock frequencies and derived signals from
+            // the signal values that were just restored
+            self.settle();
+        }
+        s.chunk("cpus", |s| {
+            let mut n = self.w.cpus.len() as u32;
+            s.f(&mut n);
+            if s.loading() && n as usize != self.w.cpus.len() {
+                s.fail("snapshot: the machine has a different number of CPUs");
+                return;
+            }
+            for slot in self.w.cpus.iter_mut() {
+                s.f(&mut slot.base_time);
+                s.f(&mut slot.cycle_base);
+                s.f(&mut slot.cycles);
+            }
+        });
+        s.chunk("audio", |s| self.w.audio.state(s));
+        s.chunk("sched", |s| {
+            let mut evs: Vec<(u64, u64)> = if s.saving() { self.w.sched.events().iter().map(|e| (e.time, ((e.dev as u64) << 32) | e.tag as u64)).collect() } else { vec![] };
+            s.f(&mut evs);
+            if s.loading() {
+                self.w.sched.clear();
+                for (time, k) in evs {
+                    self.w.sched.schedule((k >> 32) as u32, k as u32, time);
+                }
+            }
+        });
+        let names = self.w.dev_names.clone();
+        let mut count = names.len() as u32;
+        s.f(&mut count);
+        if s.saving() {
+            for (i, n) in names.iter().enumerate() {
+                let tag = format!("dev:{}", n);
+                s.chunk(&tag, |s| {
+                    if let Ok(mut d) = self.devs[i].try_borrow_mut() {
+                        d.state(s);
+                    }
+                });
+            }
+        } else {
+            let mut done = vec![false; names.len()];
+            for _ in 0..count {
+                let Some((tag, _)) = s.peek_chunk() else { break };
+                let found = tag.strip_prefix("dev:").and_then(|x| names.iter().position(|n| n == x));
+                match found {
+                    Some(i) => {
+                        done[i] = true;
+                        s.chunk(&tag, |s| {
+                            if let Ok(mut d) = self.devs[i].try_borrow_mut() {
+                                d.state(s);
+                            }
+                        });
+                    }
+                    None => {
+                        s.skip_chunk();
+                        s.warn(format!("'{}' is not a device of this machine; its state was skipped", tag.trim_start_matches("dev:")));
+                    }
+                }
+                if s.error().is_some() {
+                    return;
+                }
+            }
+            for (i, d) in done.iter().enumerate() {
+                if !d {
+                    s.warn(format!("the snapshot has no state for '{}'", names[i]));
+                }
+            }
+        }
+    }
+}
+
+/// The highest address a bus of `bits` lines can carry.
+fn addr_mask(bits: u32) -> u32 {
+    if bits >= 32 { u32::MAX } else { (1u32 << bits) - 1 }
+}
+
+/// Seconds since the Unix epoch, or 0 where the host has no clock (the browser
+/// build has no `SystemTime`).
+fn wall_clock() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
+}
+
+/// What the debugger shows about one executing device.
+#[derive(Clone, Debug)]
+pub struct CpuView {
+    /// Its `[[device]] name`.
+    pub name: String,
+    /// The processor, e.g. `"Z80"`.
+    pub arch: &'static str,
+    pub addr_bits: u32,
+    pub pc: u32,
+    pub sp: u32,
+    pub halted: bool,
+    pub space: SpaceId,
+    pub space_name: String,
+    pub iospace: Option<IoId>,
+    pub iospace_name: String,
+    pub regs: Vec<Reg>,
+    pub cycles: u64,
+    pub clock_hz: f64,
 }

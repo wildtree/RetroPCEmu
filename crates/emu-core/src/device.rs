@@ -1,6 +1,7 @@
 //! Device trait and the runtime context handed to devices.
 
 use crate::audio::{Audio, StreamId};
+use crate::debug::{BpKind, Step, StopReason, HISTORY, STEP_LIMIT};
 use crate::expr::{Expr, Vars, NO_VARS};
 use crate::host::{Frame, KeyCode, Layer};
 use crate::io::{IoId, IoRead, IoSpace, IoWrite};
@@ -121,6 +122,28 @@ pub trait Device {
     fn debug_state(&self) -> String {
         String::new()
     }
+
+    /// Executing devices: the debugger's view of the processor (registers, the
+    /// program counter, a disassembler). See [`crate::debug::CpuDebug`].
+    fn cpu_debug(&self) -> Option<&dyn crate::debug::CpuDebug> {
+        None
+    }
+    fn cpu_debug_mut(&mut self) -> Option<&mut dyn crate::debug::CpuDebug> {
+        None
+    }
+
+    /// Save and restore everything the device needs to carry on exactly where it
+    /// left off. The same code does both (see [`crate::state`]); a device with no
+    /// state of its own leaves it out, and one whose state is only its registers
+    /// hands them over one by one:
+    ///
+    /// ```ignore
+    /// fn state(&mut self, s: &mut StateIo) {
+    ///     s.f(&mut self.mode);
+    ///     s.f(&mut self.counter);
+    /// }
+    /// ```
+    fn state(&mut self, _s: &mut crate::state::StateIo) {}
 }
 
 pub struct ClockDomain {
@@ -195,7 +218,11 @@ pub struct World {
     pub now: Time,
     pub pending: Vec<(DevId, u32, u32)>,
     pub dev_names: Vec<String>,
+    /// The `[[device]] type` of each device, in the same order as `dev_names`.
+    pub dev_types: Vec<String>,
     pub trace_io: bool,
+    /// Breakpoints and stepping. Costs nothing while `debug.active` is false.
+    pub debug: crate::debug::DebugCtl,
 }
 
 pub struct RunInfo {
@@ -452,11 +479,14 @@ impl<'a> Ctx<'a> {
         let pg = sp.rpages[(a >> sp.page_bits) as usize];
         let off = a & ((1 << sp.page_bits) - 1);
         let unm = sp.unmapped;
+        // whether the debugger is watching this space, from the same cache line as
+        // the rest of it: the flag costs nothing when no watchpoint is set
+        let watched = sp.watched;
         self.wait += pg.wait as u32 + sp.bus_wait_val;
         if pg.hold != 0 {
             self.bus_hold(pg.hold);
         }
-        match pg.kind {
+        let v = match pg.kind {
             PAGE_MEM => self.w.mem.data[(pg.base + off) as usize],
             PAGE_IO => self.io_read(pg.dev as u32, pg.base + off),
             PAGE_DEV => {
@@ -467,7 +497,11 @@ impl<'a> Ctx<'a> {
                 }
             }
             _ => unm,
+        };
+        if watched {
+            self.dbg_access(BpKind::Read, space, a, v);
         }
+        v
     }
 
     #[inline]
@@ -476,6 +510,7 @@ impl<'a> Ctx<'a> {
         let a = addr & sp.addr_mask;
         let pg = sp.wpages[(a >> sp.page_bits) as usize];
         let off = a & ((1 << sp.page_bits) - 1);
+        let watched = sp.watched;
         self.wait += pg.wait as u32 + sp.bus_wait_val;
         if pg.hold != 0 {
             self.bus_hold(pg.hold);
@@ -491,11 +526,128 @@ impl<'a> Ctx<'a> {
             }
             _ => {}
         }
+        if watched {
+            self.dbg_access(BpKind::Write, space, a, v);
+        }
     }
 
     /// Side-effect-free view of a space (DMA observers, debuggers).
     pub fn peek(&self, space: SpaceId, addr: u32) -> u8 {
         self.w.spaces[space as usize].peek(&self.w.mem, addr)
+    }
+
+    // ------------------------------------------------------------ debugger
+
+    /// True while the debug window is open: an executing device must then take
+    /// its single-instruction path and call [`dbg_insn`](Self::dbg_insn) before
+    /// each instruction. False is the normal case and costs one load.
+    #[inline]
+    pub fn dbg_active(&self) -> bool {
+        self.w.debug.active
+    }
+
+    /// True once something has stopped the machine (a watchpoint fired during an
+    /// instruction, or the user asked): the device must leave its `run`.
+    #[inline]
+    pub fn dbg_stopped(&self) -> bool {
+        self.w.debug.stopped
+    }
+
+    /// Called by an executing device before the instruction at `pc` (`sp` is its
+    /// stack pointer, used by step over and step out). True means the device must
+    /// stop *without* executing it.
+    pub fn dbg_insn(&mut self, pc: u32, sp: u32) -> bool {
+        let Some(ci) = self.run.as_ref().map(|r| r.cpu) else { return false };
+        let dev = self.w.cpus.get(ci).map(|s| s.dev);
+        let mut stop: Option<StopReason> = None;
+        {
+            let d = &mut self.w.debug;
+            if d.stopped {
+                return true;
+            }
+            if d.cpus.len() <= ci {
+                d.cpus.resize_with(ci + 1, Default::default);
+            }
+            // the instruction the machine stopped at must not break again at once
+            let skip = std::mem::replace(&mut d.cpus[ci].skip_bp, false);
+            if !skip {
+                if let Some(i) = d.bps.iter().position(|b| b.enabled && b.kind == BpKind::Exec && b.covers(pc)) {
+                    d.bps[i].hits += 1;
+                    if d.bps[i].hits > d.bps[i].pass as u64 {
+                        let (id, once) = (d.bps[i].id, d.bps[i].once);
+                        if once {
+                            d.bps.remove(i);
+                            d.refresh();
+                        }
+                        stop = Some(StopReason::Breakpoint { id, kind: BpKind::Exec, addr: pc, value: None, dev });
+                    }
+                }
+            }
+            if stop.is_none() {
+                let c = &mut d.cpus[ci];
+                match c.step {
+                    None => {}
+                    Some(Step::Count(0)) => stop = Some(StopReason::Step),
+                    Some(Step::Count(n)) => {
+                        c.step = Some(Step::Count(n - 1));
+                        c.step_insns += 1;
+                    }
+                    Some(Step::Until { pc: want, min_sp }) => {
+                        c.step_insns += 1;
+                        if c.step_insns > 1 && want.is_none_or(|t| t == pc) && min_sp.is_none_or(|m| sp >= m) {
+                            stop = Some(StopReason::Step);
+                        } else if c.step_insns > STEP_LIMIT {
+                            stop = Some(StopReason::StepLimit);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(r) = stop {
+            self.w.debug.stop(r);
+            self.dbg_end_slice();
+            return true;
+        }
+        // this one is going to run: it belongs in the history
+        let d = &mut self.w.debug;
+        if d.keep_history {
+            let h = &mut d.cpus[ci].history;
+            if h.len() >= HISTORY {
+                h.pop_front();
+            }
+            h.push_back(pc);
+        }
+        false
+    }
+
+    /// A bus access matched an access breakpoint: stop after this instruction.
+    #[cold]
+    fn dbg_access(&mut self, kind: BpKind, space: u32, addr: u32, v: u8) {
+        let Some(i) = self.w.debug.match_access(kind, space, addr, v) else { return };
+        let dev = self.run.as_ref().map(|r| self.w.cpus[r.cpu].dev);
+        let d = &mut self.w.debug;
+        d.bps[i].hits += 1;
+        if d.bps[i].hits <= d.bps[i].pass as u64 {
+            return;
+        }
+        let (id, once) = (d.bps[i].id, d.bps[i].once);
+        if once {
+            d.bps.remove(i);
+            d.refresh();
+        }
+        d.stop(StopReason::Breakpoint { id, kind, addr, value: Some(v), dev });
+        self.dbg_end_slice();
+    }
+
+    /// End the running device's slice at once (the current instruction still finishes).
+    fn dbg_end_slice(&mut self) {
+        let now = self.now();
+        if let Some(r) = &mut self.run {
+            r.limit = r.cycles;
+            if now < r.slice_end {
+                r.slice_end = now;
+            }
+        }
     }
 
     // ------------------------------------------------------------ I/O
@@ -533,6 +685,11 @@ impl<'a> Ctx<'a> {
         if self.w.trace_io {
             eprintln!("[{:>12}] IN  {}:{:02X} -> {:02X}", self.now() / 1000, self.w.iospaces[io as usize].name, port, v);
         }
+        if self.w.debug.access_bps {
+            // by the port number the space decodes, which is what a breakpoint names
+            // (a Z80 `OUT (n),A` also drives A on the upper address lines)
+            self.dbg_access(BpKind::IoRead, io, p, v);
+        }
         v
     }
 
@@ -545,6 +702,10 @@ impl<'a> Ctx<'a> {
                     d.io_write(crate::io::IO_HOOK | port, v, self);
                 }
                 self.flush_pending();
+                if self.w.debug.access_bps {
+                    let p = port & self.w.iospaces[io as usize].mask;
+                    self.dbg_access(BpKind::IoWrite, io, p, v);
+                }
                 return;
             }
         }
@@ -572,6 +733,9 @@ impl<'a> Ctx<'a> {
             }
         }
         self.flush_pending();
+        if self.w.debug.access_bps {
+            self.dbg_access(BpKind::IoWrite, io, p, v);
+        }
     }
 
     /// Interrupt acknowledge, routed to the device named by the CPU's `int_ack` parameter.

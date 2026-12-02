@@ -10,7 +10,8 @@
 //! (the transmit buffer is empty again, "all sent"), and nothing is received unless
 //! a device hands bytes in with `receive`.
 
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -29,6 +30,19 @@ struct Chan {
     dcd: SigId,
     rts: SigId,
     dtr: SigId,
+}
+
+impl StateField for Chan {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.wr);
+        s.f(&mut self.ptr);
+        s.f(&mut self.rx);
+        s.f(&mut self.rx_ip);
+        s.f(&mut self.tx_ip);
+        s.f(&mut self.ext_ip);
+        s.f(&mut self.rx_first);
+        s.f(&mut self.overrun);
+    }
 }
 
 pub struct Z80Sio {
@@ -244,5 +258,9 @@ impl Device for Z80Sio {
     }
     fn debug_state(&self) -> String {
         format!("A wr={:02X?} B wr={:02X?} int={:?}", self.ch[0].wr, self.ch[1].wr, self.pending())
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.ch);
     }
 }

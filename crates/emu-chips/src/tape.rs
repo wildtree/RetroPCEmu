@@ -6,7 +6,7 @@
 //! * `pulse_tape`: pulse-width tapes sampled directly by the CPU (Sharp MZ series).
 //!   Images: .mzf/.mzt (128-byte header + data), encoded to the MZ pulse format.
 
-use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, Time, US};
+use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, TapeState, TapeStatus, Time, US};
 
 // ====================================================================== serial_tape
 
@@ -349,6 +349,18 @@ impl Device for SerialTape {
     }
     fn debug_state(&self) -> String {
         format!("state={:?} running={} waiting={} seg={} off={} pos={:.1}s", self.state, self.running, self.waiting, self.seg, self.off, self.pos_s)
+    }
+
+    /// Where the tape stands and what the deck is doing. The tape's contents are
+    /// the medium, which a snapshot does not carry.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.state);
+        s.f(&mut self.seg);
+        s.f(&mut self.off);
+        s.f(&mut self.seq);
+        s.f(&mut self.pos_s);
+        s.f(&mut self.running);
+        s.f(&mut self.waiting);
     }
 }
 
@@ -750,6 +762,15 @@ impl Device for PulseTape {
             self.pos_us as f64 / 1e6,
             self.rec.len()
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.state);
+        s.f(&mut self.pos);
+        s.f(&mut self.pos_us);
+        s.f(&mut self.running);
+        s.f(&mut self.rise);
+        s.f(&mut self.rec);
     }
 }
 

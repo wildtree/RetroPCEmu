@@ -11,7 +11,8 @@
 //! outputs: out0..out2
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, StateIo, Time};
 
 #[derive(Default)]
 struct Counter {
@@ -32,6 +33,24 @@ struct Counter {
     count: u32, // edge-clocked counters only
     out: bool,
     phase_hi: bool,
+}
+
+impl StateField for Counter {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.mode);
+        s.f(&mut self.rw);
+        s.f(&mut self.bcd);
+        s.f(&mut self.reload);
+        s.f(&mut self.write_hi);
+        s.f(&mut self.read_hi);
+        s.f(&mut self.latch);
+        s.f(&mut self.partial);
+        s.f(&mut self.running);
+        s.f(&mut self.start);
+        s.f(&mut self.count);
+        s.f(&mut self.out);
+        s.f(&mut self.phase_hi);
+    }
 }
 
 pub struct I8253 {
@@ -420,5 +439,10 @@ impl Device for I8253 {
             .map(|(i, c)| format!("c{}: mode={} n={:#x} run={} out={}", i, c.mode, c.reload, c.running, c.out))
             .collect::<Vec<_>>()
             .join(" | ")
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.c);
+        s.f(&mut self.phase);
     }
 }

@@ -7,7 +7,7 @@
 
 use emu_core::host::{key_code, Layer, OPAQUE, PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, MS, SEC, US};
+use emu_core::{BuildCtx, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, TapeState, TapeStatus, MS, SEC, US};
 
 // ====================================================================== p6_sub
 
@@ -665,6 +665,27 @@ impl Device for P6Sub {
             (0..80).filter(|i| self.count[*i] > 0).map(|i| format!("{}.{}", i / 8, i % 8)).collect::<Vec<_>>().join(" "),
             self.char_held.len()
         )
+    }
+
+    /// The sub-CPU's protocol state, the keyboard matrix and the deck. The tape's
+    /// contents are the medium, but where it stands is kept.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.count);
+        s.f(&mut self.kana);
+        s.f(&mut self.pending);
+        s.f(&mut self.sub_vector);
+        s.f(&mut self.keycode);
+        s.f(&mut self.port_c);
+        s.f(&mut self.pc_latch);
+        s.f(&mut self.tape_pos);
+        s.f(&mut self.recording);
+        s.f(&mut self.rec_byte);
+        s.f(&mut self.cas_switch);
+        s.f(&mut self.baud);
+        s.f(&mut self.tape_unread);
+        s.f(&mut self.vectors);
+        s.f(&mut self.sr_mask);
+        s.f(&mut self.sr_vec_on);
     }
 }
 

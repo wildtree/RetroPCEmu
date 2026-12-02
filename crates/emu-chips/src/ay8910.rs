@@ -9,7 +9,7 @@
 //! Registers keep only their implemented bits, as the AY-3-8910 reads them back.
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, Device, Freq, SigId, Time};
+use emu_core::{BuildCtx, ClockId, Ctx, Device, Freq, SigId, StateIo, Time};
 
 const MASK: [u8; 16] = [0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF];
 
@@ -203,5 +203,20 @@ impl Device for Ay8910 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:02X} regs={:02X?}", self.addr, self.regs)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.regs);
+        s.f(&mut self.addr);
+        s.f(&mut self.count);
+        s.f(&mut self.out);
+        s.f(&mut self.noise_count);
+        s.f(&mut self.lfsr);
+        s.f(&mut self.env_count);
+        s.f(&mut self.env_step);
+        s.f(&mut self.env_attack);
+        s.f(&mut self.env_hold);
+        s.f(&mut self.env_alt);
+        s.f(&mut self.env_holding);
     }
 }

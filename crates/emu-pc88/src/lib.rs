@@ -3,7 +3,7 @@
 //! masks, the disk unit) is built from generic parts in the machine definition.
 
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
 pub fn register(reg: &mut emu_core::Registry) {
     reg.add("pc88_alu", "PC-8801 SR+ GVRAM ALU (expanded access mode)", |bc| Ok(Box::new(Pc88Alu::new(bc)?)));
@@ -64,5 +64,9 @@ impl Device for Pc88Alu {
             0x20 => gv[o] = latch[1],
             _ => gv[0x4000 + o] = latch[0],
         }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.latch);
     }
 }

@@ -13,7 +13,7 @@
 //! Setting the time from the program keeps an offset to the clock above, so the set
 //! time keeps running.
 
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
 pub struct Upd1990 {
     cmd: SigId,
@@ -206,5 +206,15 @@ impl Device for Upd1990 {
     }
     fn debug_state(&self) -> String {
         format!("mode={} cmdreg={:X} shift={:013X} stb={} clk={}", self.mode, self.cmdreg, self.shift, self.stb, self.clk)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.shift);
+        s.f(&mut self.mode);
+        s.f(&mut self.stb);
+        s.f(&mut self.clk);
+        s.f(&mut self.adjust);
+        s.f(&mut self.boot);
+        s.f(&mut self.cmdreg);
     }
 }

@@ -16,11 +16,13 @@
 //! inputs = { int = "main_int", nmi = 0 }
 //! ```
 
+pub mod dis;
 pub mod z80;
 
+use emu_core::debug::{CpuDebug, Insn, Reg};
 use emu_core::io::IoId;
 use emu_core::memory::SpaceId;
-use emu_core::{BuildCtx, Ctx, DevId, Device, Registry, SigId};
+use emu_core::{BuildCtx, Ctx, DevId, Device, Registry, SigId, StateIo};
 use z80::{Z80, Z80Bus};
 
 pub fn register(reg: &mut Registry) {
@@ -154,31 +156,14 @@ impl Device for Z80Device {
             self.core.cycles = r.cycles;
         }
         ctx.wait = 0;
+        // the debugger needs to see every instruction before it runs; without it
+        // (and without a PC trace) the core runs its own loop at full speed
+        let dbg = ctx.dbg_active();
         let mut bus = Bus { ctx, space: self.space, io: self.io, int: self.int, nmi: self.nmi, ack: self.ack, int_vector: self.int_vector };
-        if self.trace.is_empty() {
+        if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {
-            while self.core.cycles < bus.limit() {
-                if self.frozen.is_none() {
-                    if self.core.pc as i64 == self.freeze_pc && bus.ctx.now() >= self.freeze_after {
-                        self.frozen = Some((bus.ctx.now(), self.core.clone()));
-                    }
-                    self.trace[self.trace_pos] = self.core.pc;
-                    self.trace_pos = (self.trace_pos + 1) % self.trace.len();
-                }
-                let lim = self.core.cycles + 1;
-                // single-step through the normal path so interrupts are honoured
-                let saved = bus.ctx.run.as_ref().map(|r| r.limit).unwrap_or(0);
-                if let Some(r) = &mut bus.ctx.run {
-                    r.limit = lim.min(saved);
-                }
-                self.core.run(&mut bus);
-                if let Some(r) = &mut bus.ctx.run {
-                    if r.limit == lim.min(saved) {
-                        r.limit = saved;
-                    }
-                }
-            }
+            self.run_stepwise(&mut bus, dbg);
         }
         let c = self.core.cycles;
         ctx.sync_cycles(c);
@@ -191,6 +176,18 @@ impl Device for Z80Device {
             "halted" => Some(self.core.halted as i64),
             _ => None,
         }
+    }
+
+    fn cpu_debug(&self) -> Option<&dyn CpuDebug> {
+        Some(self)
+    }
+
+    fn cpu_debug_mut(&mut self) -> Option<&mut dyn CpuDebug> {
+        Some(self)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        self.core.state(s);
     }
 
     fn debug_state(&self) -> String {
@@ -235,5 +232,130 @@ impl Device for Z80Device {
             }
         }
         s
+    }
+}
+
+impl Z80Device {
+    /// One instruction at a time, so the PC trace and the debugger can look in
+    /// between. The core's own `run` is still what executes, so interrupts, NMI
+    /// and HALT behave exactly as they do at full speed.
+    fn run_stepwise(&mut self, bus: &mut Bus<'_, '_>, dbg: bool) {
+        while self.core.cycles < bus.limit() {
+            if dbg && bus.ctx.dbg_insn(self.core.pc as u32, self.core.sp as u32) {
+                break;
+            }
+            if !self.trace.is_empty() && self.frozen.is_none() {
+                if self.core.pc as i64 == self.freeze_pc && bus.ctx.now() >= self.freeze_after {
+                    self.frozen = Some((bus.ctx.now(), self.core.clone()));
+                }
+                self.trace[self.trace_pos] = self.core.pc;
+                self.trace_pos = (self.trace_pos + 1) % self.trace.len();
+            }
+            let lim = self.core.cycles + 1;
+            let saved = bus.ctx.run.as_ref().map(|r| r.limit).unwrap_or(0);
+            if let Some(r) = &mut bus.ctx.run {
+                r.limit = lim.min(saved);
+            }
+            self.core.run(&mut *bus);
+            if let Some(r) = &mut bus.ctx.run {
+                if r.limit == lim.min(saved) {
+                    r.limit = saved;
+                }
+            }
+            // a watchpoint may have fired inside the instruction
+            if dbg && bus.ctx.dbg_stopped() {
+                break;
+            }
+        }
+    }
+}
+
+/// The debugger's view of the Z80: its registers, and the disassembler.
+impl CpuDebug for Z80Device {
+    fn arch(&self) -> &'static str {
+        "Z80"
+    }
+
+    fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    fn iospace(&self) -> Option<IoId> {
+        Some(self.io)
+    }
+
+    fn regs(&self) -> Vec<Reg> {
+        let z = &self.core;
+        vec![
+            Reg::pc("PC", z.pc as u32, 16),
+            Reg::sp("SP", z.sp as u32, 16),
+            Reg::new("AF", z.af() as u32, 16),
+            Reg::new("BC", z.bc() as u32, 16),
+            Reg::new("DE", z.de() as u32, 16),
+            Reg::new("HL", z.hl() as u32, 16),
+            Reg::new("IX", z.ix as u32, 16),
+            Reg::new("IY", z.iy as u32, 16),
+            Reg::flags("F", z.f as u32, 8, "SZYHXPNC"),
+            Reg::new("AF'", z.af2 as u32, 16),
+            Reg::new("BC'", z.bc2 as u32, 16),
+            Reg::new("DE'", z.de2 as u32, 16),
+            Reg::new("HL'", z.hl2 as u32, 16),
+            Reg::new("I", z.i as u32, 8),
+            Reg::new("R", z.r as u32, 8),
+            Reg::new("IM", z.im as u32, 8),
+            Reg::new("IFF1", z.iff1 as u32, 1),
+            Reg::new("IFF2", z.iff2 as u32, 1),
+        ]
+    }
+
+    fn set_reg(&mut self, name: &str, v: u32) -> bool {
+        let z = &mut self.core;
+        let [hi, lo] = (v as u16).to_be_bytes();
+        match name {
+            "PC" => z.pc = v as u16,
+            "SP" => z.sp = v as u16,
+            "AF" => [z.a, z.f] = [hi, lo],
+            "BC" => [z.b, z.c] = [hi, lo],
+            "DE" => [z.d, z.e] = [hi, lo],
+            "HL" => [z.h, z.l] = [hi, lo],
+            "IX" => z.ix = v as u16,
+            "IY" => z.iy = v as u16,
+            "F" => z.f = v as u8,
+            "AF'" => z.af2 = v as u16,
+            "BC'" => z.bc2 = v as u16,
+            "DE'" => z.de2 = v as u16,
+            "HL'" => z.hl2 = v as u16,
+            "I" => z.i = v as u8,
+            "R" => z.r = v as u8,
+            "IM" => z.im = (v as u8) & 3,
+            "IFF1" => z.iff1 = v != 0,
+            "IFF2" => z.iff2 = v != 0,
+            _ => return false,
+        }
+        true
+    }
+
+    fn pc(&self) -> u32 {
+        self.core.pc as u32
+    }
+
+    fn sp(&self) -> u32 {
+        self.core.sp as u32
+    }
+
+    fn halted(&self) -> bool {
+        self.core.halted
+    }
+
+    fn disasm(&self, addr: u32, rd: &mut dyn FnMut(u32) -> u8) -> Insn {
+        dis::disasm(addr, rd)
+    }
+
+    fn max_insn_len(&self) -> u32 {
+        4
+    }
+
+    fn stack_width(&self) -> u32 {
+        2
     }
 }

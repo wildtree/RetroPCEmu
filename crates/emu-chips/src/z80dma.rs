@@ -18,15 +18,17 @@
 
 use emu_core::io::IoId;
 use emu_core::memory::SpaceId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId};
+use emu_core::state::StateField;
+use emu_core::{state_enum, BuildCtx, ClockId, Ctx, DevId, Device, SigId, StateIo};
 
 const EV_RUN: u32 = 0;
 
 /// Bytes moved per event at most in continuous / burst mode (the rest follows).
 const CHUNK: u32 = 256;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Follow {
+    #[default]
     ALow,
     AHigh,
     LenLow,
@@ -41,6 +43,33 @@ enum Follow {
     Pulse,
     Vector,
     ReadMask,
+}
+
+state_enum!(Follow {
+    Follow::ALow,
+    Follow::AHigh,
+    Follow::LenLow,
+    Follow::LenHigh,
+    Follow::ATiming,
+    Follow::BTiming,
+    Follow::Mask,
+    Follow::Match,
+    Follow::BLow,
+    Follow::BHigh,
+    Follow::IntCtrl,
+    Follow::Pulse,
+    Follow::Vector,
+    Follow::ReadMask,
+});
+
+impl StateField for Port {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.io);
+        s.f(&mut self.step);
+        s.f(&mut self.cycles);
+        s.f(&mut self.start);
+        s.f(&mut self.counter);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -538,5 +567,35 @@ impl Device for Z80Dma {
             self.int_ctrl,
             if self.pending { "*" } else { "" }
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.follow);
+        s.f(&mut self.op);
+        s.f(&mut self.a_to_b);
+        s.f(&mut self.a);
+        s.f(&mut self.b);
+        s.f(&mut self.a_timed);
+        s.f(&mut self.b_timed);
+        s.f(&mut self.len);
+        s.f(&mut self.count);
+        s.f(&mut self.mask);
+        s.f(&mut self.match_byte);
+        s.f(&mut self.stop_on_match);
+        s.f(&mut self.mode);
+        s.f(&mut self.int_ctrl);
+        s.f(&mut self.vector);
+        s.f(&mut self.int_enabled);
+        s.f(&mut self.rdy_high);
+        s.f(&mut self.auto_restart);
+        s.f(&mut self.enabled);
+        s.f(&mut self.force_ready);
+        s.f(&mut self.occurred);
+        s.f(&mut self.matched);
+        s.f(&mut self.end_of_block);
+        s.f(&mut self.pending);
+        s.f(&mut self.cause);
+        s.f(&mut self.read_mask);
+        s.f(&mut self.reads);
     }
 }

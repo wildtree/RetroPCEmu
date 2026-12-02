@@ -36,6 +36,12 @@ pub enum TapeState {
     Recording,
 }
 
+crate::state_enum!(TapeState {
+    TapeState::Stopped,
+    TapeState::Playing,
+    TapeState::Recording,
+});
+
 #[derive(Clone, Debug, Default)]
 pub struct TapeStatus {
     pub state: TapeState,

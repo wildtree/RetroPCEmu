@@ -7,7 +7,8 @@
 //! params:  fm_volume (1.0), ssg_volume (1.0), volume (overall)
 
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{state_enum, BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, StateIo, Time};
 use std::sync::OnceLock;
 
 /// The YM2608 (OPNA) shares the FM operators and the SSG with this chip.
@@ -187,6 +188,30 @@ impl Op {
     }
 }
 
+state_enum!(Eg { Eg::Attack, Eg::Decay, Eg::Sustain, Eg::Release });
+
+impl StateField for Op {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.dt);
+        s.f(&mut self.mul);
+        s.f(&mut self.tl);
+        s.f(&mut self.ks);
+        s.f(&mut self.ar);
+        s.f(&mut self.dr);
+        s.f(&mut self.sr);
+        s.f(&mut self.sl);
+        s.f(&mut self.rr);
+        s.f(&mut self.phase);
+        s.f(&mut self.inc);
+        s.f(&mut self.env);
+        s.f(&mut self.eg);
+        s.f(&mut self.key);
+        s.f(&mut self.kc);
+        s.f(&mut self.am);
+        s.f(&mut self.am_att);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Channel {
     op: [Op; 4],
@@ -236,6 +261,17 @@ impl Channel {
             _ => o1 + op[1].output(0) + op[2].output(0) + op[3].output(0),
         };
         out.clamp(-8192, 8191)
+    }
+}
+
+impl StateField for Channel {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.op);
+        s.f(&mut self.fnum);
+        s.f(&mut self.block);
+        s.f(&mut self.alg);
+        s.f(&mut self.fb);
+        s.f(&mut self.fb_buf);
     }
 }
 
@@ -328,6 +364,22 @@ impl Ssg {
             }
         }
         sum
+    }
+}
+
+impl StateField for Ssg {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.regs);
+        s.f(&mut self.count);
+        s.f(&mut self.out);
+        s.f(&mut self.noise_count);
+        s.f(&mut self.lfsr);
+        s.f(&mut self.env_count);
+        s.f(&mut self.env_step);
+        s.f(&mut self.env_attack);
+        s.f(&mut self.env_hold);
+        s.f(&mut self.env_alt);
+        s.f(&mut self.env_holding);
     }
 }
 
@@ -657,5 +709,22 @@ impl Device for Ym2203 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:02X} status={:02X} r27={:02X} prescaler={}", self.addr, self.status, self.regs[0x27], self.prescaler)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.regs);
+        s.f(&mut self.prescaler);
+        s.f(&mut self.ch);
+        s.f(&mut self.fnum_latch);
+        s.f(&mut self.ch3_latch);
+        s.f(&mut self.ch3_fnum);
+        s.f(&mut self.ch3_block);
+        s.f(&mut self.mode);
+        s.f(&mut self.eg_timer);
+        s.f(&mut self.eg_counter);
+        s.f(&mut self.status);
+        s.f(&mut self.ssg);
+        s.f(&mut self.ssg_acc);
     }
 }

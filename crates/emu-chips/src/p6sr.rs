@@ -9,7 +9,7 @@
 use crate::pc6001::{pen, P6Video};
 use emu_core::host::{Layer, OPAQUE};
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, Ctx, DevId, Device, SigId};
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo};
 
 // ====================================================================== p6sr_memory
 
@@ -337,6 +337,13 @@ impl Device for P6SrMemory {
     fn debug_state(&self) -> String {
         format!("sr banks r={:02X?} w={:02X?} kanji={} hi={}", &self.regs[..8], &self.regs[8..], self.kanji, self.kanji_hi)
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.regs);
+        s.f(&mut self.kanji);
+        s.f(&mut self.kanji_hi);
+        s.f(&mut self.c3);
+    }
 }
 
 // ====================================================================== p6sr_video
@@ -528,5 +535,10 @@ impl Device for P6SrVideo {
     fn query(&self, key: &str) -> Option<i64> {
         let i: usize = key.strip_prefix("pal_an")?.parse().ok()?;
         self.pal_an.get(i).map(|v| *v as i64)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.pal_an);
+        s.f(&mut self.pal_cg);
     }
 }

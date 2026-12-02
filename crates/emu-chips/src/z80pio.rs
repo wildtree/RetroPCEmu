@@ -11,7 +11,8 @@
 //! inputs:  pa, pb (levels on the pins; default FFh)
 //! outputs: pa_out, pb_out (the output register; input bits read as 1), int
 
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
 #[derive(Clone, Default)]
 struct Port {
@@ -30,6 +31,23 @@ struct Port {
     expect_mask: bool,
     matched: bool,
     pending: bool,
+}
+
+impl StateField for Port {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.mode);
+        s.f(&mut self.dir);
+        s.f(&mut self.out);
+        s.f(&mut self.vector);
+        s.f(&mut self.int_enable);
+        s.f(&mut self.and_logic);
+        s.f(&mut self.active_high);
+        s.f(&mut self.mask);
+        s.f(&mut self.expect_dir);
+        s.f(&mut self.expect_mask);
+        s.f(&mut self.matched);
+        s.f(&mut self.pending);
+    }
 }
 
 pub struct Z80Pio {
@@ -166,5 +184,9 @@ impl Device for Z80Pio {
             .map(|(p, n)| format!("{}: mode {} dir {:02X} out {:02X} vec {:02X} int {} mask {:02X} pending {}", n, p.mode, p.dir, p.out, p.vector, p.int_enable as u8, p.mask, p.pending as u8))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.ports);
     }
 }

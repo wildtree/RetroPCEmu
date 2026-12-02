@@ -116,6 +116,38 @@ impl Z80 {
         z
     }
 
+    /// Save or restore every register (see [`emu_core::state`]). `idx` is left
+    /// out: it only has a meaning part-way through an instruction.
+    pub fn state(&mut self, s: &mut emu_core::StateIo) {
+        s.f(&mut self.a);
+        s.f(&mut self.f);
+        s.f(&mut self.b);
+        s.f(&mut self.c);
+        s.f(&mut self.d);
+        s.f(&mut self.e);
+        s.f(&mut self.h);
+        s.f(&mut self.l);
+        s.f(&mut self.af2);
+        s.f(&mut self.bc2);
+        s.f(&mut self.de2);
+        s.f(&mut self.hl2);
+        s.f(&mut self.ix);
+        s.f(&mut self.iy);
+        s.f(&mut self.sp);
+        s.f(&mut self.pc);
+        s.f(&mut self.i);
+        s.f(&mut self.r);
+        s.f(&mut self.iff1);
+        s.f(&mut self.iff2);
+        s.f(&mut self.im);
+        s.f(&mut self.halted);
+        s.f(&mut self.ei_pending);
+        s.f(&mut self.memptr);
+        s.f(&mut self.cycles);
+        s.f(&mut self.m1_wait);
+        s.f(&mut self.nmi_prev);
+    }
+
     pub fn reset(&mut self) {
         self.pc = 0;
         self.i = 0;

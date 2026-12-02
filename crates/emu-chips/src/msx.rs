@@ -6,7 +6,8 @@
 use emu_core::audio::StreamId;
 use emu_core::media::{TapeState, TapeStatus};
 use emu_core::memory::{RegionId, SpaceId};
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, Time, NS, US};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, Time, NS, US};
 
 // ====================================================================== cartridge
 
@@ -130,6 +131,16 @@ const SCC_DIV: u64 = 64;
 /// to 64KB are placed by their "AB" header.
 ///
 /// params:  slot (media slot name, "cart"), label, clock (for the SCC; the CPU clock)
+impl StateField for Scc {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.wave);
+        s.f(&mut self.period);
+        s.f(&mut self.vol);
+        s.f(&mut self.enable);
+        s.f(&mut self.pos);
+    }
+}
+
 pub struct MsxCartridge {
     slot: String,
     label: String,
@@ -316,6 +327,13 @@ impl Device for MsxCartridge {
     fn debug_state(&self) -> String {
         format!("{} {}KB mapper={} base={:04X} banks={:?} scc={}", self.name, self.rom.len() / 1024, self.mapper.name(), self.base, self.banks, self.scc_on)
     }
+
+    /// The mapper's banks and the SCC. The ROM image is the medium.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.banks);
+        s.f(&mut self.scc_on);
+        s.f(&mut self.scc);
+    }
 }
 
 // ====================================================================== expanded slot
@@ -354,6 +372,10 @@ impl Device for MsxSlotReg {
         } else {
             ctx.write(self.through, 0xFF00 | (a & 0xFF), v);
         }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.reg);
     }
 }
 
@@ -435,6 +457,11 @@ impl Device for MsxKanji {
         let v = (v & 0x3F) as u32;
         self.addr[k] = if reg & 1 == 0 { (self.addr[k] & 0xFC0) | v } else { (self.addr[k] & 0x3F) | (v << 6) };
         self.count[k] = 0;
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.count);
     }
 }
 
@@ -816,6 +843,15 @@ impl Device for MsxTape {
     }
     fn debug_state(&self) -> String {
         format!("state={:?} running={} pos={}/{} recorded={} edges", self.state, self.running, self.pos, self.sig.len(), self.rec.len())
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.state);
+        s.f(&mut self.pos);
+        s.f(&mut self.pos_t);
+        s.f(&mut self.running);
+        s.f(&mut self.last_edge);
+        s.f(&mut self.rec);
     }
 }
 

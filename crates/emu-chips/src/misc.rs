@@ -3,7 +3,7 @@
 
 use emu_core::audio::StreamId;
 use emu_core::memory::RegionId;
-use emu_core::{key_code, BuildCtx, Ctx, DevId, Device, Freq, KeyCode, SigId, Time, SEC};
+use emu_core::{key_code, BuildCtx, Ctx, DevId, Device, Freq, KeyCode, SigId, StateIo, Time, SEC};
 
 // ---------------------------------------------------------------- priority_intc
 
@@ -88,6 +88,11 @@ impl Device for PriorityIntc {
     fn debug_state(&self) -> String {
         format!("pending={:02X} level_en={:02X}", self.pending, self.level_en)
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.pending);
+        s.f(&mut self.level_en);
+    }
 }
 
 // ---------------------------------------------------------------- periodic
@@ -132,6 +137,10 @@ impl Device for Periodic {
             ctx.set_signal(self.out, 0);
         }
         ctx.schedule_in(self.id, 0, self.period);
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.level);
     }
 }
 
@@ -308,6 +317,13 @@ impl Device for MatrixKeyboard {
         self.update_cols(ctx);
         true
     }
+
+    /// Which matrix positions are held down. The host keys that put them there
+    /// are not part of the machine, so a snapshot taken with a key down comes
+    /// back with it down until it is pressed and released again.
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.count);
+    }
 }
 
 // ---------------------------------------------------------------- kanji_rom
@@ -345,6 +361,10 @@ impl Device for KanjiRom {
             1 => self.addr = (self.addr & 0x00FF) | ((v as u16) << 8),
             _ => {}
         }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
     }
 }
 
@@ -402,6 +422,12 @@ impl Device for Beeper {
     }
     fn sound_update(&mut self, until: Time, ctx: &mut Ctx) {
         self.render(until, ctx);
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.enable);
+        s.f(&mut self.direct);
+        s.f(&mut self.phase);
     }
 }
 
@@ -504,6 +530,15 @@ impl Device for I8251 {
         self.rx_data = value as u8;
         self.rx_ready = true;
         self.update(ctx);
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.expect_mode);
+        s.f(&mut self.command);
+        s.f(&mut self.rx_data);
+        s.f(&mut self.rx_ready);
+        s.f(&mut self.overrun);
+        s.f(&mut self.tx_seq);
     }
 }
 

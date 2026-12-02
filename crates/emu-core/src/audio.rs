@@ -5,6 +5,7 @@
 //! stream to the host rate with linear interpolation. The host only ever sees
 //! interleaved stereo `f32` at the rate it asked for.
 
+use crate::state::StateIo;
 use crate::time::{Freq, Time};
 use std::collections::VecDeque;
 
@@ -48,6 +49,21 @@ impl Stream {
         self.generated = 0;
         self.buf_start = 0;
     }
+    /// A sound device paces itself by what its stream still owes ([`due`](Self::due)),
+    /// so a snapshot has to put that bookkeeping back or the chip would come back
+    /// a few samples out of step. The samples waiting to be mixed are not kept:
+    /// the host has long since played them.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.rate);
+        s.f(&mut self.epoch);
+        s.f(&mut self.generated);
+        s.f(&mut self.hold);
+        if s.loading() {
+            self.buf.clear();
+            self.buf_start = self.generated;
+        }
+    }
+
     fn sample_at(&mut self, t: Time) -> [f32; 2] {
         if t < self.epoch || self.rate.is_stopped() {
             return self.hold;
@@ -116,6 +132,29 @@ impl Audio {
         if s.rate != rate {
             s.restart(now, rate);
         }
+    }
+
+    /// What each stream has generated so far, which is how its device knows how
+    /// much sound it still owes.
+    pub fn state(&mut self, s: &mut StateIo) {
+        let mut n = self.streams.len() as u32;
+        s.f(&mut n);
+        if s.loading() && n as usize != self.streams.len() {
+            s.fail("snapshot: the machine has a different number of sound streams");
+            return;
+        }
+        for st in self.streams.iter_mut() {
+            st.state(s);
+        }
+    }
+
+    /// Start the host's side of the mixer again at `now`, throwing away what was
+    /// buffered: for after a snapshot has been loaded and emulated time jumped.
+    /// The streams themselves keep the position their devices expect.
+    pub fn rebase_output(&mut self, now: Time) {
+        self.out_epoch = now;
+        self.out_generated = 0;
+        self.out.clear();
     }
 
     pub fn set_out_rate(&mut self, hz: f64, now: Time) {

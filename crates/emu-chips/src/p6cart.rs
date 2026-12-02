@@ -21,7 +21,7 @@
 //! mkII's SCC sound is not emulated (reads FFh).
 
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, Ctx, Device, MediaInfo, MediaKind, MediaStatus, SigId};
+use emu_core::{state_enum, BuildCtx, Ctx, Device, MediaInfo, MediaKind, MediaStatus, SigId, StateIo};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -35,6 +35,8 @@ enum Kind {
 const ROM: u8 = 0x00;
 const RAM: u8 = 0x40;
 const NONE: u8 = 0xC0;
+
+state_enum!(Kind { Kind::Empty, Kind::Plain, Kind::Sol1, Kind::Sol2, Kind::Sol3 });
 
 pub struct P6Cartridge {
     ram: RegionId,
@@ -228,5 +230,13 @@ impl Device for P6Cartridge {
     }
     fn debug_state(&self) -> String {
         format!("kind={:?} banks={:02X?} set={}", self.kind, self.banks, self.bank_set)
+    }
+
+    /// The bank registers and the cartridge's own RAM. The ROM image is the medium.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.kind);
+        s.f(&mut self.banks);
+        s.f(&mut self.bank_set);
+        s.block(&mut self.cram);
     }
 }

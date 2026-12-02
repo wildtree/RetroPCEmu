@@ -35,7 +35,7 @@ pub struct DataLayout {
 }
 
 impl DataLayout {
-    pub const SUBDIRS: [&'static str; 4] = ["ROM", "DISK", "TAPE", "SLOT"];
+    pub const SUBDIRS: [&'static str; 5] = ["ROM", "DISK", "TAPE", "SLOT", "STATE"];
 
     pub fn new(root: impl Into<PathBuf>) -> DataLayout {
         DataLayout { root: root.into() }
@@ -63,6 +63,11 @@ impl DataLayout {
             crate::MediaKind::Tape => "TAPE",
             crate::MediaKind::Other => "SLOT",
         })
+    }
+
+    /// Where state snapshots of a machine are kept.
+    pub fn state_dir(&self, machine: &str) -> PathBuf {
+        self.machine_dir(machine).join("STATE")
     }
 
     /// Create the machine's directory tree (ignored when it cannot be created).

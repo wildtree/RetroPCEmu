@@ -12,7 +12,8 @@
 
 use crate::ym2203::{Eg, Op};
 use emu_core::audio::StreamId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, Freq, SigId, StateIo, Time};
 use std::sync::OnceLock;
 
 /// DT1 (ymfm s_detune_adjustment), by key code 0-31, for DT1 & 3 = 1, 2, 3.
@@ -58,6 +59,25 @@ struct Ch {
 
 /// register slot k (address bits 4-3: M1, M2, C1, C2) -> algorithm operator
 const SLOT_OP: [usize; 4] = [0, 2, 1, 3];
+
+impl StateField for Ch {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.op);
+        s.f(&mut self.kc);
+        s.f(&mut self.kf);
+        s.f(&mut self.alg);
+        s.f(&mut self.fb);
+        s.f(&mut self.fb_buf);
+        s.f(&mut self.left);
+        s.f(&mut self.right);
+        s.f(&mut self.pms);
+        s.f(&mut self.ams);
+        s.f(&mut self.am_en);
+        s.f(&mut self.dt1);
+        s.f(&mut self.dt2);
+        s.f(&mut self.mul);
+    }
+}
 
 pub struct Ym2151 {
     id: DevId,
@@ -510,5 +530,22 @@ impl Device for Ym2151 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:02X} status={:02X} r14={:02X}", self.addr, self.status, self.regs[0x14])
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.regs);
+        s.f(&mut self.ch);
+        s.f(&mut self.eg_timer);
+        s.f(&mut self.eg_counter);
+        s.f(&mut self.lfo_counter);
+        s.f(&mut self.lfo_lfsr);
+        s.f(&mut self.lfo_am);
+        s.f(&mut self.lfo_pm);
+        s.f(&mut self.noise_lfsr);
+        s.f(&mut self.noise_count);
+        s.f(&mut self.noise_state);
+        s.f(&mut self.status);
+        s.f(&mut self.busy_end);
     }
 }

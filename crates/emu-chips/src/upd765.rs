@@ -13,7 +13,8 @@
 
 use crate::d88::Disk;
 use emu_core::{MediaCmd, MediaInfo, MediaKind, MediaStatus};
-use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, US};
+use emu_core::state::StateField;
+use emu_core::{state_enum, BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, US};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
@@ -44,6 +45,27 @@ impl Drive {
     }
     fn disk_mut(&mut self) -> Option<&mut Disk> {
         self.disks.get_mut(self.cur)
+    }
+}
+
+state_enum!(Phase {
+    Phase::Idle,
+    Phase::Command,
+    Phase::ExecRead,
+    Phase::ExecWrite,
+    Phase::ExecFormat,
+    Phase::Result,
+});
+
+impl StateField for Drive {
+    /// Where the head stands, not what is on the disk: the images are the media,
+    /// which a snapshot does not carry.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.cur);
+        s.f(&mut self.pcn);
+        s.f(&mut self.index);
+        s.f(&mut self.ready_changed);
+        s.f(&mut self.activity);
     }
 }
 
@@ -862,6 +884,34 @@ impl Device for Upd765 {
             self.result,
             self.drives.iter().map(|d| d.pcn).collect::<Vec<_>>()
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.drives);
+        s.f(&mut self.phase);
+        s.f(&mut self.cmd);
+        s.f(&mut self.cmd_len);
+        s.f(&mut self.cmd_pos);
+        s.f(&mut self.result);
+        s.f(&mut self.res_pos);
+        s.block(&mut self.buf);
+        s.f(&mut self.buf_pos);
+        s.f(&mut self.data_ready);
+        s.f(&mut self.seek_status);
+        s.f(&mut self.us);
+        s.f(&mut self.hd);
+        s.f(&mut self.c);
+        s.f(&mut self.h);
+        s.f(&mut self.r);
+        s.f(&mut self.n);
+        s.f(&mut self.eot);
+        s.f(&mut self.st1);
+        s.f(&mut self.st2);
+        s.f(&mut self.sec_index);
+        s.f(&mut self.diag_pos);
+        s.f(&mut self.stop_after);
+        s.f(&mut self.tc);
+        s.f(&mut self.int);
     }
 }
 

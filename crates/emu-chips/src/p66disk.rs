@@ -28,7 +28,7 @@
 //! params: drives (2), slot_prefix ("fdd"), sector_gap_us.
 
 use crate::upd765::Upd765;
-use emu_core::{BuildCtx, Ctx, Device, MediaCmd, MediaInfo, MediaStatus};
+use emu_core::{BuildCtx, Ctx, Device, MediaCmd, MediaInfo, MediaStatus, StateIo};
 
 pub struct P66Disk {
     fdc: Upd765,
@@ -157,5 +157,14 @@ impl Device for P66Disk {
     }
     fn debug_state(&self) -> String {
         format!("len={} moved={} ext={} b2out={} {}", self.length, self.moved, self.ext_drive, self.b2_out, self.fdc.debug_state())
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        self.fdc.state(s);
+        s.raw(&mut self.buf);
+        s.f(&mut self.length);
+        s.f(&mut self.moved);
+        s.f(&mut self.ext_drive);
+        s.f(&mut self.b2_out);
     }
 }

@@ -16,7 +16,8 @@
 //!          off), motor_off_ms (0: time the motor keeps turning after the input drops)
 
 use crate::d88::{Disk, Sector};
-use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, Time, MS, US};
+use emu_core::state::StateField;
+use emu_core::{state_enum, BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, Time, MS, US};
 
 const ST_BUSY: u8 = 0x01;
 const ST_DRQ: u8 = 0x02; // type I: index
@@ -76,6 +77,26 @@ impl Drive {
     }
     fn disk_mut(&mut self) -> Option<&mut Disk> {
         self.disks.get_mut(self.cur)
+    }
+}
+
+state_enum!(Cmd {
+    Cmd::None,
+    Cmd::Type1,
+    Cmd::Read,
+    Cmd::Write,
+    Cmd::ReadAddress,
+    Cmd::ReadTrack,
+    Cmd::WriteTrack,
+});
+
+impl StateField for Drive {
+    /// Where the head stands, not what is on the disk.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.cur);
+        s.f(&mut self.cyl);
+        s.f(&mut self.activity);
+        s.f(&mut self.next_id);
     }
 }
 
@@ -644,6 +665,23 @@ impl Device for Mb8877 {
             self.pos,
             self.buf.len()
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.drives);
+        s.f(&mut self.motor_on);
+        s.f(&mut self.motor_off);
+        s.f(&mut self.command);
+        s.f(&mut self.status);
+        s.f(&mut self.track);
+        s.f(&mut self.sector);
+        s.f(&mut self.data);
+        s.f(&mut self.cmd);
+        s.f(&mut self.step_in);
+        s.f(&mut self.spinning);
+        s.block(&mut self.buf);
+        s.f(&mut self.pos);
+        s.f(&mut self.target);
     }
 }
 

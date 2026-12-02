@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub type RegionId = u32;
 pub type SpaceId = u32;
 
+#[derive(Clone)]
 pub struct Region {
     pub name: String,
     pub start: u32,
@@ -103,6 +104,9 @@ pub struct Space {
     /// wait states added to every access (`[[space]] wait`), and its current value
     pub bus_wait: Option<Expr>,
     pub bus_wait_val: u32,
+    /// The debugger has a read or write breakpoint in this space. Kept here, beside
+    /// the page table, so that looking at it on every access is free.
+    pub watched: bool,
 }
 
 impl Space {
@@ -119,6 +123,7 @@ impl Space {
             page_rules: vec![vec![]; n],
             bus_wait: None,
             bus_wait_val: 0,
+            watched: false,
         }
     }
 
@@ -210,6 +215,20 @@ impl Space {
         }
         self.rpages[p] = rp;
         self.wpages[p] = wp;
+    }
+
+    /// Side-effect-free write into whatever RAM or ROM the address lands in (the
+    /// debugger's memory editor). False when the page is not plain memory.
+    pub fn poke(&self, mem: &mut Memory, addr: u32, v: u8) -> bool {
+        let addr = addr & self.addr_mask;
+        let pg = self.wpages[(addr >> self.page_bits) as usize];
+        // writes may be unmapped (ROM) where reads are not: fall back to the read page
+        let pg = if pg.kind == PAGE_MEM { pg } else { self.rpages[(addr >> self.page_bits) as usize] };
+        if pg.kind != PAGE_MEM {
+            return false;
+        }
+        mem.data[(pg.base + (addr & (self.page_size() - 1))) as usize] = v;
+        true
     }
 
     /// Side-effect-free read through the page table (for DMA-like observers and debuggers).

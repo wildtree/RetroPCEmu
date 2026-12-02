@@ -19,7 +19,8 @@
 //! long as the real engine would take.
 
 use emu_core::host::{Layer, OPAQUE};
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, StateIo, Time};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Variant {
@@ -111,6 +112,21 @@ struct Cmd {
     dix: i32,
     diy: i32,
     busy_until: Time,
+}
+
+impl StateField for Cmd {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.op);
+        s.f(&mut self.lop);
+        s.f(&mut self.x);
+        s.f(&mut self.y);
+        s.f(&mut self.left);
+        s.f(&mut self.lines);
+        s.f(&mut self.nx);
+        s.f(&mut self.dix);
+        s.f(&mut self.diy);
+        s.f(&mut self.busy_until);
+    }
 }
 
 pub struct Vdp {
@@ -1191,5 +1207,28 @@ impl Device for Vdp {
             self.line,
             self.cmd.op
         )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.vram);
+        s.f(&mut self.regs);
+        s.f(&mut self.status);
+        s.f(&mut self.latch);
+        s.f(&mut self.pal_latch);
+        s.f(&mut self.addr);
+        s.f(&mut self.read_buf);
+        s.f(&mut self.palette);
+        s.f(&mut self.pal_rgb);
+        s.f(&mut self.line);
+        s.f(&mut self.cur);
+        s.f(&mut self.line_start);
+        s.f(&mut self.line_time);
+        s.f(&mut self.top);
+        s.f(&mut self.height);
+        s.f(&mut self.frame);
+        s.f(&mut self.blink_on);
+        s.f(&mut self.blink_count);
+        s.f(&mut self.overflow);
+        s.f(&mut self.cmd);
     }
 }

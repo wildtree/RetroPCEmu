@@ -32,6 +32,11 @@ impl Scheduler {
         self.events.iter().find(|e| e.dev == dev && e.tag == tag).map(|e| e.time)
     }
 
+    /// Every pending event (for snapshots).
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
     pub fn next_time(&self) -> Time {
         self.events.iter().map(|e| e.time).min().unwrap_or(Time::MAX)
     }

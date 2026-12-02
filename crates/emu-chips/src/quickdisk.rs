@@ -25,7 +25,8 @@
 //!
 //! regs:    0 = ch A data, 1 = ch B data, 2 = ch A control, 3 = ch B control
 
-use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, Time, SEC, US};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, StateIo, Time, SEC, US};
 use std::collections::VecDeque;
 
 const SYNC: u16 = 0x16;
@@ -67,6 +68,17 @@ impl Channel {
     }
     fn rx_enabled(&self) -> bool {
         self.wr[3] & 1 != 0
+    }
+}
+
+impl StateField for Channel {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.wr);
+        s.f(&mut self.ptr);
+        s.f(&mut self.rx);
+        s.f(&mut self.hunt);
+        s.f(&mut self.sync_prev);
+        s.f(&mut self.tx_busy);
     }
 }
 
@@ -518,6 +530,19 @@ impl Device for QuickDisk {
             self.ch[0].wr[5],
             self.ch[1].wr[5]
         )
+    }
+
+    /// The SIO and the drive. What is on the disk is the medium, which a snapshot
+    /// does not carry.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.ch);
+        s.f(&mut self.motor);
+        s.f(&mut self.on_track);
+        s.f(&mut self.writing);
+        s.f(&mut self.pos);
+        s.f(&mut self.first_byte);
+        s.f(&mut self.write_end);
+        s.f(&mut self.activity);
     }
 }
 

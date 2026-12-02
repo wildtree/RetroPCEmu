@@ -13,7 +13,7 @@
 
 use emu_core::host::{Layer, OPAQUE};
 use emu_core::memory::{RegionId, SpaceId};
-use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, SEC};
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
 
 /// Read every colour of a palette device (0x00RRGGBB).
 pub fn fetch_palette(ctx: &Ctx, dev: DevId) -> Vec<u32> {
@@ -283,6 +283,11 @@ impl Device for VideoTiming {
         ctx.set_signal(self.vblank_n, !self.in_vblank as u32);
         self.next(ctx);
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.in_vblank);
+        s.f(&mut self.in_hblank);
+    }
 }
 
 // ====================================================================== blank_wait
@@ -336,6 +341,10 @@ impl Device for BlankWait {
     }
     fn bus_hold(&mut self, ctx: &mut Ctx) {
         self.hold(ctx);
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.blank_start);
     }
 }
 
@@ -599,6 +608,10 @@ impl Device for CharDisplay {
                 }
             }
         }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.frame);
     }
 }
 
@@ -867,5 +880,9 @@ impl Device for Upd3301Text {
                 }
             }
         }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.frame);
     }
 }

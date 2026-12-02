@@ -578,6 +578,7 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         let name = w.dev_names[i].clone();
         let ty = t.get("type").and_then(|v| v.as_str()).ok_or_else(|| format!("device '{}' has no type", name))?;
         let factory = reg.get(ty).ok_or_else(|| format!("device '{}': unknown type '{}'", name, ty))?;
+        w.dev_types.push(ty.to_string());
         let mut bc = BuildCtx {
             id: i as DevId,
             name: name.clone(),

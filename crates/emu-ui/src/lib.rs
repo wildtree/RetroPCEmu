@@ -7,7 +7,9 @@
 
 use egui::{Context, Rect, Response, Ui};
 
+mod debugger;
 mod keyboard;
+pub use debugger::{stop_reason_text, DebugCmd, Debugger};
 pub use keyboard::SoftKeyboard;
 
 /// Shown under the version in the About dialogs.

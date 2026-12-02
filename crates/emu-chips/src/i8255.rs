@@ -7,7 +7,7 @@
 //!          idle (0xFF) – what the outputs show while their pins are inputs (after
 //!          reset): 0xFF pulled up, 0x00 pulled down
 
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
 pub struct I8255 {
     pa: u8,
@@ -111,5 +111,12 @@ impl Device for I8255 {
     }
     fn debug_state(&self) -> String {
         format!("ctrl={:02X} A={:02X} B={:02X} C={:02X}", self.ctrl, self.pa, self.pb, self.pc)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.pa);
+        s.f(&mut self.pb);
+        s.f(&mut self.pc);
+        s.f(&mut self.ctrl);
     }
 }

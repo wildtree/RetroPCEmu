@@ -3,7 +3,7 @@
 //! These hold the programmed state; a machine-specific video device reads it through
 //! `query()` and composes the picture. The CRTC also generates frame timing.
 
-use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, Time, SEC};
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
 
 // ---------------------------------------------------------------- uPD3301
 
@@ -221,6 +221,21 @@ impl Device for Upd3301 {
     fn debug_state(&self) -> String {
         format!("params={:02X?} display={} cursor={:?}", self.params, self.display, self.cursor)
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.cmd);
+        s.f(&mut self.params);
+        s.f(&mut self.nparam);
+        s.f(&mut self.expect);
+        s.f(&mut self.cursor);
+        s.f(&mut self.display);
+        s.f(&mut self.reverse);
+        s.f(&mut self.cursor_on);
+        s.f(&mut self.status);
+        s.f(&mut self.in_vrtc);
+        s.f(&mut self.frame);
+        s.f(&mut self.lines_left);
+    }
 }
 
 // ---------------------------------------------------------------- i8257
@@ -296,5 +311,13 @@ impl Device for I8257 {
     }
     fn debug_state(&self) -> String {
         format!("mode={:02X} addr={:04X?} count={:04X?}", self.mode, self.addr, self.count)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.addr);
+        s.f(&mut self.count);
+        s.f(&mut self.mode);
+        s.f(&mut self.ff);
+        s.f(&mut self.status);
     }
 }

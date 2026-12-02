@@ -7,7 +7,7 @@
 use crate::audio::{self, AudioBuf};
 use crate::filebrowser::{BrowserLabels, BrowserResult, FileBrowser};
 use crate::settings::Settings;
-use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, TapeState};
+use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use glutin::config::{ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
 use glutin::display::{GetGlDisplay, GlDisplay};
@@ -119,6 +119,8 @@ enum Purpose {
     OpenMachine,
     Insert(String),
     SaveAs(String),
+    SaveState,
+    LoadState,
 }
 
 enum Action {
@@ -153,6 +155,12 @@ enum Action {
     /// a new tape (MediaCmd::Record) or blank disk (NewBlank) in place of what is
     /// in the slot, named in the machine's TAPE / DISK folder
     NewMedia(String, MediaCmd),
+    /// show or hide the debug window (which switches the debugger on and off)
+    Debugger(bool),
+    SaveStateDialog,
+    SaveState(PathBuf),
+    LoadStateDialog,
+    LoadState(PathBuf),
 }
 
 /// Key presses for EMU_TYPE: each character pressed for 60ms, 120ms apart, from 3s;
@@ -399,6 +407,9 @@ pub struct Gui {
     confirm_quit: bool,
     message: Option<(String, Instant)>,
     actions: Vec<Action>,
+    /// the debug window (registers, breakpoints, disassembly, memory, watches):
+    /// while it is open the machine's debugger is on
+    dbg: emu_ui::Debugger,
     /// the on-screen keyboard (shown when settings.soft_keyboard), and the one for
     /// machines whose definition has none
     soft_kbd: emu_ui::SoftKeyboard,
@@ -623,6 +634,9 @@ impl Gui {
             confirm_quit: false,
             message: None,
             actions: vec![],
+            // EMU_DEBUGGER=1: open the debug window at start (for a look at it
+            // without clicking, and for anyone who always wants it)
+            dbg: emu_ui::Debugger::new(std::env::var_os("EMU_DEBUGGER").is_some_and(|v| v != "0")),
             soft_kbd: Default::default(),
             generic_kbd: emu_modules::generic_keyboard(),
             shift: false,
@@ -905,6 +919,7 @@ impl Gui {
             Purpose::OpenMachine => {
                 if self.machine_path.is_file() { self.machine_path.parent().map(|p| p.to_path_buf()) } else { crate::paths::user_machines_dir() }
             }
+            Purpose::SaveState | Purpose::LoadState => self.state_dir(),
             Purpose::Insert(s) | Purpose::SaveAs(s) => self.media_paths.get(s).and_then(|p| p.parent().map(|p| p.to_path_buf())).or_else(|| {
                 // the machine's DISK / TAPE / SLOT folder
                 let kind = self.m.media_slots().into_iter().find(|x| x.name == *s)?.info.kind;
@@ -941,7 +956,16 @@ impl Gui {
             Purpose::OpenMachine => self.actions.push(Action::LoadMachine(p)),
             Purpose::Insert(s) => self.actions.push(Action::Insert(s, p)),
             Purpose::SaveAs(s) => self.actions.push(Action::SaveAs(s, p)),
+            Purpose::SaveState => self.actions.push(Action::SaveState(p)),
+            Purpose::LoadState => self.actions.push(Action::LoadState(p)),
         }
+    }
+
+    /// The machine's STATE folder, made if it is not there yet.
+    fn state_dir(&self) -> Option<PathBuf> {
+        let d = crate::paths::data_layout()?.state_dir(&self.m.info.name);
+        std::fs::create_dir_all(&d).ok()?;
+        Some(d)
     }
 
     /// A file name not taken yet for a new image in the slot, in the machine's
@@ -959,9 +983,54 @@ impl Gui {
         self.m.media_slots().into_iter().find(|s| s.name == slot).map(|s| s.info)
     }
 
+    /// Write a snapshot of the machine to `p`.
+    fn save_state(&mut self, p: &Path) {
+        let data = self.m.save_state();
+        match std::fs::write(p, data) {
+            Ok(()) => self.notify(format!("{} → {}", t("状態を保存", "state saved"), p.display())),
+            Err(e) => self.notify(format!("{}: {}", p.display(), e)),
+        }
+    }
+
+    /// Put the machine back into a snapshot's state.
+    fn load_state(&mut self, p: &Path) {
+        let data = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) => {
+                self.notify(format!("{}: {}", p.display(), e));
+                return;
+            }
+        };
+        match self.m.load_state(&data) {
+            Ok(notes) => {
+                let mut msg = format!("{} ← {}", t("状態を読み込み", "state loaded"), p.display());
+                if !notes.is_empty() {
+                    msg.push_str(" — ");
+                    msg.push_str(&notes.join("; "));
+                }
+                self.notify(msg);
+                self.audio.lock().map(|mut b| b.clear()).ok();
+            }
+            Err(e) => self.notify(format!("{}: {}", t("読み込めません", "cannot load"), e)),
+        }
+    }
+
     fn do_action(&mut self, a: Action) {
         match a {
             Action::Reset => self.m.reset(),
+            Action::Debugger(on) => {
+                self.dbg.open = on;
+                if on {
+                    self.paused = false;
+                }
+            }
+            Action::SaveStateDialog => {
+                let name = format!("{}-{}.emustate", crate::paths::machine_name(&self.machine_path).unwrap_or_else(|| "state".into()), crate::console::utc_stamp());
+                self.pick_file(Purpose::SaveState, t("状態を保存", "Save state"), vec!["emustate".into()], true, name)
+            }
+            Action::SaveState(p) => self.save_state(&p),
+            Action::LoadStateDialog => self.pick_file(Purpose::LoadState, t("状態を読み込み", "Load state"), vec!["emustate".into()], false, String::new()),
+            Action::LoadState(p) => self.load_state(&p),
             Action::Quit => self.request_quit(),
             Action::OpenMachineDialog => {
                 self.pick_file(Purpose::OpenMachine, t("マシン定義を開く", "Open machine definition"), vec!["toml".into()], false, String::new())
@@ -1124,7 +1193,16 @@ impl Gui {
                 self.settings.save();
             }
             Action::Pause(p) => {
-                self.paused = p;
+                // while the debugger is on it is the one that holds the machine, so
+                // the pause button becomes its Run / Break
+                if self.dbg.open {
+                    if p {
+                        self.m.debug_break();
+                    } else {
+                        self.m.debug_resume();
+                    }
+                }
+                self.paused = p && !self.dbg.open;
                 self.last = Instant::now();
             }
         }
@@ -1352,7 +1430,8 @@ impl Gui {
         let bar = bars.then(|| emu_ui::bar(ctx, "toolbar", true, over, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = emu_ui::tool_width(ui.available_width(), 8);
-            let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
+            let held = self.paused || self.m.debug_stopped();
+            let (pause_icon, pause_label) = if held { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
             let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ウィンドウ", "Window"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 for (i, (panel, icon, label)) in [
@@ -1378,8 +1457,8 @@ impl Gui {
                 if tool_button(ui, w, "⌨", t("キー", "Keys"), size, kbd_on, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!kbd_on));
                 }
-                if tool_button(ui, w, pause_icon, pause_label, size, self.paused, tsel == Some(5)).clicked() {
-                    acts.push(Action::Pause(!self.paused));
+                if tool_button(ui, w, pause_icon, pause_label, size, held, tsel == Some(5)).clicked() {
+                    acts.push(Action::Pause(!held));
                 }
                 // in full screen it takes you back to the window, and says so
                 let (fs_icon, fs_label) = if fs { ("🗖", t("ウィンドウ", "Window")) } else { ("⛶", t("全画面", "Full")) };
@@ -1442,9 +1521,14 @@ impl Gui {
                         ui.label(format!("{:.2}MHz", hz / 1e6));
                     }
                     ui.label(format!("{:.0}fps", self.fps));
-                    match (self.paused, self.speed) {
+                    match (self.paused || self.m.debug_stopped(), self.speed) {
                         (true, _) => {
-                            ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
+                            let what = if self.m.debug_stopped() {
+                                emu_ui::stop_reason_text(&self.m, JA.load(Ordering::Relaxed))
+                            } else {
+                                t("一時停止", "Paused").to_string()
+                            };
+                            ui.colored_label(egui::Color32::YELLOW, what);
                         }
                         (false, Speed::X1) => {}
                         (false, s) => {
@@ -1538,6 +1622,16 @@ impl Gui {
                 ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
             }
         });
+
+        // ---- the debug window (it switches the machine's debugger on and off)
+        for cmd in self.dbg.show(ctx, &mut self.m, JA.load(Ordering::Relaxed)) {
+            match cmd {
+                emu_ui::DebugCmd::Running => self.paused = false,
+                emu_ui::DebugCmd::Reset => acts.push(Action::Reset),
+                emu_ui::DebugCmd::SaveState => acts.push(Action::SaveStateDialog),
+                emu_ui::DebugCmd::LoadState => acts.push(Action::LoadStateDialog),
+            }
+        }
 
         // ---- dialogs
         if let Some((name, mut v)) = self.dip.clone() {
@@ -1733,6 +1827,21 @@ impl Gui {
                     acts.push(Action::OpenMachineDialog);
                     *nav = Some(None);
                 }
+                let dbg_on = self.dbg.open;
+                if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
+                    acts.push(Action::Debugger(!dbg_on));
+                    *nav = Some(None);
+                }
+                ui.separator();
+                if big(ui, t("状態を保存…", "Save state…")).clicked() {
+                    acts.push(Action::SaveStateDialog);
+                    *nav = Some(None);
+                }
+                if big(ui, t("状態を読み込み…", "Load state…")).clicked() {
+                    acts.push(Action::LoadStateDialog);
+                    *nav = Some(None);
+                }
+                ui.separator();
                 if big(ui, t("ROM・ディスク置き場を開く", "Open ROM / disk folder")).clicked() {
                     if let Some(d) = self.data_dir() {
                         open_folder(&d);
@@ -2174,11 +2283,41 @@ impl ApplicationHandler for Gui {
                     window.request_redraw();
                     return;
                 }
+                if down && self.ctrl && name == "F9" {
+                    // show or hide the debug window
+                    let on = !self.dbg.open;
+                    self.actions.push(Action::Debugger(on));
+                    return;
+                }
                 if emu_ui::is_menu_key(&name, "", self.ctrl) {
                     if down && !event.repeat {
                         self.menu_key();
                     }
                     return;
+                }
+                // while the debug window is open these keys drive it (F5 run or
+                // break, F10 over, F11 into, Shift+F11 out). A stopped machine has
+                // no use for them, and they must not pile up in its keyboard.
+                if self.dbg.open && !egui_typing {
+                    let stopped = self.m.debug_stopped();
+                    let step = match name.as_str() {
+                        "F10" if stopped => Some(StepAction::Over),
+                        "F11" if stopped => Some(if self.shift { StepAction::Out } else { StepAction::Into }),
+                        _ => None,
+                    };
+                    if let Some(a) = step {
+                        if down {
+                            self.m.debug_step(self.dbg.cpu(), a);
+                            self.paused = false;
+                        }
+                        return;
+                    }
+                    if name == "F5" {
+                        if down && !event.repeat {
+                            self.actions.push(Action::Pause(!stopped));
+                        }
+                        return;
+                    }
                 }
                 if event.repeat {
                     return;
@@ -2307,7 +2446,7 @@ mod panel_tests {
     use super::*;
 
     /// A GUI on the stock PC-8801FH (skipped without its ROMs), settings kept apart.
-    fn gui() -> Option<Gui> {
+    pub(super) fn gui() -> Option<Gui> {
         let dir = std::env::temp_dir().join(format!("emu-panel-test-{}", std::process::id()));
         // SAFETY: the tests of this module set the same values
         unsafe {
@@ -2319,7 +2458,7 @@ mod panel_tests {
         Some(Gui::new(m, path, vec![], None))
     }
 
-    fn frame(g: &mut Gui, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(g: &mut Gui, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
             events,
@@ -2329,7 +2468,7 @@ mod panel_tests {
     }
 
     /// Where a text containing `want` is drawn.
-    fn find(out: &egui::FullOutput, want: &str) -> Option<egui::Pos2> {
+    pub(super) fn find(out: &egui::FullOutput, want: &str) -> Option<egui::Pos2> {
         fn walk(s: &egui::Shape, want: &str) -> Option<egui::Pos2> {
             match s {
                 egui::Shape::Text(t) if t.galley.text().contains(want) => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
@@ -2341,7 +2480,7 @@ mod panel_tests {
     }
 
     /// Is the text `want` drawn and not clipped away (scrolled out of a panel)?
-    fn visible(out: &egui::FullOutput, want: &str) -> bool {
+    pub(super) fn visible(out: &egui::FullOutput, want: &str) -> bool {
         fn walk(s: &egui::Shape, clip: egui::Rect, want: &str) -> bool {
             match s {
                 egui::Shape::Text(t) if t.galley.text().contains(want) => clip.contains_rect(t.galley.rect.translate(t.pos.to_vec2())),
@@ -2353,7 +2492,7 @@ mod panel_tests {
     }
 
     /// Tap the text `want` like a finger or a mouse would.
-    fn tap(g: &mut Gui, ctx: &egui::Context, want: &str) {
+    pub(super) fn tap(g: &mut Gui, ctx: &egui::Context, want: &str) {
         let out = frame(g, ctx, vec![]);
         let pos = find(&out, want).unwrap_or_else(|| panic!("'{}' is not on screen (panel {:?})", want, g.panel));
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -2385,5 +2524,167 @@ mod panel_tests {
         assert_eq!(g.panel, Some(Panel::System));
         tap(&mut g, &ctx, "Machine");
         assert_eq!(g.panel, Some(Panel::Machines));
+    }
+}
+
+#[cfg(test)]
+mod debugger_tests {
+    use super::panel_tests::{find, frame, gui, tap, visible};
+    use super::*;
+
+    /// Carry out the actions the interface queued (the real loop does this in `redraw`).
+    fn pump(g: &mut Gui) {
+        for a in std::mem::take(&mut g.actions) {
+            g.do_action(a);
+        }
+    }
+
+    /// Open the debug window from the System panel.
+    fn open_debugger(g: &mut Gui, ctx: &egui::Context) {
+        frame(g, ctx, vec![]);
+        tap(g, ctx, "System");
+        tap(g, ctx, "Debugger");
+        pump(g);
+        frame(g, ctx, vec![]);
+    }
+
+    #[test]
+    fn the_debug_window_opens_and_stops_the_machine() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        // the machine runs with the window closed
+        g.m.run_for(10 * emu_modules::emu_core::MS);
+        assert!(!g.m.debug_active());
+
+        open_debugger(&mut g, &ctx);
+        assert!(g.dbg.open);
+        assert!(g.m.debug_active(), "opening the window switches the debugger on");
+        assert!(g.m.debug_stopped(), "and stops the machine");
+
+        let out = frame(&mut g, &ctx, vec![]);
+        for want in ["Debugger", "PC", "SP", "AF", "Run", "Step in", "Disassembly", "Memory", "Watch"] {
+            assert!(find(&out, want).is_some(), "'{}' is not in the debug window", want);
+        }
+        // a stopped machine does not move on, however long the frontend runs it
+        let (c0, t0) = (g.m.cpu_cycles("maincpu").unwrap(), g.m.now());
+        for _ in 0..5 {
+            g.step();
+        }
+        assert_eq!((g.m.cpu_cycles("maincpu").unwrap(), g.m.now()), (c0, t0));
+
+        // closing it lets the machine go again (through the same action the
+        // System panel's entry pushes; a tap would find the window's own title first)
+        g.do_action(Action::Debugger(false));
+        frame(&mut g, &ctx, vec![]);
+        assert!(!g.dbg.open);
+        assert!(!g.m.debug_active());
+        assert!(!g.m.debug_stopped());
+    }
+
+    #[test]
+    fn the_step_button_runs_one_instruction() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        g.m.run_for(100 * emu_modules::emu_core::MS);
+        open_debugger(&mut g, &ctx);
+        let pc = g.m.cpu_view(0).unwrap().pc;
+        let len = g.m.disasm(0, pc, 1)[0].len;
+        tap(&mut g, &ctx, "Step in");
+        pump(&mut g);
+        // the step is carried out by the frontend's own frame loop
+        for _ in 0..20 {
+            if g.m.debug_stopped() {
+                break;
+            }
+            g.step();
+        }
+        assert!(g.m.debug_stopped(), "the step did not finish");
+        let now = g.m.cpu_view(0).unwrap().pc;
+        assert_ne!(now, pc, "the program counter did not move");
+        // a plain instruction lands on the next one; a jump goes where it says
+        let i = g.m.disasm(0, pc, 1).remove(0);
+        if i.kind == emu_modules::emu_core::InsnKind::Normal {
+            assert_eq!(now, pc.wrapping_add(len) & 0xFFFF, "after {}", i.text);
+        }
+    }
+
+    #[test]
+    fn the_pages_show_what_they_promise() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        g.m.run_for(100 * emu_modules::emu_core::MS);
+        open_debugger(&mut g, &ctx);
+
+        // the disassembly follows the program counter
+        let pc = g.m.cpu_view(0).unwrap().pc;
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(visible(&out, &format!("{:04X}", pc)), "the disassembly does not show the PC");
+
+        tap(&mut g, &ctx, "Memory");
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "0000 ").is_some(), "no hex dump");
+        assert!(find(&out, "ram+").is_some() || find(&out, "r/w").is_some(), "the view does not say what the address is");
+
+        tap(&mut g, &ctx, "Breakpoints");
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "New breakpoint").is_some());
+
+        tap(&mut g, &ctx, "Devices");
+        let out = frame(&mut g, &ctx, vec![]);
+        // the parts that are not processors, the disk unit's 8255 among them
+        assert!(find(&out, "crtc").is_some() || find(&out, "keyboard").is_some(), "no device list");
+    }
+
+    #[test]
+    fn clicking_the_margin_sets_a_breakpoint_and_the_machine_stops_at_it() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        g.m.run_for(100 * emu_modules::emu_core::MS);
+        open_debugger(&mut g, &ctx);
+        // a breakpoint on the instruction after the one it stopped at
+        let pc = g.m.cpu_view(0).unwrap().pc;
+        let next = g.m.disasm(0, pc, 2)[1].addr;
+        g.m.debug_mut().add_bp(emu_modules::emu_core::Bp::exec(next));
+        tap(&mut g, &ctx, "▶ Run");
+        pump(&mut g);
+        for _ in 0..50 {
+            if g.m.debug_stopped() {
+                break;
+            }
+            g.step();
+        }
+        assert!(g.m.debug_stopped(), "the breakpoint was never reached");
+        assert_eq!(g.m.cpu_view(0).unwrap().pc, next);
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "breakpoint").is_some(), "the window does not say why it stopped");
+    }
+
+    #[test]
+    fn the_window_asks_the_frontend_for_the_state_files() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        open_debugger(&mut g, &ctx);
+        tap(&mut g, &ctx, "Save state");
+        assert!(matches!(g.actions.first(), Some(Action::SaveStateDialog)), "{:?}", g.actions.len());
+        g.actions.clear();
+        tap(&mut g, &ctx, "Load state");
+        assert!(matches!(g.actions.first(), Some(Action::LoadStateDialog)));
+    }
+
+    #[test]
+    fn a_state_file_round_trips_through_the_frontend() {
+        let Some(mut g) = gui() else { return };
+        let dir = std::env::temp_dir().join(format!("emu-state-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.emustate");
+        g.m.run_for(300 * emu_modules::emu_core::MS);
+        g.do_action(Action::SaveState(path.clone()));
+        assert!(path.is_file(), "no state file was written");
+        let cycles = g.m.cpu_cycles("maincpu").unwrap();
+        g.m.run_for(300 * emu_modules::emu_core::MS);
+        assert_ne!(g.m.cpu_cycles("maincpu").unwrap(), cycles);
+        g.do_action(Action::LoadState(path.clone()));
+        assert_eq!(g.m.cpu_cycles("maincpu").unwrap(), cycles, "the machine did not come back");
+        let _ = std::fs::remove_file(&path);
     }
 }

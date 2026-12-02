@@ -8,10 +8,13 @@
 //! * [`device`]  – the `Device` trait and runtime `Ctx`
 //! * [`build`]   – machine construction from TOML
 //! * [`machine`] – the scheduler loop and host API
+//! * [`debug`]   – breakpoints, stepping and the CPU-agnostic debugger view
+//! * [`state`]   – machine state snapshots (save and restore)
 
 pub mod audio;
 pub mod build;
 pub mod config;
+pub mod debug;
 pub mod device;
 pub mod expr;
 pub mod host;
@@ -22,13 +25,16 @@ pub mod memory;
 pub mod registry;
 pub mod sched;
 pub mod signal;
+pub mod state;
 pub mod time;
 
 pub use build::{build, BuildCtx};
+pub use debug::{Bp, BpKind, CpuDebug, DebugCtl, Insn, InsnKind, Reg, Step, StepAction, StopReason};
 pub use device::{ClockId, Ctx, DevId, Device};
 pub use host::{key_code, key_name, DataLayout, FileSystem, Frame, KeyCode, MemFs, StdFs};
 pub use machine::Machine;
 pub use media::{MediaCmd, MediaInfo, MediaKind, MediaStatus, TapeState, TapeStatus};
 pub use registry::Registry;
 pub use signal::SigId;
+pub use state::{StateHeader, StateIo};
 pub use time::{Freq, Time, MS, NS, SEC, US};

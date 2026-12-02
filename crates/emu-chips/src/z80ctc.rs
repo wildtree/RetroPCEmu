@@ -18,7 +18,8 @@
 //! inputs:  int0, int1, ... (each device's interrupt line, in the same order)
 //! outputs: int (any of them)
 
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, Time};
+use emu_core::state::StateField;
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, StateIo, Time};
 
 const CTRL_INT: u8 = 0x80;
 const CTRL_COUNTER: u8 = 0x40;
@@ -40,6 +41,20 @@ struct Chan {
     period: Time,
     trg: bool,
     pending: bool,
+}
+
+impl StateField for Chan {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.ctrl);
+        s.f(&mut self.tc);
+        s.f(&mut self.down);
+        s.f(&mut self.running);
+        s.f(&mut self.want_tc);
+        s.f(&mut self.start);
+        s.f(&mut self.period);
+        s.f(&mut self.trg);
+        s.f(&mut self.pending);
+    }
 }
 
 pub struct Z80Ctc {
@@ -244,6 +259,11 @@ impl Device for Z80Ctc {
     fn debug_state(&self) -> String {
         let s: Vec<String> = self.ch.iter().map(|c| format!("{:02X}/{}{}", c.ctrl, c.tc, if c.pending { "*" } else { "" })).collect();
         format!("vec={:02X} {}", self.vector, s.join(" "))
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.ch);
+        s.f(&mut self.vector);
     }
 }
 

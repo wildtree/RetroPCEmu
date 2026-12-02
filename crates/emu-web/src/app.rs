@@ -6,7 +6,7 @@ use crate::glue;
 use crate::loader::{self, MachineRef, RomEntry, RomSrc};
 use eframe::egui;
 use emu_ui::{big, pick, tool_button};
-use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, TapeState};
+use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -125,6 +125,8 @@ impl Panel {
 /// What a file picker was opened for.
 enum Purpose {
     Insert(String),
+    /// a machine state snapshot to load
+    State,
     Roms,
     /// ROMs that take the place of all the machine's ROMs in the browser
     ReplaceRoms,
@@ -182,6 +184,11 @@ enum Action {
     ConfirmDeleteAllRoms(bool),
     ReplaceRoms,
     DeleteLibrary(String),
+    /// show or hide the debug window (which switches the debugger on and off)
+    Debugger(bool),
+    /// download a snapshot of the machine / load one from a file
+    SaveState,
+    LoadState,
 }
 
 /// A media slot's file in browser storage.
@@ -346,6 +353,8 @@ pub struct WebApp {
     fps: f32,
     actions: Vec<Action>,
     /// the on-screen keyboard (for touch screens), shown or not
+    /// the debug window: while it is open the machine's debugger is on
+    dbg: emu_ui::Debugger,
     soft_kbd: emu_ui::SoftKeyboard,
     show_kbd: bool,
     /// "Delete all ROMs" was pressed once: waiting for the confirmation
@@ -475,6 +484,7 @@ impl WebApp {
             fps_t: Instant::now(),
             fps: 0.0,
             actions: vec![],
+            dbg: Default::default(),
             soft_kbd: Default::default(),
             show_kbd: glue::pref_get("soft_keyboard").as_deref() == Some("1"),
             confirm_delete_roms: false,
@@ -1092,9 +1102,36 @@ impl WebApp {
             }
             Action::Speed(s) => self.speed = s,
             Action::Pause(p) => {
-                self.paused = p;
+                // while the debugger is on it is the one holding the machine
+                if self.dbg.open {
+                    if let Some(m) = &mut self.m {
+                        if p {
+                            m.debug_break();
+                        } else {
+                            m.debug_resume();
+                        }
+                    }
+                }
+                self.paused = p && !self.dbg.open;
                 self.last = Instant::now();
             }
+            Action::Debugger(on) => {
+                self.dbg.open = on;
+                if on {
+                    self.paused = false;
+                }
+            }
+            Action::SaveState => {
+                let name = format!("{}.emustate", self.machine_name());
+                match &mut self.m {
+                    Some(m) => {
+                        let data = m.save_state();
+                        glue::download(&name, &data);
+                    }
+                    None => self.notify(t("マシンがありません", "no machine")),
+                }
+            }
+            Action::LoadState => self.pick(Purpose::State, ".emustate", false),
             Action::CharInput(c) => {
                 self.char_input = c;
                 glue::pref_set("key_input", if c { "char" } else { "position" });
@@ -1172,6 +1209,23 @@ impl WebApp {
             Done::Picked(Purpose::Insert(slot), mut files) => {
                 let (name, data) = files.remove(0);
                 self.insert_data(&slot, &name, data, true);
+            }
+            Done::Picked(Purpose::State, mut files) => {
+                let (name, data) = files.remove(0);
+                match &mut self.m {
+                    Some(m) => match m.load_state(&data) {
+                        Ok(notes) => {
+                            let mut msg = format!("{} ← {}", t("状態を読み込み", "state loaded"), name);
+                            if !notes.is_empty() {
+                                msg.push_str(" — ");
+                                msg.push_str(&notes.join("; "));
+                            }
+                            self.notify(msg);
+                        }
+                        Err(e) => self.notify(format!("{}: {}", t("読み込めません", "cannot load"), e)),
+                    },
+                    None => self.notify(t("マシンがありません", "no machine")),
+                }
             }
             Done::Picked(Purpose::Roms, files) => self.store_roms(files),
             // cancelled: keep the ROMs there are
@@ -1303,11 +1357,44 @@ impl WebApp {
             "AltLeft" | "AltRight" => self.alt = k.down,
             _ => {}
         }
-        if emu_ui::is_menu_key(&k.code, &k.key, k.ctrl || self.ctrl) {
+        let ctrl = k.ctrl || self.ctrl;
+        if k.down && ctrl && k.code == "F9" {
+            // show or hide the debug window
+            let on = !self.dbg.open;
+            self.actions.push(Action::Debugger(on));
+            return;
+        }
+        if emu_ui::is_menu_key(&k.code, &k.key, ctrl) {
             if k.down && !k.repeat {
                 self.menu_key();
             }
             return;
+        }
+        // while the debug window is open these keys drive it (F5 run or break,
+        // F10 over, F11 into, Shift+F11 out), and never reach the machine
+        if self.dbg.open && !self.egui_keys {
+            let stopped = self.m.as_ref().is_some_and(|m| m.debug_stopped());
+            let step = match k.code.as_str() {
+                "F10" if stopped => Some(StepAction::Over),
+                "F11" if stopped => Some(if self.shift { StepAction::Out } else { StepAction::Into }),
+                _ => None,
+            };
+            if let Some(a) = step {
+                if k.down {
+                    let cpu = self.dbg.cpu();
+                    if let Some(m) = &mut self.m {
+                        m.debug_step(cpu, a);
+                    }
+                    self.paused = false;
+                }
+                return;
+            }
+            if k.code == "F5" {
+                if k.down && !k.repeat {
+                    self.actions.push(Action::Pause(!stopped));
+                }
+                return;
+            }
         }
         if k.repeat {
             return;
@@ -1511,7 +1598,8 @@ impl WebApp {
         let bar = bars.then(|| emu_ui::bar(ctx, "toolbar", true, over, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = emu_ui::tool_width(ui.available_width(), 8);
-            let (pause_icon, pause_label) = if self.paused { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
+            let held = self.paused || self.m.as_ref().is_some_and(|m| m.debug_stopped());
+            let (pause_icon, pause_label) = if held { ("▶", t("再開", "Resume")) } else { ("⏸", t("一時停止", "Pause")) };
             let size = emu_ui::label_size(ui, w, &[t("システム", "System"), t("メディア", "Media"), t("設定", "Settings"), t("表示", "View"), t("キー", "Keys"), t("一時停止", "Pause"), t("再開", "Resume"), t("全画面", "Full"), t("ウィンドウ", "Window"), t("ヘルプ", "Help")]);
             ui.horizontal(|ui| {
                 let open = self.panel.as_ref().map(|p| p.root());
@@ -1536,8 +1624,8 @@ impl WebApp {
                 if tool_button(ui, w, "⌨", t("キー", "Keys"), size, self.show_kbd, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!self.show_kbd));
                 }
-                if tool_button(ui, w, pause_icon, pause_label, size, self.paused, tsel == Some(5)).clicked() {
-                    acts.push(Action::Pause(!self.paused));
+                if tool_button(ui, w, pause_icon, pause_label, size, held, tsel == Some(5)).clicked() {
+                    acts.push(Action::Pause(!held));
                 }
                 // in full screen it takes you back to the window, and says so
                 let (fs_icon, fs_label) = if fs { ("🗖", t("ウィンドウ", "Window")) } else { ("⛶", t("全画面", "Full")) };
@@ -1622,9 +1710,11 @@ impl WebApp {
                         ui.label(format!("{:.2}MHz", hz / 1e6));
                     }
                     ui.label(format!("{:.0}fps", self.fps));
-                    match (self.paused, self.speed) {
+                    let stopped = m.debug_stopped();
+                    match (self.paused || stopped, self.speed) {
                         (true, _) => {
-                            ui.colored_label(egui::Color32::YELLOW, t("一時停止", "Paused"));
+                            let what = if stopped { emu_ui::stop_reason_text(m, JA.load(Ordering::Relaxed)) } else { t("一時停止", "Paused").to_string() };
+                            ui.colored_label(egui::Color32::YELLOW, what);
                         }
                         (false, Speed::X1) => {}
                         (false, s) => {
@@ -1824,6 +1914,18 @@ impl WebApp {
                     if let Some(m) = &mut self.m {
                         m.reset();
                     }
+                }
+            }
+        }
+
+        // ---- the debug window (it switches the machine's debugger on and off)
+        if let Some(m) = &mut self.m {
+            for cmd in self.dbg.show(ctx, m, JA.load(Ordering::Relaxed)) {
+                match cmd {
+                    emu_ui::DebugCmd::Running => self.paused = false,
+                    emu_ui::DebugCmd::Reset => acts.push(Action::Reset),
+                    emu_ui::DebugCmd::SaveState => acts.push(Action::SaveState),
+                    emu_ui::DebugCmd::LoadState => acts.push(Action::LoadState),
                 }
             }
         }
@@ -2079,6 +2181,21 @@ impl WebApp {
                     acts.push(Action::Reset);
                     *nav = Some(None);
                 }
+                let dbg_on = self.dbg.open;
+                if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
+                    acts.push(Action::Debugger(!dbg_on));
+                    *nav = Some(None);
+                }
+                ui.separator();
+                if big(ui, t("状態を保存 (ダウンロード)", "Save state (download)")).clicked() {
+                    acts.push(Action::SaveState);
+                    *nav = Some(None);
+                }
+                if big(ui, t("状態を読み込み…", "Load state…")).clicked() {
+                    acts.push(Action::LoadState);
+                    *nav = Some(None);
+                }
+                ui.separator();
                 if big(ui, t("ROM とブラウザ内のファイル…", "ROMs and stored files…")).clicked() {
                     self.files_window = true;
                     *nav = Some(None);

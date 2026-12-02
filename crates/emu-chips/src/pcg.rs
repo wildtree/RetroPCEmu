@@ -18,7 +18,7 @@
 //! outputs: ctrl (last value written to the control port)
 
 use emu_core::memory::{RegionId, SpaceId};
-use emu_core::{BuildCtx, Ctx, Device, SigId};
+use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
 pub struct Pcg {
     font: RegionId,
@@ -98,5 +98,11 @@ impl Device for Pcg {
     }
     fn debug_state(&self) -> String {
         format!("data={:02X} addr={:02X} ctrl={:02X} low_codes={}", self.data, self.addr, self.ctrl, self.low_codes)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.data);
+        s.f(&mut self.addr);
+        s.f(&mut self.ctrl);
     }
 }

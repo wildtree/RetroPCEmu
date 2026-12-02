@@ -10,7 +10,7 @@
 use emu_core::host::{key_code, Layer, OPAQUE};
 use emu_core::io::IO_HOOK;
 use emu_core::memory::RegionId;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, TapeState, TapeStatus, Time, MS, SEC, US};
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, KeyCode, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, TapeState, TapeStatus, Time, MS, SEC, US};
 use std::collections::{HashMap, VecDeque};
 
 // ====================================================================== x1_sub
@@ -1040,6 +1040,38 @@ impl Device for X1Sub {
             self.eot
         )
     }
+
+    /// The protocol, keyboard and deck state. The tape image itself is not part
+    /// of a snapshot (it is the medium, not the machine), but where the head
+    /// stands on it is.
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.inbuf);
+        s.f(&mut self.ibf);
+        s.f(&mut self.outbuf);
+        s.f(&mut self.obf);
+        s.f(&mut self.cmd);
+        s.f(&mut self.params);
+        s.f(&mut self.want);
+        s.f(&mut self.resp);
+        s.f(&mut self.vector);
+        s.f(&mut self.intr);
+        s.f(&mut self.fifo);
+        s.f(&mut self.keydata);
+        s.f(&mut self.shift);
+        s.f(&mut self.ctrl);
+        s.f(&mut self.graph);
+        s.f(&mut self.kana);
+        s.f(&mut self.caps);
+        s.f(&mut self.brk);
+        s.f(&mut self.timers);
+        s.f(&mut self.tv);
+        s.f(&mut self.rtc_offset);
+        s.f(&mut self.deck);
+        s.f(&mut self.eot);
+        s.f(&mut self.pos);
+        s.f(&mut self.moved_at);
+        s.f(&mut self.rec_level);
+    }
 }
 
 // ====================================================================== x1_video
@@ -1684,6 +1716,29 @@ impl Device for X1Video {
     fn debug_state(&self) -> String {
         format!("crtc={:02X?} pal={:02X?} pri={:02X} dam={}", self.crtc, self.pal, self.pri, self.dam)
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.text);
+        s.slice(&mut self.attr);
+        s.slice(&mut self.pcg);
+        s.slice(&mut self.gv);
+        s.slice(&mut self.kv);
+        s.f(&mut self.crtc);
+        s.f(&mut self.crtc_addr);
+        s.f(&mut self.pal);
+        s.f(&mut self.pri);
+        s.f(&mut self.dam);
+        s.f(&mut self.pc_last);
+        s.f(&mut self.frame_start);
+        s.f(&mut self.line_time);
+        s.f(&mut self.frames);
+        s.f(&mut self.scrn);
+        s.f(&mut self.blackclip);
+        s.f(&mut self.zregs);
+        s.f(&mut self.zpal);
+        s.f(&mut self.txt_pal);
+        s.slice(&mut self.pal4096);
+    }
 }
 
 // ====================================================================== x1_kanji
@@ -1854,6 +1909,13 @@ impl Device for X1Kanji {
             _ => {}
         }
     }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.kaddr);
+        s.f(&mut self.glyph);
+        s.f(&mut self.kofs);
+        s.f(&mut self.kflag);
+    }
 }
 
 // ====================================================================== x1_emm
@@ -1910,5 +1972,10 @@ impl Device for X1Emm {
     }
     fn debug_state(&self) -> String {
         format!("addr={:06X}", self.addr)
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.slice(&mut self.data);
+        s.f(&mut self.addr);
     }
 }
