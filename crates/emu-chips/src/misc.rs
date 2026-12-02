@@ -163,12 +163,16 @@ impl Device for Periodic {
 pub struct MatrixKeyboard {
     rows: usize,
     active_low: bool,
+    /// matrix positions the keyboard ties to the pressed state, whatever the user
+    /// does (`grounded = [[14, 7]]`): the PC-8801FH's keyboard reports row 0Eh bit 7
+    /// as 0 for good, which is how software tells it from the older one
     row_sig: Option<SigId>,
     cols: SigId,
     map: Vec<Vec<(u8, u8)>>, // KeyCode -> matrix positions
     count: Vec<u8>,          // per matrix position: number of host keys holding it
     chars: std::collections::HashMap<char, (Vec<(u8, u8)>, bool)>,
     shift: Vec<(u8, u8)>,
+    grounded: Vec<(u8, u8)>,
     /// host keys currently typing a character: (key, positions, shift)
     held: Vec<(KeyCode, Vec<(u8, u8)>, bool)>,
 }
@@ -225,6 +229,15 @@ impl MatrixKeyboard {
                 bc.w.char_input = true;
             }
         }
+        let mut grounded = vec![];
+        for e in bc.table.get("grounded").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+            let p = e.as_array().filter(|a| a.len() == 2).ok_or("matrix_keyboard: grounded takes [row, bit] pairs")?;
+            let (r, b) = (p[0].as_integer().unwrap_or(-1), p[1].as_integer().unwrap_or(-1));
+            if !(0..rows as i64).contains(&r) || !(0..8).contains(&b) {
+                return Err(format!("matrix_keyboard: grounded [{}, {}] is outside the matrix", r, b));
+            }
+            grounded.push((r as u8, b as u8));
+        }
         let row_sig = if bc.has_input("row") { Some(bc.input_listen("row", 0, 0)) } else { None };
         Ok(MatrixKeyboard {
             rows,
@@ -235,6 +248,7 @@ impl MatrixKeyboard {
             count: vec![0; rows * 8],
             chars: char_map,
             shift: shift_pos,
+            grounded,
             held: vec![],
         })
     }
@@ -254,6 +268,11 @@ impl MatrixKeyboard {
                 if pr as usize == r {
                     v |= 1 << pb;
                 }
+            }
+        }
+        for &(gr, gb) in &self.grounded {
+            if gr as usize == r {
+                v |= 1 << gb;
             }
         }
         // the most recent character decides SHIFT

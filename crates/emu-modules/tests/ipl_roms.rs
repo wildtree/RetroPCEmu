@@ -335,3 +335,147 @@ fn the_text_dma_does_not_follow_port_32h_bit_4() {
     m.run_for(SEC / 30);
     assert!(m.screen(0).unwrap().pixels.iter().eq(before.iter()), "the screen followed the CPU's view");
 }
+
+/// Colour of the pixel at (x, y) of the machine's screen.
+fn pixel(m: &Machine, x: usize, y: usize) -> u32 {
+    let f = m.screen(0).expect("a screen");
+    f.pixels[y * f.width as usize + x] & 0xFF_FFFF
+}
+
+/// Port 6Fh (FH and later) keeps the RS-232C baud rate. Nothing is attached to
+/// the serial port, but software reads the register back.
+#[test]
+fn the_baud_rate_register_reads_back() {
+    let mut m = machine();
+    m.io_write("main_io", 0x6F, 0x25).unwrap();
+    assert_eq!(m.io_read("main_io", 0x6F), Some(0x05), "only the low four bits are the rate");
+}
+
+/// The FH's keyboard holds row 0Eh bit 7 low for good, which is how software
+/// tells it from the keyboard without the 0Ch-0Eh rows.
+#[test]
+fn the_keyboard_grounds_row_0eh_bit_7() {
+    let mut m = machine();
+    assert_eq!(m.io_read("main_io", 0x0E).unwrap() & 0x80, 0, "row 0Eh bit 7 is not grounded");
+    // the other bits of the row are the four RETURN / SHIFT keys, all released
+    assert_eq!(m.io_read("main_io", 0x0E).unwrap() & 0x0F, 0x0F);
+    // ... and a row of the older part of the matrix is untouched
+    assert_eq!(m.io_read("main_io", 0x00), Some(0xFF));
+}
+
+/// Expansion RAM boards (ports E2h/E3h): 32KB banks over 0000h-7FFFh, four to a
+/// card, with reading and writing switched separately.
+#[test]
+fn expansion_ram_banks_over_the_rom() {
+    let mut m = machine();
+    assert_eq!(m.io_read("main_io", 0xE2), Some(0xFF), "no card: nothing answers E2h");
+    let rom = m.peek("main", 0x0000).unwrap();
+
+    m.set_switch("exram_cards", 4).unwrap();
+    // write-only: the CPU still reads the ROM while it fills the card
+    m.io_write("main_io", 0xE3, 0x00).unwrap();
+    m.io_write("main_io", 0xE2, 0x10).unwrap();
+    m.mem_write("main", 0x0000, 0xA5).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(rom), "the read still comes from the ROM");
+    assert_eq!(m.io_read("main_io", 0xE2), Some(0xEE | 0x01), "the status reads the other way round");
+
+    // read it back through the card
+    m.io_write("main_io", 0xE2, 0x11).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(0xA5));
+    assert_eq!(m.io_read("main_io", 0xE2), Some(0xEE));
+
+    // a different bank is a different 32KB, and the first one survives
+    m.io_write("main_io", 0xE3, 0x01).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(0x00), "bank 1 is not bank 0");
+    m.mem_write("main", 0x0000, 0x5A).unwrap();
+    m.io_write("main_io", 0xE3, 0x00).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(0xA5));
+    // ... and so is a different card
+    m.io_write("main_io", 0xE3, 0x04).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(0x00), "card 1 bank 0 is its own 32KB");
+
+    // cards that are not fitted are not there at all
+    m.set_switch("exram_cards", 1).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(rom), "card 1 with one card fitted");
+    m.io_write("main_io", 0xE3, 0x00).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(0xA5));
+    m.set_switch("exram_cards", 0).unwrap();
+    assert_eq!(m.peek("main", 0x0000), Some(rom), "no cards at all");
+}
+
+/// Port 52h bits 6-4 are the colour shown where nothing is drawn, unless a
+/// colour graphics mode is on, when palette entry 0 is.
+#[test]
+fn the_background_colour_fills_what_is_not_drawn() {
+    let mut m = machine();
+    m.run_for(2 * SEC); // the IPL is asking for a disk, over an empty screen
+    let p31 = m.signal_value("port31").unwrap_or(0);
+    m.io_write("main_io", 0x31, (p31 & !0x10) as u8).unwrap(); // monochrome: no colour graphics
+    m.io_write("main_io", 0x52, 0x10).unwrap(); // background blue (bit 4 = B)
+    m.run_for(SEC / 30);
+    assert_eq!(pixel(&m, 320, 380), 0x0000FF, "the backdrop does not follow port 52h");
+    m.io_write("main_io", 0x52, 0x60).unwrap(); // G and R: yellow
+    m.run_for(SEC / 30);
+    assert_eq!(pixel(&m, 320, 380), 0xFFFF00);
+
+    // in a colour graphics mode the backdrop is palette entry 0 instead
+    m.io_write("main_io", 0x31, (p31 | 0x10) as u8).unwrap();
+    let p32 = m.signal_value("port32").unwrap_or(0);
+    m.io_write("main_io", 0x32, (p32 & !0x20) as u8).unwrap(); // the IPL left the palette analog
+    m.io_write("main_io", 0x54, 0x01).unwrap(); // digital palette 0 = blue
+    m.run_for(SEC / 30);
+    assert_eq!(pixel(&m, 320, 380), 0x0000FF);
+}
+
+/// In analog palette mode a write with bit 7 set goes to the border colour, not
+/// to the palette entry the port stands for.
+#[test]
+fn an_analog_border_write_leaves_the_palette_alone() {
+    let mut m = machine();
+    m.run_for(2 * SEC);
+    let p31 = m.signal_value("port31").unwrap_or(0);
+    m.io_write("main_io", 0x31, (p31 | 0x10) as u8).unwrap(); // colour graphics: backdrop = palette 0
+    m.io_write("main_io", 0x32, 0x20).unwrap(); // analog palette mode (PMODE)
+    m.io_write("main_io", 0x54, 0x07).unwrap(); // entry 0: blue at full
+    m.io_write("main_io", 0x54, 0x40).unwrap(); // and no green
+    m.run_for(SEC / 30);
+    assert_eq!(pixel(&m, 320, 380), 0x0000FF);
+    m.io_write("main_io", 0x54, 0xBF).unwrap(); // bit 7: the border, white-ish
+    m.run_for(SEC / 30);
+    assert_eq!(pixel(&m, 320, 380), 0x0000FF, "a border write changed palette entry 0");
+}
+
+/// Does any pixel of the top of the screen have this colour?
+fn screen_has(m: &Machine, rgb: u32) -> bool {
+    let f = m.screen(0).expect("a screen");
+    f.pixels[..640 * 40].iter().any(|p| p & 0xFF_FFFF == rgb)
+}
+
+/// Port 30h bit 1 is the text screen's colour switch: set, every character comes
+/// out white whatever its attribute asks for.
+#[test]
+fn a_monochrome_text_screen_ignores_the_attribute_colours() {
+    let mut m = machine();
+    m.run_for(2 * SEC); // "Insert a boot disk in drive 1" is on the screen
+
+    // the IPL leaves the CRTC in its black-and-white attribute mode: put it in the
+    // colour one (the fifth parameter's bit 6), keeping the rest of its setup
+    m.io_write("main_io", 0x51, 0x00).unwrap(); // reset
+    for p in [0xCE, 0x93, 0x69, 0xBE, 0x53] {
+        m.io_write("main_io", 0x50, p).unwrap();
+    }
+    m.io_write("main_io", 0x51, 0x20).unwrap(); // display on
+    // row 0's first attribute pair: from column 0, colour 2 (red)
+    m.mem_write("main", 0xF418, 0x00).unwrap();
+    m.mem_write("main", 0xF419, 0x08 | (2 << 5)).unwrap();
+
+    let p30 = m.signal_value("port30").unwrap_or(0);
+    m.io_write("main_io", 0x30, (p30 & !0x02) as u8).unwrap(); // colour text
+    m.run_for(SEC / 30);
+    assert!(screen_has(&m, 0xFF0000), "the attribute's colour is not on the screen");
+
+    m.io_write("main_io", 0x30, (p30 | 0x02) as u8).unwrap(); // monochrome text
+    m.run_for(SEC / 30);
+    assert!(!screen_has(&m, 0xFF0000), "a monochrome text screen still showed a colour");
+    assert!(screen_has(&m, 0xFFFFFF), "... and the message went with it");
+}

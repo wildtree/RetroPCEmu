@@ -86,6 +86,8 @@ struct LayerSlot {
 ///
 /// params:  width, height, aspect (display aspect ratio), fps (when no vsync input),
 ///          background (0xRRGGBB), layers = [{ device, enable?, x?, y?, w?, h? }, ...]
+/// inputs:  background (0xRRGGBB, overrides the parameter: the PC-8801's backdrop
+///          follows port 52h), blank, vsync
 /// inputs:  vsync (render on rising edge), blank (non-zero = black picture)
 pub struct Screen {
     id: DevId,
@@ -94,7 +96,7 @@ pub struct Screen {
     height: u32,
     layers: Vec<LayerSlot>,
     blank: Option<SigId>,
-    background: u32,
+    background: SigId,
     period: Option<Time>,
     px: Vec<u32>,
 }
@@ -134,7 +136,7 @@ impl Screen {
             height,
             layers,
             blank,
-            background: bc.int("background", 0) as u32 & 0xFF_FFFF,
+            background: bc.input("background", bc.int("background", 0) as u32 & 0xFF_FFFF),
             period: if vsync { None } else { Some((SEC as f64 / fps) as Time) },
             px: vec![0; (width * height) as usize],
         })
@@ -142,7 +144,8 @@ impl Screen {
 
     fn compose(&mut self, ctx: &mut Ctx) {
         let (sw, sh) = (self.width as usize, self.height as usize);
-        self.px.iter_mut().for_each(|p| *p = self.background);
+        let background = ctx.signal(self.background) & 0xFF_FFFF;
+        self.px.iter_mut().for_each(|p| *p = background);
         let blank = self.blank.is_some_and(|b| ctx.signal(b) != 0);
         if !blank {
             for l in &mut self.layers {
@@ -628,6 +631,8 @@ impl Device for CharDisplay {
 ///          attributes, as the PC-8801 shows 640x200 B&W graphics: each dot takes the
 ///          colour of the character cell it lies in)
 /// inputs:  cols80 (1 = 80 columns, 0 = 40 columns), text_on (default 1),
+///          mono (1: every character in colour 7, whatever its attribute says —
+///          the PC-8801's monochrome text screen, port 30h bit 1),
 ///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n),
 ///          attr_until (1: a (position, attribute) pair colours the columns *up to*
 ///          position, as N88-BASIC uses it; 0: *from* position, as N-BASIC uses it)
@@ -648,6 +653,7 @@ pub struct Upd3301Text {
     gfx_on: SigId,
     gfx_mask: SigId,
     text_on: SigId,
+    mono: SigId,
 }
 
 #[derive(Clone, Copy)]
@@ -685,6 +691,7 @@ impl Upd3301Text {
             gfx_on: bc.input("gfx_on", 0),
             gfx_mask: bc.input("gfx_mask", 7),
             text_on: bc.input("text_on", 1),
+            mono: bc.input("mono", 0),
         })
     }
 
@@ -756,6 +763,8 @@ impl Device for Upd3301Text {
         let pal = fetch_palette(ctx, self.palette);
         let cols80 = ctx.signal(self.cols80) != 0;
         let attr_until = ctx.signal(self.attr_until) != 0;
+        // a monochrome text screen ignores the colour the attributes ask for
+        let mono = ctx.signal(self.mono) != 0;
         // uPD3301 attribute mode (AT1 AT0 SC): 0b010 transparent colour, 0b000 transparent
         // B/W, 0b001 no attributes
         let text_color = attr_mode & 2 != 0;
@@ -824,7 +833,8 @@ impl Device for Upd3301Text {
                     }
                 }
                 let at = line_attr[src_col];
-                let fg = OPAQUE | pal.get((at.color & 7) as usize).copied().unwrap_or(0xFF_FFFF);
+                let color = if mono { 7 } else { at.color & 7 };
+                let fg = OPAQUE | pal.get(color as usize).copied().unwrap_or(0xFF_FFFF);
                 let mut rev = at.reverse ^ crtc_reverse;
                 if cursor_on && src_col == cx && row == cy && blink_on {
                     rev = !rev;

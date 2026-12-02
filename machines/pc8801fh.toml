@@ -37,6 +37,20 @@ file = "parts/sound_board2.toml"
 prefix = "sb2"
 connect = { host_io = "main_io", connected = "sound_board2", irq = "sb2_irq" }
 
+# Expansion RAM boards on ports E2h/E3h: 32KB banks over 0000h-7FFFh, four banks
+# to a card. The M series' built-in 128KB is card 0.
+[[switch]]
+name = "exram_cards"
+label = "Expansion RAM"
+label_ja = "拡張 RAM"
+group = "Expansion"
+default = 0
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "128KB (1 card)", label_ja = "128KB (1 枚)", value = 1 },
+  { label = "512KB (4 cards)", label_ja = "512KB (4 枚)", value = 4 },
+]
+
 [[switch]]
 name = "sound_board2"
 label = "Sound Board II"
@@ -173,7 +187,7 @@ name = "port35"   # ALU control 2 (bit7 GAM)
 [[latch]]
 name = "port40"   # bit1 RTC STB, bit2 RTC CLK, bit5 BEEP, bit7 SING
 [[latch]]
-name = "port52"   # background colour
+name = "port52"   # bits 6-4 the background colour (GRB), bits 2-0 the border's
 [[latch]]
 name = "port53"   # layer hide: bit0 text, bit1-3 graphics planes
 [[latch]]
@@ -184,6 +198,12 @@ name = "port70"   # text window offset
 [[latch]]
 name = "port71"   # extended ROM select (active low)
 reset = 0xFF
+[[latch]]
+name = "port6F"   # RS-232C baud rate (FH onwards), bits 3-0
+[[latch]]
+name = "portE2"   # expansion RAM: bit 0 reads from it, bit 4 writes to it
+[[latch]]
+name = "portE3"   # expansion RAM: bits 1-0 the 32KB bank, bits 3-2 the card
 [[latch]]
 name = "portE6"   # interrupt mask: bit0 CLOCK, bit1 VRTC, bit2 RXRDY
 
@@ -214,6 +234,18 @@ name = "pal7"
 reset = 0x1FF
 
 # ======================================================================= derived signals
+
+# What shows where nothing is drawn. In a colour graphics mode that is palette
+# entry 0; otherwise it is the background colour register (port 52h bits 6-4, one
+# bit each of G, R and B). The border colour in its bits 2-0 is wired to black on
+# everything but the first PC-8801, so it is not drawn.
+[[signal]]
+name = "backdrop"
+expr = """
+  port31[4]
+    ? (((pal0 >> 3 & 7) * 255 / 7) << 16 | ((pal0 >> 6 & 7) * 255 / 7) << 8 | ((pal0 & 7) * 255 / 7))
+    : ((port52[5] ? 0xFF0000 : 0) | (port52[6] ? 0x00FF00 : 0) | (port52[4] ? 0x0000FF : 0))
+"""
 
 [[signal]]
 name = "int_mask"   # priority_intc mask: bit n enables level n
@@ -251,6 +283,10 @@ file = "n80.rom"
 [[region]]
 name = "tvram"     # high-speed text VRAM
 size = 0x1000
+
+[[region]]
+name = "exram"     # expansion RAM: four cards of 128KB (ports E2h/E3h)
+size = 0x80000
 
 [[region]]
 name = "gvram"     # B, R, G planes at 0x0000, 0x4000, 0x8000
@@ -346,6 +382,24 @@ read = "n80rom"
 when = "(port31 & 6) == 4"
 wait = "clock8m ? 1 + mem_wait : mem_wait"
 comment = "N-BASIC ROM"
+
+# Expansion RAM (ports E2h/E3h): the 32KB bank E3h picks covers 0000h-7FFFh.
+# Reading and writing are switched separately, so a program can keep reading the
+# ROM while it fills the card.
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "exram"
+offset = "(portE3 & 0x0F) * 0x8000"
+when = "portE2[0] && (portE3 >> 2) < exram_cards"
+comment = "expansion RAM"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+write = "exram"
+offset = "(portE3 & 0x0F) * 0x8000"
+when = "portE2[4] && (portE3 >> 2) < exram_cards"
 
 [[map]]
 space = "main"
@@ -483,9 +537,13 @@ space = "main_io"
 port = [0x54, 0x5B]
 write = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
 comment = "analog mode (PMODE): bit6=0 writes B/R, bit6=1 writes G; digital mode: GRB bits"
+# In analog mode bit 7 sends the write to the border colour instead of the palette
+# entry, so the entry has to be left alone (Archon writes the border this way, and
+# would otherwise end up with a white backdrop). The border is not shown.
 value = """
   port32[5]
-    ? (data[6] ? ((old & 0x3F) | ((data & 7) << 6)) : ((old & 0x1C0) | (data & 0x3F)))
+    ? (data[7] ? old
+       : (data[6] ? ((old & 0x3F) | ((data & 7) << 6)) : ((old & 0x1C0) | (data & 0x3F))))
     : ((data[0] ? 0x007 : 0) | (data[1] ? 0x038 : 0) | (data[2] ? 0x1C0 : 0))
 """
 
@@ -504,6 +562,14 @@ comment = "FH: bit 7 reports the CPU clock switch"
 
 [[io]]
 space = "main_io"
+port = 0x6F
+write = "port6F"
+value = "data & 0x0F"
+read = "port6F"
+comment = "RS-232C baud rate (FH onwards); nothing is attached to the serial port"
+
+[[io]]
+space = "main_io"
 port = 0x70
 latch = "port70"
 
@@ -518,6 +584,18 @@ port = 0x78
 write = "port70"
 value = "(port70 + 1) & 0xFF"
 comment = "increment text window"
+
+[[io]]
+space = "main_io"
+port = 0xE2
+write = "portE2"
+# the status reads the other way round: 0 means the access does go to the card
+read = "exram_cards == 0 ? 0xFF : (0xEE | (portE2[4] ? 0 : 0x10) | (portE2[0] ? 0 : 1))"
+
+[[io]]
+space = "main_io"
+port = 0xE3
+latch = "portE3"
 
 [[io]]
 space = "main_io"
@@ -563,6 +641,9 @@ name = "keyboard"
 type = "matrix_keyboard"
 rows = 15
 keymap = "pc88_keymap.toml"
+# the FH's keyboard holds row 0Eh bit 7 low for good; software reads it to tell
+# this keyboard, which has the 0Ch-0Eh rows, from the older one
+grounded = [[14, 7]]
 io = { space = "main_io", base = 0x00, dir = "r" }
 
 [[device]]
@@ -672,7 +753,7 @@ palette = "textpal"
 # here, each dot in the colour of the text attribute of its character cell
 gfx_region = "gvram"
 gfx_planes = [0x0000, 0x4000, 0x8000]
-inputs = { cols80 = "port30[0]", attr_until = "!port31[2]", text_on = "!port53[0]", gfx_on = "port31[3] && !port31[4] && port31[0]", gfx_mask = "~(port53 >> 1) & 7" }
+inputs = { cols80 = "port30[0]", mono = "port30[1]", attr_until = "!port31[2]", text_on = "!port53[0]", gfx_on = "port31[3] && !port31[4] && port31[0]", gfx_mask = "~(port53 >> 1) & 7" }
 
 [[device]]
 name = "gfx_color"   # 640x200, 8 colours, B/R/G planes
@@ -725,7 +806,7 @@ height = 400
 aspect = 1.3333
 # no whole-screen blanking: a stopped CRTC hides only the text (software stops it
 # to show graphics alone); the text layer checks the CRTC itself
-inputs = { vsync = "vrtc" }
+inputs = { vsync = "vrtc", background = "backdrop" }
 layers = [
   { device = "gfx_color", enable = "port31[3] && port31[4]" },
   # 640x200 monochrome graphics are drawn by the text layer (attribute colours)

@@ -54,7 +54,7 @@ boot:   xor a
         out (5Fh),a             ; main RAM at C000h-FFFFh
         ld a,0A9h               ; analog palette, high-speed text VRAM, ROM bank 1
         out (32h),a
-        ld a,23h                ; 80 columns, colour text
+        ld a,23h                ; 80 columns, monochrome text (bit 1)
         out (30h),a
         ld a,19h                ; 200 lines, colour graphics shown, N88 ROM
         out (31h),a
