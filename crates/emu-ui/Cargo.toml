@@ -8,3 +8,8 @@ description = "Finger-sized egui widgets shared by the desktop and web front end
 [dependencies]
 egui = { version = "0.32", default-features = false }
 emu-core = { path = "../emu-core" }
+
+[dev-dependencies]
+# the debug window's tests paint real rows of text through a headless context
+egui = { version = "0.32", features = ["default_fonts"] }
+emu-modules = { path = "../emu-modules" }

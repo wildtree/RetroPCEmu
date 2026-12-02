@@ -101,7 +101,10 @@ pub struct Debugger {
     mem_space: Option<u32>,
     mem_addr: u32,
     mem_goto: String,
-    mem_edit: Option<(u32, String)>,
+    /// the byte the hex editor's cursor is on, and the first of its two digits
+    /// once one has been typed
+    mem_cursor: Option<u32>,
+    mem_hi: Option<u8>,
     watches: Vec<Watch>,
     watch_entry: String,
     bp_form: BpForm,
@@ -124,7 +127,8 @@ impl Default for Debugger {
             mem_space: None,
             mem_addr: 0,
             mem_goto: String::new(),
-            mem_edit: None,
+            mem_cursor: None,
+            mem_hi: None,
             watches: vec![],
             watch_entry: String::new(),
             bp_form: BpForm::default(),
@@ -349,7 +353,8 @@ impl Debugger {
                                 }
                             }
                             _ => {
-                                if ui.add(egui::Button::new(mono(text)).frame(false)).on_hover_text(t(ja, "クリックで書き換え", "click to change")).clicked() {
+                                let b = egui::Button::new(mono(text)).frame(false).min_size(egui::vec2(44.0, 0.0));
+                                if ui.add(b).on_hover_text(t(ja, "クリックで書き換え", "click to change")).clicked() {
                                     self.editing = Some((r.name.to_string(), format!("{:X}", r.value)));
                                 }
                             }
@@ -519,6 +524,25 @@ impl Debugger {
         (id, name)
     }
 
+    /// Rows of sixteen bytes in the hex dump.
+    const MEM_ROWS: u32 = 16;
+
+    /// Move the edit cursor by `delta` bytes, scrolling the dump if it would
+    /// leave the screen.
+    fn mem_move(&mut self, delta: i64, mask: u32) {
+        let Some(cur) = self.mem_cursor else { return };
+        let cur = (cur as i64).wrapping_add(delta) as u32 & mask;
+        self.mem_cursor = Some(cur);
+        self.mem_hi = None;
+        let span = Self::MEM_ROWS * 16;
+        let top = self.mem_addr & mask;
+        if (cur.wrapping_sub(top) & mask) >= span {
+            // off the top: the cursor's row becomes the first; off the bottom: the last
+            let up = (top.wrapping_sub(cur) & mask) <= span;
+            self.mem_addr = if up { cur & !0xF } else { (cur & !0xF).wrapping_sub(span - 16) & mask };
+        }
+    }
+
     fn memory_page(&mut self, ui: &mut Ui, m: &mut Machine, ja: bool) {
         let spaces = m.space_names();
         let (space, _) = self.mem_space(m);
@@ -558,46 +582,163 @@ impl Debugger {
         });
         let mask = m.space_mask(space);
         ui.label(RichText::new(m.page_desc(space, self.mem_addr)).weak());
-        let mut poke: Option<(u32, u8)> = None;
+
+        // The dump is painted a row at a time rather than built out of per-byte
+        // widgets, so the byte being edited keeps its two columns and nothing in
+        // the row moves. Typing goes to the cell under the cursor: the first hex
+        // digit shows as `A_`, the second writes the byte and steps on.
+        let rows = Self::MEM_ROWS;
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let (ch, row_h) = ui.fonts(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+        let digits = if mask > 0xFFFF { 6usize } else { 4 };
+        // columns, in characters: address, two spaces, 16 bytes (an extra space
+        // after the eighth), two spaces, the ASCII column
+        let hex_x = |i: usize| digits + 2 + i * 3 + usize::from(i >= 8);
+        let ascii_x = digits + 2 + 48 + 2;
+        // a frame's events can finish more than one byte (typing faster than the
+        // frames, or a paste), so they are collected rather than kept one at a time
+        let mut pokes: Vec<(u32, u8)> = vec![];
         egui::ScrollArea::vertical().id_salt("dbg_mem").auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
-            for row in 0..16u32 {
-                let base = self.mem_addr.wrapping_add(row * 16) & mask;
-                ui.horizontal(|ui| {
-                    ui.label(mono(format!("{:04X} ", base)));
-                    let mut ascii = String::new();
-                    for col in 0..16u32 {
-                        let a = (base + col) & mask;
-                        let v = m.peek_at(space, a);
-                        ascii.push(if (0x20..0x7F).contains(&v) { v as char } else { '.' });
-                        match &mut self.mem_edit {
-                            Some((at, buf)) if *at == a => {
-                                let resp = ui.add(egui::TextEdit::singleline(buf).font(egui::TextStyle::Monospace).desired_width(22.0));
-                                resp.request_focus();
-                                if resp.lost_focus() {
-                                    if let Some(nv) = parse_addr(buf) {
-                                        poke = Some((a, nv as u8));
+            let size = egui::vec2((ascii_x + 16) as f32 * ch, rows as f32 * row_h);
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let resp = resp.on_hover_text(t(
+                ja,
+                "バイトをクリックして 16 進で入力。矢印キーで移動、Esc で終了",
+                "click a byte and type it in hex; arrow keys move, Esc leaves",
+            ));
+            let focus = resp.has_focus();
+
+            // ---- the keys, while the dump has the keyboard
+            if focus {
+                ui.memory_mut(|mem| {
+                    mem.set_focus_lock_filter(
+                        resp.id,
+                        egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true },
+                    )
+                });
+                // tabbing in rather than clicking a byte: start at the top
+                if self.mem_cursor.is_none() {
+                    self.mem_cursor = Some(self.mem_addr & mask);
+                }
+                for ev in ui.input(|i| i.events.clone()) {
+                    if self.mem_cursor.is_none() {
+                        break; // Escape ended the edit
+                    }
+                    match ev {
+                        egui::Event::Text(s) => {
+                            for c in s.chars() {
+                                let Some(n) = c.to_digit(16) else { continue };
+                                // the cursor moves within this loop, so it is read again
+                                let Some(cur) = self.mem_cursor else { break };
+                                match self.mem_hi {
+                                    None => self.mem_hi = Some(n as u8),
+                                    Some(hi) => {
+                                        pokes.push((cur, hi << 4 | n as u8));
+                                        self.mem_move(1, mask);
                                     }
-                                    self.mem_edit = None;
-                                }
-                            }
-                            _ => {
-                                let text = mono(format!("{:02X}", v));
-                                let r = ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(22.0, 0.0)));
-                                if r.clicked() {
-                                    self.mem_edit = Some((a, String::new()));
-                                }
-                                if col == 7 {
-                                    ui.label(mono(" "));
                                 }
                             }
                         }
+                        egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
+                            egui::Key::ArrowLeft => self.mem_move(-1, mask),
+                            egui::Key::ArrowRight => self.mem_move(1, mask),
+                            egui::Key::ArrowUp => self.mem_move(-16, mask),
+                            egui::Key::ArrowDown => self.mem_move(16, mask),
+                            egui::Key::PageUp => self.mem_move(-(rows as i64) * 16, mask),
+                            egui::Key::PageDown => self.mem_move(rows as i64 * 16, mask),
+                            egui::Key::Tab | egui::Key::Enter => {
+                                self.mem_move(if modifiers.shift { -1 } else { 1 }, mask)
+                            }
+                            egui::Key::Backspace => {
+                                if self.mem_hi.take().is_none() {
+                                    self.mem_move(-1, mask);
+                                }
+                            }
+                            egui::Key::Escape => {
+                                self.mem_cursor = None;
+                                self.mem_hi = None;
+                                ui.memory_mut(|mem| mem.surrender_focus(resp.id));
+                            }
+                            _ => {}
+                        },
+                        _ => {}
                     }
-                    ui.label(mono(format!(" {}", ascii)));
-                });
+                }
+            } else {
+                self.mem_hi = None;
+            }
+
+            // ---- the dump, a whole row of text at a time. Where each column
+            // lands comes from the laid-out glyphs, not from an assumed character
+            // width: the frontends add a CJK font to the monospace family, and a
+            // row drifts out of its grid if the two disagree.
+            let painter = ui.painter().clone();
+            let text_col = ui.visuals().text_color();
+            let sel = if focus { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
+            let mut probe = None;
+            for row in 0..rows {
+                let base = self.mem_addr.wrapping_add(row * 16) & mask;
+                let y = rect.top() + row as f32 * row_h;
+                let mut hex = String::new();
+                let mut ascii = String::new();
+                for i in 0..16usize {
+                    let a = base.wrapping_add(i as u32) & mask;
+                    let v = m.peek_at(space, a);
+                    if i > 0 {
+                        hex.push(' ');
+                    }
+                    if i == 8 {
+                        hex.push(' ');
+                    }
+                    match self.mem_hi.filter(|_| self.mem_cursor == Some(a)) {
+                        Some(hi) => {
+                            hex.push(b"0123456789ABCDEF"[hi as usize & 15] as char);
+                            hex.push('_');
+                        }
+                        None => hex.push_str(&format!("{:02X}", v)),
+                    }
+                    ascii.push(if (0x20..0x7F).contains(&v) { v as char } else { '.' });
+                }
+                let line = format!("{:01$X}", base, digits) + "  " + &hex + "  " + &ascii;
+                let galley = painter.layout_no_wrap(line, font.clone(), text_col);
+                // the cell under the cursor, painted behind its digits
+                if let Some(cur) = self.mem_cursor {
+                    let off = (cur.wrapping_sub(base) & mask) as usize;
+                    if off < 16 {
+                        let glyphs = &galley.rows[0].row.glyphs;
+                        for (from, n) in [(hex_x(off), 2usize), (ascii_x + off, 1)] {
+                            if let (Some(a), Some(b)) = (glyphs.get(from), glyphs.get(from + n - 1)) {
+                                let min = egui::pos2(rect.left() + a.pos.x - 1.0, y);
+                                let max = egui::pos2(rect.left() + b.pos.x + b.advance_width + 1.0, y + row_h);
+                                painter.rect_filled(egui::Rect::from_min_max(min, max), 2.0, sel);
+                            }
+                        }
+                    }
+                }
+                probe.get_or_insert_with(|| galley.clone());
+                painter.galley(egui::pos2(rect.left(), y), galley, text_col);
+            }
+
+            // ---- a click puts the cursor on a byte (either column)
+            if let (true, Some(p), Some(g)) = (resp.clicked(), resp.interact_pointer_pos(), probe) {
+                let row = ((p.y - rect.top()) / row_h).floor();
+                let i = g.cursor_from_pos(egui::vec2(p.x - rect.left(), 0.0)).index;
+                // the character the click landed on, back to the byte it shows
+                let byte = if i >= ascii_x {
+                    i - ascii_x
+                } else {
+                    // left of the bytes (the address) counts as the row's first one
+                    let h = i.saturating_sub(digits + 2);
+                    if h >= 25 { 8 + (h - 25) / 3 } else { h / 3 }
+                };
+                if let (Some(b), true) = (Some(byte).filter(|&b| b < 16), (0.0..rows as f32).contains(&row)) {
+                    self.mem_cursor = Some(self.mem_addr.wrapping_add(row as u32 * 16 + b as u32) & mask);
+                    self.mem_hi = None;
+                    resp.request_focus();
+                }
             }
         });
-        if let Some((a, v)) = poke {
+        for (a, v) in pokes {
             let (_, name) = self.mem_space(m);
             if !m.poke_at(space, a, v) && m.mem_write(&name, a, v).is_none() {
                 self.message = Some(format!("{:04X}: {}", a, t(ja, "ここには書き込めません", "nothing here takes a write")));
@@ -826,5 +967,185 @@ mod tests {
         assert_eq!(parse_addr("#4660"), Some(4660));
         assert_eq!(parse_addr(""), None);
         assert_eq!(parse_addr("xyz"), None);
+    }
+}
+
+/// The debug window driven through a headless egui context: the rows it paints
+/// are read back out of the frame's shapes, which is the only way to check that
+/// editing a byte leaves the rest of its row where it was.
+#[cfg(test)]
+mod hex_editor {
+    use super::*;
+    use emu_modules::emu_core::{self, FileSystem, Machine, StdFs};
+    use std::path::PathBuf;
+
+    /// The stock definitions, with the built-in ROMs only (no user ROMs needed).
+    struct BuiltinRoms(StdFs);
+
+    impl FileSystem for BuiltinRoms {
+        fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+            self.0.read(path)
+        }
+        fn read_rom(&self, _machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+            emu_modules::builtin_file(&format!("{}/{}", rom_dir, file)).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not built in", file))
+        }
+    }
+
+    fn machine() -> Machine {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fs = BuiltinRoms(StdFs::new(root.join("machines")));
+        emu_core::build("pc8801fh_ipl.toml", &fs, &emu_modules::registry()).expect("machine builds")
+    }
+
+    /// Every piece of text the frame painted, with where it was painted.
+    fn texts(out: &egui::FullOutput) -> Vec<(egui::Pos2, String)> {
+        fn walk(s: &egui::Shape, v: &mut Vec<(egui::Pos2, String)>) {
+            match s {
+                egui::Shape::Text(t) => v.push((t.pos, t.galley.text().to_string())),
+                egui::Shape::Vec(list) => list.iter().for_each(|s| walk(s, v)),
+                _ => {}
+            }
+        }
+        let mut v = vec![];
+        for c in &out.shapes {
+            walk(&c.shape, &mut v);
+        }
+        v
+    }
+
+    /// Where the topmost dump row was painted and the whole line of it: a
+    /// four-digit address, two spaces, 16 bytes in 48 characters (whatever is
+    /// being typed into them), two spaces and the 16 ASCII columns.
+    const ROW_LEN: usize = 4 + 2 + 48 + 2 + 16;
+
+    fn top_row(out: &egui::FullOutput) -> (egui::Pos2, String) {
+        let mut rows: Vec<(egui::Pos2, String)> = texts(out)
+            .into_iter()
+            .filter(|(_, s)| s.len() == ROW_LEN && s[..4].chars().all(|c| c.is_ascii_hexdigit()) && &s[4..6] == "  ")
+            .collect();
+        rows.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        rows.first().cloned().expect("the dump painted no rows")
+    }
+
+    /// The hex half of a row.
+    fn hex(row: &str) -> &str {
+        &row[6..6 + 48]
+    }
+
+    /// One frame of events, then a quiet one: egui's first pass over a window is
+    /// a sizing pass whose shapes are thrown away, and the quiet frame also paints
+    /// whatever the first one wrote to memory.
+    fn frame(ctx: &egui::Context, dbg: &mut Debugger, m: &mut Machine, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut once = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                dbg.show(ctx, m, false);
+            })
+        };
+        once(events);
+        once(vec![])
+    }
+
+    fn click(p: egui::Pos2) -> Vec<egui::Event> {
+        let button = egui::PointerButton::Primary;
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton { pos: p, button, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton { pos: p, button, pressed: false, modifiers: Default::default() },
+        ]
+    }
+
+    fn typed(s: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Text(s.to_string())]
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]
+    }
+
+    #[test]
+    fn a_byte_is_typed_in_hex_without_moving_the_rest_of_its_row() {
+        let ctx = egui::Context::default();
+        let mut m = machine();
+        let mut dbg = Debugger::new(true);
+        dbg.page = Page::Memory;
+        dbg.mem_addr = 0xC000; // main RAM: all zeroes, and it takes writes
+        let space = m.space_id("main").expect("a main space");
+
+        let out = frame(&ctx, &mut dbg, &mut m, vec![]);
+        let (at, row) = top_row(&out);
+        assert!(row.starts_with("C000  00 00 00"), "{:?}", row);
+        assert!(row.ends_with("  ................"), "{:?}", row);
+
+        // click the first byte of the row
+        frame(&ctx, &mut dbg, &mut m, click(at + egui::vec2(2.0, 2.0)));
+        assert_eq!(dbg.mem_cursor, Some(0xC000), "the click did not put the cursor on the byte");
+        frame(&ctx, &mut dbg, &mut m, vec![]); // the click asked for the keyboard
+
+        // the first digit shows in place: the row keeps its length and its position
+        let out = frame(&ctx, &mut dbg, &mut m, typed("A"));
+        let (at_a, row_a) = top_row(&out);
+        assert!(hex(&row_a).starts_with("A_ 00"), "half-typed byte: {:?}", row_a);
+        assert_eq!(row_a.len(), row.len(), "the row changed length while a byte was being typed");
+        assert_eq!(at_a, at, "the row moved while a byte was being typed");
+        assert_eq!(m.peek_at(space, 0xC000), 0x00, "the byte was written before both digits");
+
+        // the second writes it and steps to the next byte
+        let out = frame(&ctx, &mut dbg, &mut m, typed("B"));
+        assert_eq!(m.peek_at(space, 0xC000), 0xAB);
+        assert_eq!(dbg.mem_cursor, Some(0xC001), "the cursor did not step on");
+        let (at_b, row_b) = top_row(&out);
+        assert!(hex(&row_b).starts_with("AB 00"), "after writing: {:?}", row_b);
+        assert_eq!((at_b, row_b.len()), (at, row.len()));
+
+        // the arrow keys walk the cursor
+        frame(&ctx, &mut dbg, &mut m, key(egui::Key::ArrowRight));
+        assert_eq!(dbg.mem_cursor, Some(0xC002));
+        frame(&ctx, &mut dbg, &mut m, key(egui::Key::ArrowDown));
+        assert_eq!(dbg.mem_cursor, Some(0xC012));
+        frame(&ctx, &mut dbg, &mut m, key(egui::Key::ArrowLeft));
+        assert_eq!(dbg.mem_cursor, Some(0xC011));
+
+        // several digits in one frame's events: every byte they finish is written
+        frame(&ctx, &mut dbg, &mut m, click(at + egui::vec2(2.0, 2.0)));
+        frame(&ctx, &mut dbg, &mut m, vec![]);
+        frame(&ctx, &mut dbg, &mut m, typed("414243"));
+        let got: Vec<u8> = (0..4).map(|i| m.peek_at(space, 0xC000 + i)).collect();
+        assert_eq!(got, vec![0x41, 0x42, 0x43, 0x00], "a frame wrote only one of the bytes typed into it");
+        assert_eq!(dbg.mem_cursor, Some(0xC003));
+
+        // ... and Escape leaves the editor
+        frame(&ctx, &mut dbg, &mut m, key(egui::Key::Escape));
+        assert_eq!(dbg.mem_cursor, None);
+    }
+
+    #[test]
+    fn the_cursor_drags_the_view_along_with_it() {
+        let ctx = egui::Context::default();
+        let mut m = machine();
+        let mut dbg = Debugger::new(true);
+        dbg.page = Page::Memory;
+        dbg.mem_addr = 0xC000;
+
+        let out = frame(&ctx, &mut dbg, &mut m, vec![]);
+        let (at, _) = top_row(&out);
+        frame(&ctx, &mut dbg, &mut m, click(at + egui::vec2(2.0, 2.0)));
+        frame(&ctx, &mut dbg, &mut m, vec![]);
+
+        // up off the top of the dump
+        frame(&ctx, &mut dbg, &mut m, key(egui::Key::ArrowUp));
+        assert_eq!(dbg.mem_cursor, Some(0xBFF0));
+        assert_eq!(dbg.mem_addr, 0xBFF0, "the dump did not follow the cursor up");
+
+        // and down off the bottom (sixteen rows further on)
+        for _ in 0..16 {
+            frame(&ctx, &mut dbg, &mut m, key(egui::Key::ArrowDown));
+        }
+        assert_eq!(dbg.mem_cursor, Some(0xC0F0));
+        assert_eq!(dbg.mem_addr, 0xC000, "the dump did not follow the cursor down");
     }
 }

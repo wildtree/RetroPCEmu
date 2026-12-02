@@ -776,6 +776,7 @@ version = "0.9.12"
 dependencies = [
  "egui",
  "emu-core",
+ "emu-modules",
 ]
 
 [[package]]
