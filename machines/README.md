@@ -93,7 +93,7 @@ ROM はまずここを探し、無ければ定義ファイルの `rom_dir` (定�
 ```toml
 name = "PC-8801FH"
 rom_dir = "../ROM/PC-8801FH"   # ROM ファイルの場所 (定義ファイルからの相対)
-keyboard = "pc88_keyboard.toml" # 画面キーボード (省略時は generic_keyboard.toml)
+keyboard = "pc88_keyboard.toml" # 画面キーボード (省略時は generic_keyboard.toml。"pad" ならゲームパッドだけ)
 ```
 
 ### `[[module]]` — サブアセンブリ (部品の再利用)
@@ -138,8 +138,8 @@ reset = true                  # ROM が起動時にしか読まない設定: 変
 ### `[[gamepad]]` — ゲームパッドをキーボードとして使う割り当て
 ```toml
 [[gamepad]]
-label = "Ten-key + Space"
-label_ja = "テンキー + スペース"
+label = "Ten-key 2468 + Space"
+label_ja = "テンキー 2468 + スペース"
 up = "Numpad8"            # ホストのキー名 (キーマップと同じ W3C 名)
 down = "Numpad2"
 left = "Numpad4"
@@ -147,7 +147,9 @@ right = "Numpad6"
 buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]  # A B X Y L R Select Start
 ```
 複数書くと「設定 > ゲームパッド」で選べます。マシンに `joystick` 部品があれば
-「ジョイスティックとして」も選べ、それが既定になります。
+「ジョイスティックとして」も選べ、それが既定になります。選んだ割り当ては番号で覚えるので、足すときは
+最後に足します (PC-8001 系のテンキー 1235 の割り当てがそうしてあります)。画面キーボードのゲームパッドも
+同じ設定で送られます。
 
 ### `[[hotkey]]` — ホストのキー割り当て
 ```toml

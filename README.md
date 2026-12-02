@@ -112,6 +112,7 @@ sh packaging/web/build.sh --font <日本語フォント>
   site.toml                       machines = ["machines/shiba88.toml", "pc8801fh_ipl.toml"]
                                   open_definitions = false
   machines/shiba88.toml           machines/pc8801fh_ipl.toml のコピーで name = "SHIBA88" に
+                                  (keyboard = "pad" にすると画面キーボードがゲームパッドだけになる)
   data/SHIBA88/media.toml         disk = ["SHIBA88.D88"]、lock_media / lock_roms / lock_download = true、
                                   [insert] fdd0 = "DISK/SHIBA88.D88"
   data/SHIBA88/DISK/SHIBA88.D88
@@ -458,6 +459,9 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   指を滑らせて押し替えられ、方向キーと両方のボタンを同時に押せます。ボタンは実物のゲームパッドの
   ボタン 1・2・7・8 にあたり、「設定 > ゲームパッド」の設定どおりジョイスティック 1 に、またはキーの
   割り当てでキーとして送ります (ジョイスティック 1 に実物のパッドもあれば両方を合わせたものになる)。
+  つまり実物のゲームパッドと同じ扱いで、ジョイスティックの無い機種や非対応のソフトではキー割り当てを選びます。
+  マシン定義で `[machine] keyboard = "pad"` とすると、画面キーボードはゲームパッドだけになります (キーも
+  ⌨ キーも無く、ツールバーのボタンも 🎮 パッドになる)。ひとつのゲームを遊んでもらうサイトの定義向けです。
   振動できる端末では、キーに触れると短く振動します (Android アプリは端末の「タップ時の振動」設定に
   従います。ブラウザは Android の Chrome など Vibration API のあるものだけ)。
   配列はマシン定義の `[machine] keyboard` が指すファイル (`machines/README.md` の「画面キーボード」)。
@@ -466,7 +470,8 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   書き方は `machines/README.md` の `[chars]` を参照。
 * **ゲームパッド**: 接続すると、ジョイスティックのある機種 (PC-8801FH, PC-6001mkII) では
   ジョイスティックとして、無い機種や非対応ソフト向けにはキー割り当て (テンキー / カーソル + スペースなど)
-  として使えます。Windows/macOS は gilrs、Linux は /dev/input/js* を直接読みます。
+  として使えます。PC-8001・PC-8001mkII・PC-8801FH には、テンキーの 2468 とカーソルキーのほかに、PC-8001 の
+  ゲームに多いテンキー 1235 (5 が上、1・2・3 が左・下・右) の割り当てもあります。Windows/macOS は gilrs、Linux は /dev/input/js* を直接読みます。
   ジョイスティックとして使うときは、ボタンを押すか方向を入れたパッドから順に
   ジョイスティック 1、2 に割り当てます (ホスト側の番号には依存しません)。
   「設定 > ゲームパッド」に接続中のパッド名と割り当て先、いま押されている方向・ボタンが表示されます

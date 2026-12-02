@@ -85,7 +85,8 @@ pub struct GamepadCfg {
 }
 
 /// The page a soft key's `goto` names to show the built-in gamepad (unless the
-/// layout has a page of that name itself).
+/// layout has a page of that name itself). As `[machine] keyboard`, it makes the
+/// soft keyboard the gamepad alone.
 pub const PAD_PAGE: &str = "pad";
 
 /// An on-screen keyboard (for touch screens): the file named by `[machine]
@@ -96,6 +97,9 @@ pub const PAD_PAGE: &str = "pad";
 #[serde(deny_unknown_fields)]
 pub struct KeyboardLayout {
     pub page: Vec<KeyboardPage>,
+    /// No keys at all, only the gamepad (`[machine] keyboard = "pad"`)
+    #[serde(skip)]
+    pub pad_only: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -163,6 +167,12 @@ impl SoftKey {
 }
 
 impl KeyboardLayout {
+    /// The soft keyboard of a machine played with the gamepad alone
+    /// (`[machine] keyboard = "pad"`): no keys, no way to any.
+    pub fn pad_only() -> KeyboardLayout {
+        KeyboardLayout { page: vec![], pad_only: true }
+    }
+
     /// Read a layout file and check it: every key sends a known host key or goes
     /// to a page that exists.
     pub fn parse(text: &str) -> Result<KeyboardLayout, String> {

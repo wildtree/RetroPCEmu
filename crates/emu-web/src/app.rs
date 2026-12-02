@@ -1666,7 +1666,10 @@ impl WebApp {
                         self.panel_x_pending = false;
                     }
                 }
-                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, self.show_kbd, tsel == Some(4)).clicked() {
+                // a machine played with the gamepad alone shows it as one
+                let pad_only = self.m.as_ref().and_then(|m| m.keyboard()).is_some_and(|k| k.pad_only);
+                let (kicon, klabel) = if pad_only { ("🎮", t("パッド", "Pad")) } else { ("⌨", t("キー", "Keys")) };
+                if tool_button(ui, w, kicon, klabel, size, self.show_kbd, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!self.show_kbd));
                 }
                 if tool_button(ui, w, pause_icon, pause_label, size, held, tsel == Some(5)).clicked() {

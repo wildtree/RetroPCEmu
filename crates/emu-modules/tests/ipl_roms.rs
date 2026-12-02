@@ -479,3 +479,53 @@ fn a_monochrome_text_screen_ignores_the_attribute_colours() {
     assert!(!screen_has(&m, 0xFF0000), "a monochrome text screen still showed a colour");
     assert!(screen_has(&m, 0xFFFFFF), "... and the message went with it");
 }
+
+/// A copy of the definition, as a site puts one up for a single game (SHIBA88),
+/// with `[machine] keyboard = "pad"`: the soft keyboard is the gamepad alone.
+struct PadOnly(BuiltinRoms);
+
+impl FileSystem for PadOnly {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let data = self.0.read(path)?;
+        if path != "pc8801fh_ipl.toml" {
+            return Ok(data);
+        }
+        let text = String::from_utf8(data).unwrap();
+        assert!(text.contains("keyboard = \"pc88_keyboard.toml\""));
+        Ok(text.replacen("keyboard = \"pc88_keyboard.toml\"", "keyboard = \"pad\"", 1).into_bytes())
+    }
+    fn read_rom(&self, machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        self.0.read_rom(machine, rom_dir, file)
+    }
+}
+
+#[test]
+fn a_definition_can_have_the_gamepad_alone_for_a_soft_keyboard() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fs = PadOnly(BuiltinRoms(StdFs::new(root.join("machines"))));
+    let m = emu_core::build("pc8801fh_ipl.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    let k = m.keyboard().expect("a soft keyboard");
+    assert!(k.pad_only && k.page.is_empty());
+    // and the stock one still has its keys, with the way to the pad
+    let stock = machine();
+    let k = stock.keyboard().unwrap();
+    assert!(!k.pad_only);
+    assert!(k.page[0].rows.iter().flatten().any(|key| key.full().goto == "pad"));
+}
+
+/// PC-8001 games often steer with the ten-key's 5 / 1 2 3. The assignment for
+/// them reaches the machine's ten-key row.
+#[test]
+fn the_ten_key_1235_assignment_reaches_the_keyboard() {
+    let mut m = machine();
+    let g = m.gamepad_keys().iter().find(|g| g.up == "Numpad5").cloned().expect("a 1235 assignment");
+    assert_eq!((g.down.as_str(), g.left.as_str(), g.right.as_str()), ("Numpad2", "Numpad1", "Numpad3"));
+    assert!(m.gamepad_keys().iter().position(|g| g.up == "Numpad5") == Some(m.gamepad_keys().len() - 1), "added last");
+    for (key, bit) in [(&g.up, 5), (&g.down, 2), (&g.left, 1), (&g.right, 3)] {
+        let code = emu_core::host::key_code(key).unwrap();
+        m.key_event(code, true);
+        assert_eq!(m.io_read("main_io", 0x00).unwrap() & (1 << bit), 0, "{} is not row 0 bit {}", key, bit);
+        m.key_event(code, false);
+        assert_eq!(m.io_read("main_io", 0x00), Some(0xFF));
+    }
+}

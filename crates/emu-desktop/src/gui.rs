@@ -1496,7 +1496,10 @@ impl Gui {
                     }
                 }
                 let kbd_on = self.settings.soft_keyboard.unwrap_or(false);
-                if tool_button(ui, w, "⌨", t("キー", "Keys"), size, kbd_on, tsel == Some(4)).clicked() {
+                // a machine played with the gamepad alone shows it as one
+                let pad_only = self.m.keyboard().is_some_and(|k| k.pad_only);
+                let (kicon, klabel) = if pad_only { ("🎮", t("パッド", "Pad")) } else { ("⌨", t("キー", "Keys")) };
+                if tool_button(ui, w, kicon, klabel, size, kbd_on, tsel == Some(4)).clicked() {
                     acts.push(Action::SoftKeyboard(!kbd_on));
                 }
                 if tool_button(ui, w, pause_icon, pause_label, size, held, tsel == Some(5)).clicked() {

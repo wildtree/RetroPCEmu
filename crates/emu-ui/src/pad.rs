@@ -44,11 +44,13 @@ pub(crate) struct Geom {
     pub r: f32,
     /// the buttons' rectangles, in [`BUTTONS`] order (A and B are round)
     pub buttons: [Rect; 4],
-    pub back: Rect,
+    /// the key back to the keyboard (none when the pad is all there is)
+    pub back: Option<Rect>,
 }
 
 impl Geom {
-    pub fn new(rect: Rect) -> Geom {
+    /// `back`: there is a keyboard to go back to.
+    pub fn new(rect: Rect, back: bool) -> Geom {
         let (w, h) = (rect.width(), rect.height());
         let m = (h * 0.06).max(4.0);
         // the pad's radius: most of the height, but no more than a fifth of the
@@ -70,7 +72,7 @@ impl Geom {
                 Rect::from_center_size(Pos2::new(mid - pill.x * 0.58, y), pill),
                 Rect::from_center_size(Pos2::new(mid + pill.x * 0.58, y), pill),
             ],
-            back: Rect::from_center_size(Pos2::new(mid, rect.top() + m + rb * 0.45), Vec2::new(rb * 1.6, rb * 0.9)),
+            back: back.then(|| Rect::from_center_size(Pos2::new(mid, rect.top() + m + rb * 0.45), Vec2::new(rb * 1.6, rb * 0.9))),
         }
     }
 
@@ -108,7 +110,7 @@ impl Geom {
 
     /// What a finger coming down at `p` takes hold of.
     fn grip_at(&self, p: Pos2) -> Option<Grip> {
-        if self.back.contains(p) {
+        if self.back.is_some_and(|b| b.contains(p)) {
             Some(Grip::Back)
         } else if let Some(i) = self.button_at(p) {
             Some(Grip::Button(Some(i)))
@@ -256,9 +258,11 @@ impl SoftPad {
         }
 
         // ---- the key back to the keyboard
-        let held = self.fingers.values().any(|g| *g == Grip::Back);
-        p.rect_filled(g.back, 4.0, if held { down } else { func });
-        p.text(g.back.center(), Align2::CENTER_CENTER, "⌨", FontId::proportional(g.back.height() * 0.62), text);
+        if let Some(back) = g.back {
+            let held = self.fingers.values().any(|g| *g == Grip::Back);
+            p.rect_filled(back, 4.0, if held { down } else { func });
+            p.text(back.center(), Align2::CENTER_CENTER, "⌨", FontId::proportional(back.height() * 0.62), text);
+        }
     }
 }
 
@@ -267,7 +271,7 @@ mod tests {
     use super::*;
 
     fn geom() -> Geom {
-        Geom::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 240.0)))
+        Geom::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 240.0)), true)
     }
 
     fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
@@ -284,11 +288,13 @@ mod tests {
                     continue; // the panel is always wider than tall
                 }
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
-                let g = Geom::new(rect);
+                let g = Geom::new(rect, true);
+                assert!(Geom::new(rect, false).back.is_none());
+                let back = g.back.unwrap();
                 let at = format!("{}x{}", w, h);
                 let circle = |i: usize| (g.buttons[i].center(), g.buttons[i].width() * 0.5);
                 let (a, b) = (circle(0), circle(1));
-                let rects = [g.buttons[2], g.buttons[3], g.back];
+                let rects = [g.buttons[2], g.buttons[3], back];
                 // inside the panel
                 for (c, r) in [(g.dpad, g.r), a, b] {
                     assert!(rect.expand(0.5).contains_rect(Rect::from_center_size(c, Vec2::splat(r * 2.0))), "{}: a round part sticks out", at);
@@ -304,7 +310,7 @@ mod tests {
                         assert!(r.distance_to_pos(c) > rad, "{}: a key runs into a round part", at);
                     }
                 }
-                assert!(!g.buttons[2].intersects(g.buttons[3]) && !g.buttons[2].intersects(g.back) && !g.buttons[3].intersects(g.back), "{}: keys overlap", at);
+                assert!(!g.buttons[2].intersects(g.buttons[3]) && !g.buttons[2].intersects(back) && !g.buttons[3].intersects(back), "{}: keys overlap", at);
             }
         }
     }
@@ -364,7 +370,7 @@ mod tests {
     fn the_back_key_is_let_go_of_to_leave() {
         let g = geom();
         let mut s = SoftPad::default();
-        let c = g.back.center();
+        let c = g.back.unwrap().center();
         let (back, _) = s.input(&[touch(1, TouchPhase::Start, c)], 0.0, &g, |_| true);
         assert!(!back, "not while it is held");
         let (back, _) = s.input(&[touch(1, TouchPhase::End, c)], 0.1, &g, |_| true);
@@ -372,5 +378,9 @@ mod tests {
         // nowhere near anything: nothing happens
         s.input(&[touch(2, TouchPhase::Start, Pos2::new(400.0, 120.0))], 0.2, &g, |_| true);
         assert!(s.fingers.is_empty() && s.state == 0);
+        // the pad alone has no way back: its place is nothing
+        let alone = Geom::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 240.0)), false);
+        let (back, _) = s.input(&[touch(3, TouchPhase::Start, c), touch(3, TouchPhase::End, c)], 0.3, &alone, |_| true);
+        assert!(!back && s.state == 0);
     }
 }

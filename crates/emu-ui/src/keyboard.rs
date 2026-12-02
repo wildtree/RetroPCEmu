@@ -13,7 +13,8 @@
 //!   machine's keyboard.
 //! * A key with `goto = "pad"` (and no page of that name) shows a gamepad instead
 //!   of keys ([`crate::pad`]): its state is [`SoftKeyboard::pad`], which the front
-//!   end sends as it sends a real pad's.
+//!   end sends as it sends a real pad's. A machine with `keyboard = "pad"` has the
+//!   gamepad alone ([`KeyboardLayout::pad_only`]).
 
 use crate::pad::{Geom, SoftPad};
 use egui::{Color32, Event, FontId, Pos2, Rect, Sense, TouchPhase, Ui};
@@ -26,6 +27,8 @@ pub const MIN_HOLD: f64 = 0.06;
 pub const GAP: f64 = 0.05;
 /// Largest key (points): a tablet's keyboard does not fill the whole width.
 const MAX_UNIT: f32 = 64.0;
+/// The gamepad alone takes the room of a keyboard this many keys wide and high.
+const PAD_ONLY_EXTENT: (f32, usize) = (15.0, 5);
 /// Keys are at least this tall when the height allows (points).
 const MIN_KEY_H: f32 = 36.0;
 /// Keys narrower than this show no shifted legend (points).
@@ -186,7 +189,10 @@ impl SoftKeyboard {
         if self.page >= layout.page.len() {
             self.page = 0;
         }
-        let (units, rows) = extent(layout);
+        if layout.pad_only {
+            self.on_pad = true;
+        }
+        let (units, rows) = if layout.pad_only { PAD_ONLY_EXTENT } else { extent(layout) };
         let avail = ui.available_width();
         let mut unit = (avail / units).min(MAX_UNIT);
         // narrow keys (a phone held upright) are made taller, for a fingertip
@@ -204,7 +210,7 @@ impl SoftKeyboard {
 
         // ---- the gamepad page, in the keys' place and at their height
         if self.on_pad {
-            let g = Geom::new(rect);
+            let g = Geom::new(rect, !layout.pad_only);
             let (back, held) = self.pad.input(&events, now, &g, ours);
             if back {
                 self.on_pad = false;
@@ -584,6 +590,19 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
         assert_eq!(s.pad(), emu_core::host::PAD_UP);
         s.release_all();
         assert_eq!(s.pad(), 0);
+    }
+
+    #[test]
+    fn a_pad_only_keyboard_is_the_pad_from_the_start() {
+        let l = KeyboardLayout::pad_only();
+        let mut s = SoftKeyboard::default();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(s.show(ui, &l, "pad", false, 400.0).is_empty());
+            });
+        });
+        assert!(s.on_pad, "no key to get there: it starts on the pad");
     }
 
     #[test]
