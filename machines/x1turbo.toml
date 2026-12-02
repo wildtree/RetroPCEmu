@@ -89,8 +89,9 @@ choices = [
   { label = "B (game keys, 50-on kana)", label_ja = "B (ゲームキー、50 音配列)", value = 1 },
 ]
 
-# The DIP switches read at 1FF0h: bit 0 interlace (1 = off), bits 3-1 the device the
-# IPL starts from
+# The start port read at 1FF0h: bit 0 the front panel's HIGH (0) / STANDARD (1)
+# switch, bits 3-1 the device the IPL starts from (the back panel's SW4, SW3, SW2, so
+# SW2 is the top bit), bit 4 SW1, bit 7 the floppy's read data
 [[switch]]
 name = "boot_device"
 label = "Boot device (DIP)"
@@ -235,6 +236,7 @@ type = "mb8877"
 drives = 4
 slot_prefix = "fdd"
 motor_off_ms = 1200
+clock_mhz = 2          # the X1 gives the FDC 2MHz: seeks step twice as fast
 io = { space = "io", base = 0x0FF8, count = 4 }
 inputs = { drive = "fdc_ctl[1:0]", side = "fdc_ctl[4]", motor = "fdc_ctl[7]" }
 outputs = { drq = "fdc_drq" }
@@ -256,7 +258,10 @@ outputs = { int = "dma_int" }
 [[device]]
 name = "sio"
 type = "z80sio"
-io = { space = "io", base = 0x1F90, count = 4 }
+io = [{ space = "io", base = 0x1F90, reg = 0, count = 1 },   # channel A data
+      { space = "io", base = 0x1F91, reg = 2, count = 1 },   # channel B data
+      { space = "io", base = 0x1F92, reg = 1, count = 1 },   # channel A control
+      { space = "io", base = 0x1F93, reg = 3, count = 1 }]   # channel B control
 outputs = { int = "sio_int" }
 
 [[device]]

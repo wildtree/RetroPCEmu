@@ -13,7 +13,9 @@
 //! outputs: drq, intrq
 //! params:  drives (2), slot_prefix ("fd"), invert (false),
 //!          motor_on_ms (0: time for the motor to come up to speed; ready until then is
-//!          off), motor_off_ms (0: time the motor keeps turning after the input drops)
+//!          off), motor_off_ms (0: time the motor keeps turning after the input drops),
+//!          clock_mhz (1 or 2: the clock the chip is given, which halves the step rates
+//!          of a type I command; the X1 gives it 2MHz)
 
 use crate::d88::{Disk, Sector};
 use emu_core::state::StateField;
@@ -107,6 +109,8 @@ pub struct Mb8877 {
     invert: bool,
     motor_on: Time,
     motor_off: Time,
+    /// the chip has a 2MHz clock, so it steps twice as fast
+    fast: bool,
     in_drive: SigId,
     in_side: SigId,
     in_motor: SigId,
@@ -140,6 +144,7 @@ impl Mb8877 {
             invert: bc.bool("invert", false),
             motor_on: bc.int("motor_on_ms", 0).max(0) as Time * MS,
             motor_off: bc.int("motor_off_ms", 0).max(0) as Time * MS,
+            fast: bc.int("clock_mhz", 1) >= 2,
             in_drive: bc.input("drive", 0),
             in_side: bc.input("side", 0),
             in_motor: bc.input_listen("motor", 1, 0),
@@ -291,8 +296,9 @@ impl Mb8877 {
         } else if update {
             self.track = if dir_in { self.track.wrapping_add(1) } else { self.track.wrapping_sub(1) };
         }
-        // step rates of a 1MHz chip (5.25"): 6, 12, 20, 30ms
-        let rate = [6, 12, 20, 30][(v & 3) as usize] as Time * MS;
+        // step rates: 6, 12, 20, 30ms with a 1MHz clock, half that with 2MHz
+        let rates = if self.fast { [3, 6, 10, 15] } else { [6, 12, 20, 30] };
+        let rate = rates[(v & 3) as usize] as Time * MS;
         let verify = if v & 0x04 != 0 { 15 * MS } else { 0 };
         ctx.schedule_in(self.id, EV_TYPE1, steps as Time * rate + verify + 50 * US);
     }

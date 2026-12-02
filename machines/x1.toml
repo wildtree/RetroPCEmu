@@ -192,6 +192,7 @@ type = "mb8877"
 drives = 4
 slot_prefix = "fdd"
 motor_off_ms = 1200
+clock_mhz = 2          # the X1 gives the FDC 2MHz: seeks step twice as fast
 io = { space = "io", base = 0x0FF8, count = 4 }
 inputs = { drive = "fdc_ctl[1:0]", side = "fdc_ctl[4]", motor = "fdc_ctl[7]" }
 

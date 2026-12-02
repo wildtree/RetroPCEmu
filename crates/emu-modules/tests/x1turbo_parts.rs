@@ -131,7 +131,10 @@ read = "(sub_obf << 5) | (sub_ibf << 6)"
 [[device]]
 name = "sio"
 type = "z80sio"
-io = { space = "io", base = 0x1F90, count = 4 }
+io = [{ space = "io", base = 0x1F90, reg = 0, count = 1 },   # channel A data
+      { space = "io", base = 0x1F91, reg = 2, count = 1 },   # channel B data
+      { space = "io", base = 0x1F92, reg = 1, count = 1 },   # channel A control
+      { space = "io", base = 0x1F93, reg = 3, count = 1 }]   # channel B control
 outputs = { int = "sio_int" }
 
 [[device]]
@@ -287,9 +290,9 @@ fn sio_registers_and_vector() {
     };
     // channel B: vector 20h, status affects vector; channel A: transmit interrupts
     ctl(&mut m, 0x1F93, &[0x18, 0x02, 0x20, 0x01, 0x04]);
-    ctl(&mut m, 0x1F91, &[0x18, 0x01, 0x02, 0x05, 0x6A]);
+    ctl(&mut m, 0x1F92, &[0x18, 0x01, 0x02, 0x05, 0x6A]);
     // RR0 of A: transmit buffer empty, DCD and CTS (the inputs default to asserted)
-    assert_eq!(m.io_read("io", 0x1F91).unwrap(), 0x2C);
+    assert_eq!(m.io_read("io", 0x1F92).unwrap(), 0x2C);
     // RR2 of B: nothing pending -> 011
     ctl(&mut m, 0x1F93, &[0x02]);
     assert_eq!(m.io_read("io", 0x1F93).unwrap(), 0x26);
@@ -305,8 +308,8 @@ fn sio_registers_and_vector() {
     assert_eq!(v, 0x28, "A transmit buffer empty: 100");
     assert_eq!(m.signal_value("sio_int"), Some(0));
     // RR1: all sent
-    ctl(&mut m, 0x1F91, &[0x01]);
-    assert_eq!(m.io_read("io", 0x1F91).unwrap() & 1, 1);
+    ctl(&mut m, 0x1F92, &[0x01]);
+    assert_eq!(m.io_read("io", 0x1F92).unwrap() & 1, 1);
 }
 
 #[test]
