@@ -1123,14 +1123,27 @@ fn pc8801_sound_board2_switch() {
     m.run_for(100 * MS);
     m.io_write("main_io", 0xA8, 0xFF);
     assert_eq!(m.io_read("main_io", 0xA9), Some(0xFF), "no board by default");
+    assert_eq!(m.io_read("main_io", 0xAA), Some(0xFF), "nor does anything answer its mask port");
     m.set_switch("sound_board2", 1).unwrap();
     m.io_write("main_io", 0xA8, 0xFF);
     assert_eq!(m.io_read("main_io", 0xA9), Some(0x01), "YM2608 ID at A9h");
-    // its timer interrupt reaches the sound interrupt (level 4)
+
+    // The chip's second pair of registers is not next to the first: the board's own
+    // interrupt mask sits at AAh between them and ABh is nothing.
+    assert_ne!(m.io_read("main_io", 0xAC), Some(0xFF), "ADPCM / FM 4-6 are at ACh");
+    assert_eq!(m.io_read("main_io", 0xAB), Some(0xFF), "ABh is not the chip's");
+    m.io_write("main_io", 0xAA, 0x00);
+    assert_eq!(m.io_read("main_io", 0xAA), Some(0x7F), "the mask reads back as bit 7");
+    m.io_write("main_io", 0xAA, 0x80);
+    assert_eq!(m.io_read("main_io", 0xAA), Some(0xFF));
+
+    // its timer interrupt reaches the sound interrupt (level 4), once let through
     m.io_write("main_io", 0xA8, 0x26);
     m.io_write("main_io", 0xA9, 0xF0);
     m.io_write("main_io", 0xA8, 0x27);
     m.io_write("main_io", 0xA9, 0x2A);
     m.run_for(10 * MS);
+    assert_eq!(m.signal_value("sb2_irq"), Some(0), "AAh bit 7 holds the interrupt back");
+    m.io_write("main_io", 0xAA, 0x00);
     assert_eq!(m.signal_value("sb2_irq"), Some(1));
 }

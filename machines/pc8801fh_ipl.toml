@@ -39,7 +39,7 @@ file = "parts/pcg.toml"
 prefix = "pcg"
 connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
 
-# Sound Board II (YM2608 OPNA at A8h-ABh), machines/parts/sound_board2.toml
+# Sound Board II (YM2608 OPNA at A8h-AAh and ACh-ADh), machines/parts/sound_board2.toml
 [[module]]
 file = "parts/sound_board2.toml"
 prefix = "sb2"

@@ -1,8 +1,10 @@
 # NEC PC-8801-23 Sound Board II (YM2608 OPNA) as a sub-assembly.
 #
-# Ports A8h (address / status 0), A9h (data), AAh (extended address / status 1),
-# ABh (extended data). 256KB of ADPCM RAM. The PC-8801FA/MA have the same chip built
-# in at 44h-47h instead of the OPN.
+# Ports A8h (address / status 0), A9h (data), AAh (interrupt mask), ACh (extended
+# address / status 1), ADh (extended data). The chip's second pair of registers is
+# not next to the first: the board's own interrupt mask sits between them, and ABh
+# is nothing. 256KB of ADPCM RAM. The PC-8801FA/MA have the same chip built in at
+# 44h-47h in place of the OPN, where the four ports are next to each other.
 #
 # Use from a machine definition:
 #   [[module]]
@@ -12,7 +14,8 @@
 #
 #   host_io    the machine's I/O space
 #   connected  non-zero while the board is fitted (a [[switch]] of the machine)
-#   irq        the board's interrupt (the sound interrupt, INT4, of the PC-8801)
+#   irq        the board's interrupt (the sound interrupt, INT4, of the PC-8801),
+#              held back while AAh bit 7 is set
 #
 # ROM (optional, from the machine's ROM folder): ym2608_adpcm_rom.bin, the chip's
 # 8KB rhythm ROM; or 2608_bd.wav, 2608_sd.wav, 2608_top.wav, 2608_hh.wav,
@@ -20,6 +23,22 @@
 
 [clock.opna]
 hz = 7987200
+
+# AAh bit 7: 1 holds the board's interrupt back, which is how a reset leaves it.
+# Reading the port gives that bit back with the rest of them set.
+[[latch]]
+name = "irq_mask"
+reset = 0x80
+
+[[io]]
+space = "host_io"
+port = 0xAA
+write = "irq_mask"
+read = "connected ? (0x7F | (irq_mask & 0x80)) : 0xFF"
+
+[[signal]]
+name = "irq"
+expr = "opna_irq && !irq_mask[7]"
 
 [[region]]
 name = "adpcm"
@@ -39,6 +58,7 @@ clock = "opna"
 ram = "adpcm"
 rhythm = "rhythm"
 rhythm_wav = ["2608_bd.wav", "2608_sd.wav", "2608_top.wav", "2608_hh.wav", "2608_tom.wav", "2608_rim.wav"]
-io = { space = "host_io", base = 0xA8 }
+io = [{ space = "host_io", base = 0xA8, reg = 0, count = 2 },   # status / address, data
+      { space = "host_io", base = 0xAC, reg = 2, count = 2 }]   # ADPCM and FM 4-6
 inputs = { connected = "connected" }
-outputs = { irq = "irq" }
+outputs = { irq = "opna_irq" }
