@@ -9,3 +9,7 @@
 # false hides "Open definition..." and ignores definition files dropped on the
 # page or stored in visitors' browsers earlier.
 # open_definitions = false
+
+# false hides the debug window: it is not in the system panel and Ctrl+F9 does
+# not open it.
+# debugger = false

@@ -1116,8 +1116,9 @@ impl WebApp {
                 self.last = Instant::now();
             }
             Action::Debugger(on) => {
-                self.dbg.open = on;
-                if on {
+                // the site can keep the debug window shut (site.toml)
+                self.dbg.open = on && self.site.debugger;
+                if self.dbg.open {
                     self.paused = false;
                 }
             }
@@ -1358,7 +1359,7 @@ impl WebApp {
             _ => {}
         }
         let ctrl = k.ctrl || self.ctrl;
-        if k.down && ctrl && k.code == "F9" {
+        if k.down && ctrl && k.code == "F9" && self.site.debugger {
             // show or hide the debug window
             let on = !self.dbg.open;
             self.actions.push(Action::Debugger(on));
@@ -2181,10 +2182,12 @@ impl WebApp {
                     acts.push(Action::Reset);
                     *nav = Some(None);
                 }
-                let dbg_on = self.dbg.open;
-                if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
-                    acts.push(Action::Debugger(!dbg_on));
-                    *nav = Some(None);
+                if self.site.debugger {
+                    let dbg_on = self.dbg.open;
+                    if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
+                        acts.push(Action::Debugger(!dbg_on));
+                        *nav = Some(None);
+                    }
                 }
                 ui.separator();
                 if big(ui, t("状態を保存 (ダウンロード)", "Save state (download)")).clicked() {

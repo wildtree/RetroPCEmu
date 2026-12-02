@@ -100,6 +100,7 @@ sh packaging/web/build.sh --font <日本語フォント>
   ```toml
   machines = ["pc8801fh.toml", "MSX2"]   # machines/ のファイル名か機種名。先頭が既定の機種
   open_definitions = false               # 「定義ファイルを開く…」を隠し、ドロップや保存済みの定義も使わない
+  debugger = false                       # デバッグウィンドウを出さない (Ctrl+F9 も効かない)
   ```
   ファイルが無ければ、これまでどおり全機種が選べ、定義ファイルも開けます。書式の誤りなどで使えないときは、
   通知を出して全機種にします。ビルド時に `--site <ファイル>` で同梱することもできます。

@@ -58,6 +58,8 @@ pub fn machine_name(toml_text: &[u8]) -> Option<String> {
 /// # false: no "open definition" item, and definitions dropped on the page or
 /// # stored in the browser earlier are not used
 /// open_definitions = false
+/// # false: no debug window, and Ctrl+F9 does not open one
+/// debugger = false
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct SiteConfig {
@@ -65,11 +67,13 @@ pub struct SiteConfig {
     /// stock definitions, or paths of definitions on the site (see `site_paths`)
     pub machines: Option<Vec<String>>,
     pub open_definitions: bool,
+    /// the debug window can be opened
+    pub debugger: bool,
 }
 
 impl Default for SiteConfig {
     fn default() -> Self {
-        SiteConfig { machines: None, open_definitions: true }
+        SiteConfig { machines: None, open_definitions: true, debugger: true }
     }
 }
 
@@ -121,6 +125,7 @@ impl SiteConfig {
                     cfg.machines = Some(files);
                 }
                 "open_definitions" => cfg.open_definitions = v.as_bool().ok_or("site.toml: open_definitions must be true or false")?,
+                "debugger" => cfg.debugger = v.as_bool().ok_or("site.toml: debugger must be true or false")?,
                 _ => notes.push(format!("site.toml: unknown setting '{}'", k)),
             }
         }
@@ -183,6 +188,11 @@ mod site_tests {
         assert!(!m[1..n].contains(&"msx2.toml".to_string()));
         assert!(SiteConfig::parse(b"machines = \"msx2.toml\"").is_err());
         assert!(SiteConfig::parse(b"machines = [").is_err());
+        // the debug window is offered unless the site says not to
+        assert!(SiteConfig::default().debugger);
+        assert!(!SiteConfig::parse(b"debugger = false\n").unwrap().0.debugger);
+        assert!(SiteConfig::parse(b"debugger = true\n").unwrap().0.debugger);
+        assert!(SiteConfig::parse(b"debugger = 1").is_err());
     }
 }
 
