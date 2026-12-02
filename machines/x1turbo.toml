@@ -7,8 +7,8 @@
 # graphic VRAM (1FD0h), black clip (1FE0h) and the DIP switches (1FF0h). The FM sound
 # board CZ-8BS1 is an option as on the X1 (設定 > FM 音源ボード).
 #
-# Interrupts: Z80 mode 2, daisy chain FM board CTC -> sub CPU (keyboard) -> CTC ->
-# DMA -> SIO.
+# Interrupts: Z80 mode 2. The turbo's priority is fixed in hardware: the I/O slots
+# first (the FM board's CTC sits in one), then SIO -> DMA -> CTC -> key input.
 #
 # ROM files (in <data dir>/X1turbo/ROM, or ROM/X1 next to the X1's): IPLROM.X1T (the
 # turbo IPL, 32KB); without it the X1's IPLROM.x1 is used (an X1 IPL starts disks and
@@ -182,8 +182,8 @@ inputs = { int = "irq" }
 [[device]]
 name = "daisy"
 type = "z80_daisy"
-devices = ["ctc", "sub", "ctc2", "dma", "sio"]
-inputs = { int0 = "ctc_int", int1 = "sub_int", int2 = "ctc2_int", int3 = "dma_int", int4 = "sio_int" }
+devices = ["ctc", "sio", "dma", "ctc2", "sub"]
+inputs = { int0 = "ctc_int", int1 = "sio_int", int2 = "dma_int", int3 = "ctc2_int", int4 = "sub_int" }
 outputs = { int = "irq" }
 
 [[device]]

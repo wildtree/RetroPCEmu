@@ -431,23 +431,90 @@ fn turbo_high_speed_pcg_and_16_line_pcg() {
     m.run_for(40 * MS);
     assert_eq!(pixel(&m, 0, 2), 0x0000FF);
     assert_eq!(pixel(&m, 1, 2), 0xFF0000);
-    // a 16-line PCG glyph (kanji VRAM bit 4): characters 40h / 41h by raster, written
-    // in the high-speed mode with port bit 0 choosing the odd one
-    m.io_write("io", 0x37FF, 0x40).unwrap();
+    // in the 外字 mode the address's bit 3 picks the half and bits 2-0 the line,
+    // so the sixteen ports of a glyph land on its sixteen lines in order
     m.io_write("io", 0x3FFF, 0x10).unwrap();
     m.io_write("io", 0x1FD0, 0x24).unwrap();
-    m.io_write("io", 0x1500, 0xFF).unwrap(); // character 40h, line 0
-    m.io_write("io", 0x1501, 0x0F).unwrap(); // character 41h, line 0
+    for line in 0..16u32 {
+        m.io_write("io", 0x1500 + line, 1 << (line % 8)).unwrap();
+    }
+    for line in 0..16u32 {
+        assert_eq!(m.io_read("io", 0x1500 + line).unwrap(), 1 << (line % 8), "外字 line {}", line);
+    }
+}
+
+/// A 外字 glyph is two PCG characters stacked: the even code is its top eight
+/// lines and the odd code the bottom eight. Writing the two halves as plain PCG
+/// characters and then showing them as one glyph is what tells that apart from
+/// the two codes alternating by raster.
+#[test]
+fn turbo_16_line_pcg_stacks_two_characters() {
+    let mut m = machine();
+    clear_text(&mut m);
+    for a in 0..0x800 {
+        m.io_write("io", 0x2000 + a, 0x00).unwrap();
+    }
+    m.io_write("io", 0x27FF, 0x20).unwrap();
+    // 12-row mode (16 rasters a row), high speed: PCG character mode writes the
+    // eight lines of 40h, then of 41h
+    for (code, bits) in [(0x40u8, 0xF0u8), (0x41, 0x0F)] {
+        m.io_write("io", 0x37FF, code).unwrap();
+        m.io_write("io", 0x3FFF, 0x00).unwrap();
+        m.io_write("io", 0x1FD0, 0x24).unwrap();
+        for line in 0..8u32 {
+            m.io_write("io", 0x1500 + line * 2, bits).unwrap();
+        }
+    }
     m.io_write("io", 0x1FD0, 0x04).unwrap();
     m.io_write("io", 0x3000, 0x40).unwrap();
+    m.io_write("io", 0x2000, 0x27).unwrap();
     m.io_write("io", 0x3800, 0x10).unwrap();
     m.io_write("io", 0x1800, 9).unwrap();
     m.io_write("io", 0x1801, 15).unwrap();
     m.run_for(40 * MS);
-    // high resolution (one raster a line): raster 0 = 40h line 0, raster 1 = 41h line 0
-    assert_eq!(pixel(&m, 0, 0), 0x0000FF);
-    assert_eq!(pixel(&m, 0, 1), 0x000000);
-    assert_eq!(pixel(&m, 4, 1), 0x0000FF);
+    // rasters 0-7 are 40h (the left half lit), 8-15 are 41h (the right half)
+    for raster in 0..8 {
+        assert_eq!(pixel(&m, 0, raster), 0x0000FF, "raster {} left", raster);
+        assert_eq!(pixel(&m, 7, raster), 0x000000, "raster {} right", raster);
+    }
+    for raster in 8..16 {
+        assert_eq!(pixel(&m, 0, raster), 0x000000, "raster {} left", raster);
+        assert_eq!(pixel(&m, 7, raster), 0x0000FF, "raster {} right", raster);
+    }
+}
+
+/// How far the raster address is shifted follows the mode: a row of 16 rasters
+/// shows each line of an 8-line PCG character twice, and one of 32 rasters four
+/// times.
+#[test]
+fn turbo_pcg_characters_stretch_with_the_row_height() {
+    // (1FD0h, rasters a row, output lines a glyph line, vertical total, lines an
+    // output raster takes: a frame over 400 rasters is drawn one raster a line)
+    for (scrn, rasters, each, vtotal, step) in [(0x00u8, 8u32, 1u32, 31u8, 2u32), (0x04, 16, 2, 12, 2), (0x05, 32, 4, 12, 1)] {
+        let mut m = machine();
+        clear_text(&mut m);
+        for a in 0..0x800 {
+            m.io_write("io", 0x2000 + a, 0x00).unwrap();
+        }
+        m.io_write("io", 0x27FF, 0x20).unwrap();
+        m.io_write("io", 0x37FF, 0x40).unwrap();
+        m.io_write("io", 0x3FFF, 0x00).unwrap();
+        m.io_write("io", 0x1FD0, scrn | 0x20).unwrap();
+        // line 0 lit, the rest blank
+        m.io_write("io", 0x1500, 0xFF).unwrap();
+        m.io_write("io", 0x1FD0, scrn).unwrap();
+        m.io_write("io", 0x3000, 0x40).unwrap();
+        m.io_write("io", 0x2000, 0x27).unwrap();
+        for (reg, v) in [(4u8, vtotal), (6, 12), (9, (rasters - 1) as u8)] {
+            m.io_write("io", 0x1800, reg).unwrap();
+            m.io_write("io", 0x1801, v).unwrap();
+        }
+        m.run_for(40 * MS);
+        for raster in 0..rasters.min(8) {
+            let want = if raster < each { 0x0000FF } else { 0x000000 };
+            assert_eq!(pixel(&m, 0, (raster * step) as usize), want, "scrn {:02X} raster {}", scrn, raster);
+        }
+    }
 }
 
 #[test]
@@ -536,6 +603,13 @@ fn turbo_keyboard_modes() {
     m.io_write("io", 0x0F01, 1).unwrap();
     assert_eq!(sub(&mut m, &[0xE3], 3)[2] & 0x02, 0x02);
     key(&mut m, "Space", false);
+    // the ten-key "/" is a game key; the main keyboard's 1 is not
+    key(&mut m, "NumpadDivide", true);
+    assert_eq!(sub(&mut m, &[0xE3], 3)[2] & 0x40, 0x40);
+    key(&mut m, "NumpadDivide", false);
+    key(&mut m, "Digit1", true);
+    assert_eq!(sub(&mut m, &[0xE3], 3)[2] & 0x40, 0x00);
+    key(&mut m, "Digit1", false);
     // kana: 1 is ヌ in the A mode (JIS layout), ア in the B mode (50-on layout)
     key(&mut m, "KanaMode", true);
     key(&mut m, "KanaMode", false);
