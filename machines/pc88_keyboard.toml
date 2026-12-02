@@ -33,10 +33,11 @@ rows = [
    { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
   [{ label = "CAPS", key = "CapsLock", mode = "lock", w = 1.25 }, { label = "カナ", label_en = "KANA", key = "KanaMode", mode = "lock", w = 1.25 },
    { label = "GRPH", key = "AltLeft", mode = "sticky", w = 1.25 }, { label = "決定", label_en = "KETTEI", key = "NonConvert", w = 1.25 },
-   { label = "", key = "Space", w = 5 },
+   { label = "", key = "Space", w = 4 },
    { label = "変換", label_en = "HENKAN", key = "Convert", w = 1.25 }, { label = "PC", key = "AltRight", w = 1.25 },
    { label = "全角", label_en = "ZENKAKU", key = "Backquote", w = 1.25 },
-   { label = "テンキー\n↑↓←→", label_en = "10-key\n↑↓←→", goto = "ten", w = 1.25 }],
+   { label = "テンキー\n↑↓←→", label_en = "10-key\n↑↓←→", goto = "ten", w = 1.25 },
+   { label = "🎮", label_en = "PAD", goto = "pad" }],
 ]
 
 # cursor keys, ten-key, f･6-f･10, and the modifiers again for SHIFT+cursor

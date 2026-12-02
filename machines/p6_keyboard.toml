@@ -25,6 +25,7 @@ rows = [
    { label = "_", key = "IntlRo" },
    { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
   [{ label = "GRAPH", key = "AltLeft", mode = "sticky", w = 1.5 }, { label = "カナ", label_en = "KANA", key = "KanaMode", w = 1.5 },
-   { label = "", key = "Space", w = 7, gap = 0.5 },
-   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }],
+   { label = "", key = "Space", w = 6, gap = 0.5 },
+   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "🎮", label_en = "PAD", goto = "pad" }],
 ]

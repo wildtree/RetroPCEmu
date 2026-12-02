@@ -84,6 +84,10 @@ pub struct GamepadCfg {
     pub buttons: Vec<String>,
 }
 
+/// The page a soft key's `goto` names to show the built-in gamepad (unless the
+/// layout has a page of that name itself).
+pub const PAD_PAGE: &str = "pad";
+
 /// An on-screen keyboard (for touch screens): the file named by `[machine]
 /// keyboard`. Pages of rows of keys; each key sends a host key (W3C code), which
 /// the machine's keymap turns into its own key, so the layout can show the
@@ -170,7 +174,7 @@ impl KeyboardLayout {
             for key in p.rows.iter().flatten() {
                 let c = key.full();
                 if !c.goto.is_empty() {
-                    if !k.page.iter().any(|q| q.name == c.goto) {
+                    if c.goto != PAD_PAGE && !k.page.iter().any(|q| q.name == c.goto) {
                         return Err(format!("page '{}': key '{}' goes to unknown page '{}'", p.name, c.label, c.goto));
                     }
                 } else if crate::host::key_code(&c.key).is_none() {

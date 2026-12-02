@@ -29,8 +29,9 @@ rows = [
    { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
   [{ label = "カナ", label_en = "KANA", key = "KanaMode", mode = "lock", w = 1.5, gap = 1 },
    { label = "GRPH", key = "AltLeft", mode = "sticky", w = 1.5 },
-   { label = "", key = "Space", w = 7 },
-   { label = "テンキー\n↓←", label_en = "10-key\n↓←", goto = "ten", w = 1.5, gap = 1.25 }],
+   { label = "", key = "Space", w = 6 },
+   { label = "テンキー\n↓←", label_en = "10-key\n↓←", goto = "ten", w = 1.5, gap = 1.25 },
+   { label = "🎮", label_en = "PAD", goto = "pad" }],
 ]
 
 [[page]]

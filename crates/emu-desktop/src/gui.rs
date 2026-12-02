@@ -421,6 +421,8 @@ pub struct Gui {
     pads: crate::pads::Pads,
     /// connected host pads, in the order the host lists them
     pad_slots: Vec<PadSlot>,
+    /// what the on-screen pad (the soft keyboard's gamepad page) last sent
+    soft_pad: u32,
     pad_mode: PadMode,
     ctrl: bool,
     snapshot: bool,
@@ -644,6 +646,7 @@ impl Gui {
             char_input,
             pads: crate::pads::Pads::new(),
             pad_slots: vec![],
+            soft_pad: 0,
             pad_mode: PadMode::Off,
             ctrl: false,
             snapshot: false,
@@ -718,9 +721,47 @@ impl Gui {
         }
         // the pads stay known (with their resting state); only the ports are cleared
         self.pad_slots = slots.into_iter().map(|p| PadSlot { port: None, sent: 0, ..p }).collect();
+        // the on-screen pad too; a finger still on it is sent again next frame
+        let s = std::mem::take(&mut self.soft_pad);
+        if s != 0 {
+            self.deliver_pad(Some(0), s, 0);
+        }
     }
 
+    /// What the host pads hold of what the on-screen pad shares: joystick 1, or
+    /// (a key assignment) the keys every pad is mapped to.
+    fn host_pad_state(&self) -> u32 {
+        match self.pad_mode {
+            PadMode::Joystick => self.pad_slots.iter().filter(|p| p.port == Some(0)).fold(0, |s, p| s | p.sent),
+            PadMode::Keys(_) => self.pad_slots.iter().fold(0, |s, p| s | p.sent),
+            PadMode::Off => 0,
+        }
+    }
+
+    /// A host pad changed. Joystick 1, or a key assignment, is shared with the
+    /// on-screen pad: what that holds stays held.
     fn send_pad(&mut self, port: Option<u32>, old: u32, new: u32) {
+        let shared = match self.pad_mode {
+            PadMode::Joystick => port == Some(0),
+            PadMode::Keys(_) => true,
+            PadMode::Off => false,
+        };
+        let s = if shared { self.soft_pad } else { 0 };
+        self.deliver_pad(port, old | s, new | s);
+    }
+
+    /// The on-screen pad changed: it is joystick 1 (or the keys a pad is mapped
+    /// to), together with a host pad there.
+    fn send_soft_pad(&mut self) {
+        let new = self.soft_kbd.pad();
+        let old = std::mem::replace(&mut self.soft_pad, new);
+        if new != old {
+            let h = self.host_pad_state();
+            self.deliver_pad(Some(0), h | old, h | new);
+        }
+    }
+
+    fn deliver_pad(&mut self, port: Option<u32>, old: u32, new: u32) {
         use emu_modules::emu_core::host::PAD_BUTTONS;
         match self.pad_mode {
             PadMode::Off => {}
@@ -1181,6 +1222,7 @@ impl Gui {
                 if !on {
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
+                    self.send_soft_pad();
                 }
             }
             Action::TapeTurbo(on) => {
@@ -1588,6 +1630,7 @@ impl Gui {
                 .show(ctx, |ui| kbd.show(ui, layout, name, ja, max_h))
                 .inner;
             self.soft_keys(ev);
+            self.send_soft_pad();
         }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx, |ui| {
@@ -2258,6 +2301,7 @@ impl ApplicationHandler for Gui {
                 if !f {
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
+                    self.send_soft_pad();
                 }
                 // some host gamepad APIs deliver input only to the window in front
                 if std::env::var_os("EMU_PAD_LOG").is_some() {

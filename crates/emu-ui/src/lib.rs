@@ -9,6 +9,7 @@ use egui::{Context, Rect, Response, Ui};
 
 mod debugger;
 mod keyboard;
+mod pad;
 pub use debugger::{stop_reason_text, DebugCmd, Debugger};
 pub use keyboard::SoftKeyboard;
 

@@ -11,9 +11,13 @@
 //! * A key stays down at least [`MIN_HOLD`], and a press follows a release only
 //!   after [`GAP`]: a quick tap would otherwise fall between two scans of the
 //!   machine's keyboard.
+//! * A key with `goto = "pad"` (and no page of that name) shows a gamepad instead
+//!   of keys ([`crate::pad`]): its state is [`SoftKeyboard::pad`], which the front
+//!   end sends as it sends a real pad's.
 
+use crate::pad::{Geom, SoftPad};
 use egui::{Color32, Event, FontId, Pos2, Rect, Sense, TouchPhase, Ui};
-use emu_core::config::{KeyboardLayout, SoftKeyCfg};
+use emu_core::config::{KeyboardLayout, SoftKeyCfg, PAD_PAGE};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Shortest time a key is held down (seconds).
@@ -27,9 +31,28 @@ const MIN_KEY_H: f32 = 36.0;
 /// Keys narrower than this show no shifted legend (points).
 const MIN_SHIFT_W: f32 = 28.0;
 /// The finger id the mouse uses.
-const MOUSE: u64 = u64::MAX;
+pub(crate) const MOUSE: u64 = u64::MAX;
 /// A touch starting this soon after a mouse press is the same finger (seconds).
-const TOUCH_AFTER_MOUSE: f64 = 0.5;
+pub(crate) const TOUCH_AFTER_MOUSE: f64 = 0.5;
+
+/// This frame's pointer events as (finger, phase, position): each touch is a
+/// finger of its own and the mouse one more, heard only while no finger is down
+/// (a browser reports a touch as a mouse press as well).
+pub(crate) fn finger_events(events: &[Event], touching: bool) -> Vec<(u64, TouchPhase, Pos2)> {
+    let mut out = vec![];
+    for e in events {
+        out.push(match e {
+            Event::Touch { device_id, id, phase, pos, .. } => (id.0 ^ device_id.0.rotate_left(32), *phase, *pos),
+            Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if !touching => {
+                (MOUSE, if *pressed { TouchPhase::Start } else { TouchPhase::End }, *pos)
+            }
+            Event::PointerMoved(pos) if !touching => (MOUSE, TouchPhase::Move, *pos),
+            Event::PointerGone if !touching => (MOUSE, TouchPhase::Cancel, Pos2::ZERO),
+            _ => continue,
+        });
+    }
+    out
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Latch {
@@ -68,6 +91,9 @@ pub struct SoftKeyboard {
     mouse_at: f64,
     /// a finger came onto a key since [`SoftKeyboard::take_touched`]
     touched: bool,
+    /// the gamepad is shown instead of the keys (`goto = "pad"`)
+    on_pad: bool,
+    pad: SoftPad,
 }
 
 /// Keys of a page in reading order, with their places in key widths:
@@ -125,6 +151,7 @@ impl SoftKeyboard {
     /// Let go of every key at once (the window lost focus, the keyboard was
     /// hidden): the events to send, releases only.
     pub fn release_all(&mut self) -> Vec<(String, bool)> {
+        self.pad.reset();
         self.fingers.clear();
         self.latched.clear();
         self.queue.clear();
@@ -138,7 +165,13 @@ impl SoftKeyboard {
     /// Whether a finger (or the mouse) came onto a key since the last call: the
     /// moment for a haptic tick.
     pub fn take_touched(&mut self) -> bool {
-        std::mem::take(&mut self.touched)
+        std::mem::take(&mut self.touched) | std::mem::take(&mut self.pad.touched)
+    }
+
+    /// The gamepad page's state (`host::PAD_*` bits): what to send as a pad on
+    /// joystick 1, or 0 while the keys are shown.
+    pub fn pad(&self) -> u32 {
+        if self.on_pad { self.pad.state } else { 0 }
     }
 
     /// Draw the keyboard across the width of `ui`, at most `max_h` points high, and
@@ -163,6 +196,34 @@ impl SoftKeyboard {
             unit = unit.min(key_h * 1.6);
         }
         let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, key_h * rows as f32), Sense::click_and_drag());
+        let layer = ui.layer_id();
+        let ctx = ui.ctx().clone();
+        let ours = |p: Pos2| rect.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
+        let events = ui.input(|i| i.events.clone());
+        let now = ui.input(|i| i.time);
+
+        // ---- the gamepad page, in the keys' place and at their height
+        if self.on_pad {
+            let g = Geom::new(rect);
+            let (back, held) = self.pad.input(&events, now, &g, ours);
+            if back {
+                self.on_pad = false;
+                self.pad.reset();
+            }
+            if held {
+                ui.ctx().request_repaint();
+            }
+            if ui.is_rect_visible(rect) && self.on_pad {
+                self.pad.draw(ui, rect, &g);
+            }
+            // releases still queued from the keys
+            let out = self.pump(now);
+            if !self.queue.is_empty() {
+                ui.ctx().request_repaint();
+            }
+            return out;
+        }
+
         let keys = keys_of(layout, self.page);
         // a page narrower than the widest one is centred
         let page_w = keys.iter().map(|(_, x, _, w)| x + w).fold(0.0, f32::max);
@@ -174,11 +235,6 @@ impl SoftKeyboard {
         let hit = |p: Pos2| rects.iter().position(|r| r.contains(p));
 
         // ---- input: touches (each finger on its own), or the mouse
-        let layer = ui.layer_id();
-        let ctx = ui.ctx().clone();
-        let ours = |p: Pos2| rect.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
-        let events = ui.input(|i| i.events.clone());
-        let now = ui.input(|i| i.time);
         if self.input(&events, now, &keys, layout, hit, ours) {
             self.update(layout);
         }
@@ -257,16 +313,7 @@ impl SoftKeyboard {
     ) -> bool {
         let touching = events.iter().any(|e| matches!(e, Event::Touch { .. })) || self.fingers.keys().any(|&f| f != MOUSE);
         let mut changed = false;
-        for e in events {
-            let (finger, phase, pos) = match e {
-                Event::Touch { device_id, id, phase, pos, .. } => (id.0 ^ device_id.0.rotate_left(32), *phase, *pos),
-                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if !touching => {
-                    (MOUSE, if *pressed { TouchPhase::Start } else { TouchPhase::End }, *pos)
-                }
-                Event::PointerMoved(pos) if !touching => (MOUSE, TouchPhase::Move, *pos),
-                Event::PointerGone if !touching => (MOUSE, TouchPhase::Cancel, Pos2::ZERO),
-                _ => continue,
-            };
+        for (finger, phase, pos) in finger_events(events, touching) {
             match phase {
                 TouchPhase::Start => {
                     // A browser sends a pointer press for a finger before the touch
@@ -335,6 +382,10 @@ impl SoftKeyboard {
         if !k.goto.is_empty() {
             if let Some(p) = layout.page.iter().position(|p| p.name == k.goto) {
                 self.page = p;
+            } else if k.goto == PAD_PAGE {
+                self.on_pad = true;
+                // a modifier tapped for the next key has no next key on the pad
+                self.latched.retain(|_, l| *l == Latch::Locked);
             }
             return;
         }
@@ -508,6 +559,31 @@ rows = [[{ label = "1", key = "Numpad1" }, { label = "ABC", goto = "main" }]]
             got,
             ev(&[("KanaMode", true), ("KeyA", true), ("KeyA", false), ("Numpad1", true), ("Numpad1", false), ("KanaMode", false)])
         );
+    }
+
+    #[test]
+    fn the_pad_key_shows_the_gamepad_and_drops_a_tapped_modifier() {
+        let l = KeyboardLayout::parse(
+            r#"
+[[page]]
+name = "main"
+rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label = "CAPS", key = "CapsLock", mode = "lock" }, { label = "PAD", goto = "pad" }]]
+"#,
+        )
+        .unwrap();
+        let mut s = SoftKeyboard::default();
+        tap(&mut s, &l, 1, 2); // CAPS locked
+        tap(&mut s, &l, 1, 1); // SHIFT for the next key
+        tap(&mut s, &l, 1, 3); // the pad instead
+        assert!(s.on_pad);
+        assert_eq!(s.pad(), 0);
+        assert_eq!(drain(&mut s), ev(&[("CapsLock", true), ("ShiftLeft", true), ("ShiftLeft", false)]));
+        assert!(s.down.contains("CapsLock"), "a lock stays as it was");
+        // the pad's state is what the page gives out, and nothing once it is let go of
+        s.pad.state = emu_core::host::PAD_UP;
+        assert_eq!(s.pad(), emu_core::host::PAD_UP);
+        s.release_all();
+        assert_eq!(s.pad(), 0);
     }
 
     #[test]

@@ -27,7 +27,8 @@ rows = [
    { label = "Shift", key = "ShiftRight", mode = "sticky", w = 1.75 }],
   [{ label = "Caps", key = "CapsLock", mode = "lock", w = 1.25 }, { label = "Alt", key = "AltLeft", mode = "sticky", w = 1.25 },
    { label = "無変換", label_en = "NConv", key = "NonConvert", w = 1.25 },
-   { label = "", key = "Space", w = 4.5 },
+   { label = "", key = "Space", w = 3.5 },
    { label = "変換", label_en = "Conv", key = "Convert", w = 1.25 }, { label = "カナ", label_en = "Kana", key = "KanaMode", w = 1.25 },
-   { label = "←", key = "ArrowLeft", gap = 0.25 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }],
+   { label = "←", key = "ArrowLeft", gap = 0.25 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "🎮", label_en = "PAD", goto = "pad" }],
 ]

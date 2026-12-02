@@ -338,6 +338,8 @@ pub struct WebApp {
     pad_mode: PadMode,
     /// browser pad index -> (joystick port, last state sent)
     pad_sent: HashMap<u32, (u32, u32)>,
+    /// what the on-screen pad (the soft keyboard's gamepad page) last sent
+    soft_pad: u32,
     pads: Vec<glue::PadEv>,
     held: HashSet<String>,
     /// when each held key went down, and key events not applied yet
@@ -472,6 +474,7 @@ impl WebApp {
             char_input,
             pad_mode: PadMode::Off,
             pad_sent: HashMap::new(),
+            soft_pad: 0,
             pads: vec![],
             held: HashSet::new(),
             down_at: HashMap::new(),
@@ -607,6 +610,7 @@ impl WebApp {
                     m.reset();
                 }
                 self.m = Some(m);
+                self.soft_pad = 0;
                 self.pad_mode = self.saved_pad_mode();
                 self.stored.clear();
                 self.leds.clear();
@@ -1158,6 +1162,7 @@ impl WebApp {
                 if !on {
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
+                    self.send_soft_pad();
                 }
             }
             Action::AddRoms | Action::ReplaceRoms if self.roms_locked() => {}
@@ -1285,6 +1290,7 @@ impl WebApp {
         self.release_pads();
         let ev = self.soft_kbd.release_all();
         self.soft_keys(ev);
+        self.send_soft_pad();
         self.ctrl = false;
         self.alt = false;
         self.shift = false;
@@ -1446,7 +1452,40 @@ impl WebApp {
         }
     }
 
+    /// What the browser pads hold of what the on-screen pad shares: joystick 1,
+    /// or (a key assignment) the keys every pad is mapped to.
+    fn host_pad_state(&self) -> u32 {
+        match self.pad_mode {
+            PadMode::Joystick => self.pad_sent.values().filter(|(p, _)| *p == 0).fold(0, |s, (_, v)| s | v),
+            PadMode::Keys(_) => self.pad_sent.values().fold(0, |s, (_, v)| s | v),
+            PadMode::Off => 0,
+        }
+    }
+
+    /// A browser pad changed. Joystick 1, or a key assignment, is shared with the
+    /// on-screen pad: what that holds stays held.
     fn send_pad(&mut self, port: u32, old: u32, new: u32) {
+        let shared = match self.pad_mode {
+            PadMode::Joystick => port == 0,
+            PadMode::Keys(_) => true,
+            PadMode::Off => false,
+        };
+        let s = if shared { self.soft_pad } else { 0 };
+        self.deliver_pad(port, old | s, new | s);
+    }
+
+    /// The on-screen pad changed: it is joystick 1 (or the keys a pad is mapped
+    /// to), together with a browser pad there.
+    fn send_soft_pad(&mut self) {
+        let new = self.soft_kbd.pad();
+        let old = std::mem::replace(&mut self.soft_pad, new);
+        if new != old {
+            let h = self.host_pad_state();
+            self.deliver_pad(0, h | old, h | new);
+        }
+    }
+
+    fn deliver_pad(&mut self, port: u32, old: u32, new: u32) {
         use emu_modules::emu_core::host::PAD_BUTTONS;
         let Some(m) = &mut self.m else { return };
         match self.pad_mode {
@@ -1479,6 +1518,11 @@ impl WebApp {
             if s != 0 {
                 self.send_pad(port, s, 0);
             }
+        }
+        // the on-screen pad too; a finger still on it is sent again next frame
+        let s = std::mem::take(&mut self.soft_pad);
+        if s != 0 {
+            self.deliver_pad(0, s, 0);
         }
     }
 
@@ -1782,6 +1826,7 @@ impl WebApp {
                     glue::haptic();
                 }
                 self.soft_keys(ev);
+                self.send_soft_pad();
             }
         }
 
