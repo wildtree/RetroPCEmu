@@ -4,7 +4,11 @@
 //! machine at a time. The tools start a machine, let it run, type and press keys,
 //! move gamepads, take screenshots (PNG), insert and save media, change switches,
 //! and read or write memory, I/O ports and device state. Nothing runs in real time:
-//! emulated time only moves in `run` and in the key / typing tools.
+//! emulated time only moves in `run`, `step` and the key / typing tools.
+//!
+//! It also drives the target debugger (`debug`, `registers`, `disassemble`,
+//! `breakpoint`, `step`) and takes snapshots of the whole machine (`state`), so a
+//! session can be checkpointed and put back exactly where it was.
 //!
 //!     emu-mcp [--machines <dir>] [--data <dir>]
 //!
@@ -18,8 +22,9 @@
 
 use base64::Engine;
 use emu_modules::emu_core::host::{self, key_code};
-use emu_modules::emu_core::{self, DataLayout, FileSystem, Machine, MediaCmd, MS};
+use emu_modules::emu_core::{self, Bp, BpKind, DataLayout, FileSystem, Machine, MediaCmd, StateHeader, StepAction, MS};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -85,6 +90,8 @@ struct Server {
     m: Option<Machine>,
     /// what `start` was given, for `reset` with a rebuild
     current: String,
+    /// snapshots kept in memory, as checkpoints to come back to
+    slots: HashMap<String, Vec<u8>>,
 }
 
 type ToolResult = Result<Vec<Value>, String>;
@@ -207,6 +214,9 @@ impl Server {
             s += &format!("switch {} = {} ({}; {}){}\n", sw.name, v, sw.label, choices.join(", "), if sw.reset { " [needs reset]" } else { "" });
         }
         s += &format!("character input: {}\njoysticks: {}\n", m.has_char_input(), m.joysticks());
+        if m.debug_active() {
+            s += &format!("debugger: on, machine {}, {} breakpoint(s)\n", held(m), m.debug().bps.len());
+        }
         Ok(s)
     }
 
@@ -259,6 +269,103 @@ impl Server {
         names.iter().map(|n| key_code(n).ok_or_else(|| format!("unknown key '{}'", n))).collect()
     }
 
+    /// Which executing device a tool means: an index, or a device name.
+    fn cpu_of(&mut self, a: &Value) -> Result<usize, String> {
+        let m = self.machine()?;
+        let n = m.cpu_count();
+        if n == 0 {
+            return Err("this machine has no processor the debugger can follow".into());
+        }
+        let want = match a.get("cpu") {
+            None | Some(Value::Null) => return Ok(0),
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        };
+        if let Some(i) = want.parse::<usize>().ok().filter(|i| *i < n) {
+            return Ok(i);
+        }
+        if let Some(i) = (0..n).find(|i| m.cpu_name(*i).is_some_and(|x| x.eq_ignore_ascii_case(&want))) {
+            return Ok(i);
+        }
+        let all: Vec<&str> = (0..n).filter_map(|i| m.cpu_name(i)).collect();
+        Err(format!("no processor '{}' (this machine has: {})", want, all.join(", ")))
+    }
+
+    /// Breakpoints and stepping only mean anything while the debugger is on, so
+    /// the tools that need it switch it on; true when this call did.
+    fn debug_on(&mut self) -> Result<bool, String> {
+        let m = self.machine()?;
+        if m.debug_active() {
+            return Ok(false);
+        }
+        m.set_debug_active(true);
+        Ok(true)
+    }
+
+    /// Tools that move emulated time let a stopped machine go again, with a line
+    /// saying so: while a breakpoint holds it, they would quietly do nothing.
+    fn thaw(&mut self) -> Result<String, String> {
+        let m = self.machine()?;
+        if m.debug_stopped() {
+            m.debug_resume();
+            return Ok("the debugger had stopped the machine; it is running again\n".to_string());
+        }
+        Ok(String::new())
+    }
+
+    /// The debugger in words: on or off, where every processor is, and the
+    /// breakpoints.
+    fn debug_status(&mut self) -> Result<String, String> {
+        let m = self.machine()?;
+        let mut s = format!(
+            "debugger: {}, machine {}\nt = {:.6} s\n",
+            if m.debug_active() { "on" } else { "off" },
+            held(m),
+            m.now() as f64 / emu_core::SEC as f64
+        );
+        if m.debug_active() && m.debug().keep_history {
+            s += "recent program counters: kept\n";
+        }
+        for i in 0..m.cpu_count() {
+            s += &at(m, i);
+            s += "\n";
+        }
+        s += &bps_text(m);
+        Ok(s)
+    }
+
+    /// Where a snapshot file is: a bare name belongs to the machine's STATE
+    /// folder, anything with a directory in it is taken as given.
+    fn state_path(&mut self, name: &str, make: bool) -> Result<PathBuf, String> {
+        let p = Path::new(name);
+        if p.is_absolute() || p.components().count() > 1 {
+            return Ok(p.to_path_buf());
+        }
+        let machine = self.machine()?.info.name.clone();
+        let dir = self.data.as_ref().ok_or("no data folder: give a path with a directory in it")?.state_dir(&machine);
+        if make {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+        }
+        let file = if name.contains('.') { name.to_string() } else { format!("{}.emustate", name) };
+        Ok(dir.join(file))
+    }
+
+    /// The snapshot a tool is pointed at: a file, or a slot kept in memory.
+    fn state_data(&mut self, path: Option<&str>, slot: Option<&str>) -> Result<(Vec<u8>, String), String> {
+        match path {
+            Some(p) => {
+                let file = self.state_path(p, false)?;
+                let d = std::fs::read(&file).map_err(|e| format!("{}: {}", file.display(), e))?;
+                Ok((d, file.display().to_string()))
+            }
+            None => {
+                let name = slot.unwrap_or("default");
+                let d = self.slots.get(name).cloned().ok_or_else(|| format!("no slot '{}' (state action = list shows them)", name))?;
+                Ok((d, format!("slot '{}'", name)))
+            }
+        }
+    }
+
     fn call(&mut self, name: &str, a: &Value) -> ToolResult {
         match name {
             "list_machines" => {
@@ -288,25 +395,41 @@ impl Server {
                 self.with_shot(a, vec![text(format!("started {}\n{}", file, info))])
             }
             "reset" => {
+                let go = self.thaw()?;
                 if a.get("rebuild").and_then(|v| v.as_bool()).unwrap_or(false) {
                     let want = self.current.clone();
                     self.build(&want)?;
                 } else {
                     self.machine()?.reset();
                 }
-                self.with_shot(a, vec![text("reset")])
+                self.with_shot(a, vec![text(format!("{}reset", go))])
             }
             "info" => Ok(vec![text(self.info()?)]),
             "run" => {
                 let ms = arg_u64(a, "ms").ok_or("ms: how long to run (emulated milliseconds)")?.min(600_000);
+                let go = self.thaw()?;
                 let m = self.machine()?;
+                let t0 = m.now();
                 m.run_for(ms * MS);
                 let t = m.now() as f64 / emu_core::SEC as f64;
-                self.with_shot(a, vec![text(format!("ran {} ms; t = {:.3} s", ms, t))])
+                // a breakpoint may have cut the run short
+                let mut msg = if m.debug_stopped() {
+                    let mut s = format!("{}; ran {:.3} of {} ms; t = {:.6} s\n", held(m), (m.now() - t0) as f64 / MS as f64, ms, t);
+                    for i in 0..m.cpu_count() {
+                        s += &at(m, i);
+                        s += "\n";
+                    }
+                    s
+                } else {
+                    format!("ran {} ms; t = {:.3} s", ms, t)
+                };
+                msg.insert_str(0, &go);
+                self.with_shot(a, vec![text(msg)])
             }
             "screenshot" => self.screenshot(a),
             "type_text" => {
                 let s = arg_str(a, "text").ok_or("text: what to type")?.to_string();
+                let go = self.thaw()?;
                 let hold = arg_u64(a, "hold_ms").unwrap_or(50) * MS;
                 let gap = arg_u64(a, "gap_ms").unwrap_or(50) * MS;
                 let m = self.machine()?;
@@ -347,9 +470,12 @@ impl Server {
                     }
                     m.run_for(gap);
                 }
-                let mut msg = format!("typed {} characters", s.chars().count());
+                let mut msg = format!("{}typed {} characters", go, s.chars().count());
                 if !skipped.is_empty() {
                     msg += &format!("; skipped (no character input on this machine): {:?}", skipped);
+                }
+                if m.debug_stopped() {
+                    msg += &format!("; the debugger stopped the machine part-way ({}), so the rest went in with time frozen", held(m));
                 }
                 self.with_shot(a, vec![text(msg)])
             }
@@ -357,6 +483,7 @@ impl Server {
                 let keys = Self::key_names(a)?;
                 let action = arg_str(a, "action").unwrap_or("tap");
                 let hold = arg_u64(a, "hold_ms").unwrap_or(80) * MS;
+                let go = self.thaw()?;
                 let m = self.machine()?;
                 match action {
                     "down" => keys.iter().for_each(|k| m.key_event(*k, true)),
@@ -375,7 +502,7 @@ impl Server {
                     }
                     _ => return Err("action: tap, down or up".into()),
                 }
-                self.with_shot(a, vec![text(format!("{} {}", action, keys.len()))])
+                self.with_shot(a, vec![text(format!("{}{} {}", go, action, keys.len()))])
             }
             "pad" => {
                 let pad = arg_u64(a, "pad").unwrap_or(0) as u32;
@@ -398,6 +525,7 @@ impl Server {
                     }
                 }
                 let hold = arg_u64(a, "hold_ms");
+                let go = self.thaw()?;
                 let m = self.machine()?;
                 if !m.pad(pad, state) {
                     return Err(format!("no joystick takes pad {}", pad));
@@ -406,7 +534,7 @@ impl Server {
                     m.run_for(h * MS);
                     m.pad(pad, 0);
                 }
-                self.with_shot(a, vec![text(format!("pad {} = {:#X}{}", pad, state, if hold.is_some() { ", then released" } else { "" }))])
+                self.with_shot(a, vec![text(format!("{}pad {} = {:#X}{}", go, pad, state, if hold.is_some() { ", then released" } else { "" }))])
             }
             "media" => {
                 let action = arg_str(a, "action").unwrap_or("list");
@@ -552,6 +680,235 @@ impl Server {
                     None => format!("no signal '{}'", n),
                 })])
             }
+            // --------------------------------------------------------- debugger
+            "debug" => {
+                match arg_str(a, "action").unwrap_or("status") {
+                    "status" => {}
+                    "on" => {
+                        self.machine()?.set_debug_active(true);
+                    }
+                    "off" => {
+                        self.machine()?.set_debug_active(false);
+                    }
+                    "break" => {
+                        self.debug_on()?;
+                        self.machine()?.debug_break();
+                    }
+                    "resume" => {
+                        self.machine()?.debug_resume();
+                    }
+                    "history" => {
+                        let on = a.get("value").and_then(|v| v.as_bool()).unwrap_or(true);
+                        self.debug_on()?;
+                        self.machine()?.debug_mut().keep_history = on;
+                    }
+                    _ => return Err("action: status, on, off, break, resume or history".into()),
+                }
+                let s = self.debug_status()?;
+                self.with_shot(a, vec![text(s)])
+            }
+            "registers" => {
+                let cpu = self.cpu_of(a)?;
+                let mut set: Vec<(String, u32)> = vec![];
+                if let Some(Value::Object(o)) = a.get("set") {
+                    for (k, v) in o {
+                        let n = v.as_u64().or_else(|| v.as_str().and_then(parse_num)).ok_or_else(|| format!("register {}: a number", k))?;
+                        set.push((k.clone(), n as u32));
+                    }
+                }
+                let depth = arg_u64(a, "stack").unwrap_or(8).min(64) as usize;
+                let m = self.machine()?;
+                for (k, v) in set {
+                    if !m.set_cpu_reg(cpu, &k, v) {
+                        let have: Vec<&str> = m.cpu_view(cpu).map(|v| v.regs.iter().map(|r| r.name).collect()).unwrap_or_default();
+                        return Err(format!("no register '{}' (this processor has: {})", k, have.join(", ")));
+                    }
+                }
+                let w = m.cpu_view(cpu).map(|v| (v.addr_bits as usize).div_ceil(4)).unwrap_or(4);
+                let mut s = format!("{}\n{}\n", at(m, cpu), regs_text(m, cpu));
+                if depth > 0 {
+                    let items: Vec<String> = m.cpu_stack(cpu, depth).into_iter().map(|(p, v)| format!("{:0w$X}={:0w$X}", p, v, w = w)).collect();
+                    s += &format!("stack  {}\n", items.join("  "));
+                }
+                let h = m.cpu_history(cpu);
+                let keep = arg_u64(a, "history").unwrap_or(24).min(256) as usize;
+                if !h.is_empty() && keep > 0 {
+                    let tail = &h[h.len().saturating_sub(keep)..];
+                    let more = if tail.len() < h.len() { format!(" (last {} of {})", tail.len(), h.len()) } else { String::new() };
+                    s += &format!("recent PCs{}  {}\n", more, tail.iter().map(|p| format!("{:0w$X}", p, w = w)).collect::<Vec<_>>().join(" "));
+                }
+                Ok(vec![text(s)])
+            }
+            "disassemble" => {
+                let cpu = self.cpu_of(a)?;
+                let count = arg_u64(a, "count").unwrap_or(16).clamp(1, 512) as usize;
+                let back = arg_u64(a, "back").unwrap_or(0).min(64) as u32;
+                let m = self.machine()?;
+                let addr = match arg_u64(a, "addr") {
+                    Some(x) => x as u32,
+                    None => m.cpu_view(cpu).map(|v| v.pc).unwrap_or(0),
+                };
+                let start = if back > 0 { m.disasm_start(cpu, addr, back) } else { addr };
+                Ok(vec![text(disasm_text(m, cpu, start, count + back as usize))])
+            }
+            "breakpoint" => {
+                let action = arg_str(a, "action").unwrap_or("list").to_string();
+                let mut note = String::new();
+                match action.as_str() {
+                    "list" => {}
+                    "add" => {
+                        if self.debug_on()? {
+                            note += "the debugger was switched on\n";
+                        }
+                        let cpu = self.cpu_of(a)?;
+                        let kind = match arg_str(a, "kind").unwrap_or("exec") {
+                            "exec" => BpKind::Exec,
+                            "read" => BpKind::Read,
+                            "write" => BpKind::Write,
+                            "in" => BpKind::IoRead,
+                            "out" => BpKind::IoWrite,
+                            k => return Err(format!("kind '{}': exec, read, write, in or out", k)),
+                        };
+                        let addr = arg_u64(a, "addr").ok_or("addr: the address (or port) to stop on")? as u32;
+                        let len = arg_u64(a, "length").unwrap_or(1).max(1) as u32;
+                        let value = match arg_u64(a, "value") {
+                            Some(v) if v < 256 => Some(v as u8),
+                            Some(_) => return Err("value: a byte, 0-255".into()),
+                            None => None,
+                        };
+                        let pass = arg_u64(a, "pass").unwrap_or(0) as u32;
+                        let once = a.get("once").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let space_name = arg_str(a, "space").map(|s| s.to_string());
+                        let m = self.machine()?;
+                        let space = bp_space(m, cpu, kind, space_name.as_deref())?;
+                        let id = m.debug_mut().add_bp(Bp { id: 0, kind, addr, len, space, enabled: true, value, pass, once, hits: 0 });
+                        note += &format!("breakpoint {} added\n", id);
+                    }
+                    "remove" => {
+                        let id = arg_u64(a, "id").ok_or("id: which breakpoint (list shows them)")? as u32;
+                        let m = self.machine()?;
+                        if !m.debug().bps.iter().any(|b| b.id == id) {
+                            return Err(format!("no breakpoint {}", id));
+                        }
+                        m.debug_mut().remove_bp(id);
+                        note += &format!("breakpoint {} removed\n", id);
+                    }
+                    "clear" => {
+                        let m = self.machine()?;
+                        let n = m.debug().bps.len();
+                        m.debug_mut().clear_bps();
+                        note += &format!("{} breakpoint(s) removed\n", n);
+                    }
+                    "enable" | "disable" => {
+                        let on = action == "enable";
+                        let id = arg_u64(a, "id").ok_or("id: which breakpoint (list shows them)")? as u32;
+                        let d = self.machine()?.debug_mut();
+                        d.bp_mut(id).ok_or_else(|| format!("no breakpoint {}", id))?.enabled = on;
+                        d.refresh();
+                        note += &format!("breakpoint {} {}d\n", id, action);
+                    }
+                    _ => return Err("action: list, add, remove, clear, enable or disable".into()),
+                }
+                let m = self.machine()?;
+                Ok(vec![text(format!("{}{}", note, bps_text(m)))])
+            }
+            "step" => {
+                let switched = self.debug_on()?;
+                let cpu = self.cpu_of(a)?;
+                let action = arg_str(a, "action").unwrap_or("into").to_string();
+                let max = arg_u64(a, "max_ms").unwrap_or(1000).clamp(1, 600_000);
+                let count = arg_u64(a, "count").unwrap_or(1).clamp(1, 1_000_000) as u32;
+                let to = arg_u64(a, "addr").map(|x| x as u32);
+                let m = self.machine()?;
+                match action.as_str() {
+                    "into" => m.debug_step(cpu, StepAction::Into),
+                    "over" => m.debug_step(cpu, StepAction::Over),
+                    "out" => m.debug_step(cpu, StepAction::Out),
+                    "count" => m.debug_step(cpu, StepAction::Count(count)),
+                    "to" => m.debug_run_to(cpu, to.ok_or("addr: where to run to")?),
+                    _ => return Err("action: into, over, out, count or to".into()),
+                }
+                let t0 = m.now();
+                m.run_for(max * MS);
+                let mut s = String::new();
+                if switched {
+                    s += "the debugger was switched on\n";
+                }
+                if m.debug_stopped() {
+                    s += &format!("{} ({:.6} ms of emulated time)\n", held(m), (m.now() - t0) as f64 / MS as f64);
+                } else {
+                    let left = if action == "to" { "the one-shot breakpoint is still set, so run or step again" } else { "the step is still on, so step again" };
+                    s += &format!("still running after {} ms of emulated time; {}\n", max, left);
+                }
+                s += &format!("{}\n{}\n", at(m, cpu), regs_text(m, cpu));
+                self.with_shot(a, vec![text(s)])
+            }
+            "state" => {
+                let action = arg_str(a, "action").unwrap_or("list").to_string();
+                let path = arg_str(a, "path").map(|s| s.to_string());
+                let slot = arg_str(a, "slot").map(|s| s.to_string());
+                match action.as_str() {
+                    "save" => {
+                        let data = self.machine()?.save_state();
+                        let mut msg = format!("saved {} bytes", data.len());
+                        if let Some(p) = &path {
+                            let file = self.state_path(p, true)?;
+                            std::fs::write(&file, &data).map_err(|e| format!("{}: {}", file.display(), e))?;
+                            msg += &format!(" to {}", file.display());
+                        }
+                        if path.is_none() || slot.is_some() {
+                            let name = slot.unwrap_or_else(|| "default".to_string());
+                            msg += &format!("{} as slot '{}' (kept until this server stops)", if path.is_some() { " and" } else { "" }, name);
+                            self.slots.insert(name, data);
+                        }
+                        let t = self.machine()?.now() as f64 / emu_core::SEC as f64;
+                        Ok(vec![text(format!("{}\nt = {:.6} s\n", msg, t))])
+                    }
+                    "load" => {
+                        let (data, from) = self.state_data(path.as_deref(), slot.as_deref())?;
+                        let m = self.machine()?;
+                        let notes = m.load_state(&data)?;
+                        let mut s = format!("loaded {} ({} bytes)\nt = {:.6} s\n", from, data.len(), m.now() as f64 / emu_core::SEC as f64);
+                        for n in notes {
+                            s += &format!("note: {}\n", n);
+                        }
+                        self.with_shot(a, vec![text(s)])
+                    }
+                    "info" => {
+                        let (data, from) = self.state_data(path.as_deref(), slot.as_deref())?;
+                        let h = Machine::state_header(&data)?;
+                        Ok(vec![text(format!("{}: {}\n", from, header_text(&h, data.len())))])
+                    }
+                    "list" => {
+                        let mut s = String::new();
+                        let mut names: Vec<String> = self.slots.keys().cloned().collect();
+                        names.sort();
+                        for n in &names {
+                            let d = &self.slots[n];
+                            s += &format!("slot {}: {}\n", n, Machine::state_header(d).map(|h| header_text(&h, d.len())).unwrap_or_else(|e| e));
+                        }
+                        let dir = self.data.as_ref().zip(self.m.as_ref()).map(|(d, m)| d.state_dir(&m.info.name));
+                        if let Some(dir) = dir {
+                            s += &format!("{}:\n", dir.display());
+                            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+                            files.sort();
+                            if files.is_empty() {
+                                s += "  (empty)\n";
+                            }
+                            for f in files {
+                                let d = std::fs::read(&f).unwrap_or_default();
+                                let what = Machine::state_header(&d).map(|h| header_text(&h, d.len())).unwrap_or_else(|e| e);
+                                s += &format!("  {}: {}\n", f.file_name().unwrap_or_default().to_string_lossy(), what);
+                            }
+                        }
+                        if s.is_empty() {
+                            s = "nothing saved yet, and no data folder to look in\n".to_string();
+                        }
+                        Ok(vec![text(s)])
+                    }
+                    _ => Err("action: save, load, list or info".into()),
+                }
+            }
             _ => Err(format!("unknown tool '{}'", name)),
         }
     }
@@ -579,6 +936,137 @@ fn parse_bytes(v: &Value) -> Result<Vec<u8>, String> {
         Value::Array(a) => a.iter().map(|x| x.as_u64().filter(|n| *n < 256).map(|n| n as u8).ok_or("bytes: numbers 0-255".to_string())).collect(),
         _ => Err("bytes: hex string or list".into()),
     }
+}
+
+// ====================================================================== debugger
+
+/// Whether the machine is running or stopped, and what stopped it. The reason
+/// for a plain stop is the word "stopped" itself, so it is not said twice.
+fn held(m: &Machine) -> String {
+    if !m.debug_stopped() {
+        return "running".to_string();
+    }
+    match m.stop_reason() {
+        Some(r) if r != "stopped" => format!("stopped: {}", r),
+        _ => "stopped".to_string(),
+    }
+}
+
+/// Where one processor is: its name, the program counter and the instruction
+/// waiting there.
+fn at(m: &Machine, cpu: usize) -> String {
+    let Some(v) = m.cpu_view(cpu) else { return format!("cpu {}: nothing to debug", cpu) };
+    let w = (v.addr_bits as usize).div_ceil(4);
+    let i = m.disasm(cpu, v.pc, 1).into_iter().next().unwrap_or_default();
+    format!("{} ({}) PC={:0w$X} SP={:0w$X}{}  {:<11} {}", v.name, v.arch, v.pc, v.sp, if v.halted { " HALT" } else { "" }, i.hex(), i.text, w = w)
+}
+
+/// One processor's registers, a flag register spelled out as letters (a dot for
+/// a bit that is clear).
+fn regs_text(m: &Machine, cpu: usize) -> String {
+    let Some(v) = m.cpu_view(cpu) else { return String::new() };
+    let mut parts: Vec<String> = vec![];
+    for r in &v.regs {
+        let mut p = format!("{}={:0w$X}", r.name, r.value, w = (r.bits as usize).div_ceil(4).max(1));
+        if let Some(letters) = r.flags {
+            let n = letters.chars().count();
+            let f: String = letters
+                .chars()
+                .enumerate()
+                .map(|(i, c)| if c == '-' { '-' } else if r.value & (1 << (n - 1 - i)) != 0 { c } else { '.' })
+                .collect();
+            p += &format!(" [{}]", f);
+        }
+        parts.push(p);
+    }
+    parts.chunks(6).map(|row| row.join("  ")).collect::<Vec<_>>().join("\n")
+}
+
+/// A disassembly listing: `>` marks the program counter, `*` a breakpoint.
+fn disasm_text(m: &Machine, cpu: usize, addr: u32, count: usize) -> String {
+    let Some(v) = m.cpu_view(cpu) else { return String::new() };
+    let w = (v.addr_bits as usize).div_ceil(4);
+    let mut s = String::new();
+    for i in m.disasm(cpu, addr, count) {
+        let bp = m.debug().bps.iter().any(|b| b.enabled && b.kind == BpKind::Exec && b.space == v.space && b.covers(i.addr));
+        s += &format!("{}{} {:0w$X}  {:<11} {}\n", if i.addr == v.pc { '>' } else { ' ' }, if bp { '*' } else { ' ' }, i.addr, i.hex(), i.text, w = w);
+    }
+    s
+}
+
+/// The breakpoints, with the space each one belongs to and how often it fired.
+fn bps_text(m: &Machine) -> String {
+    if m.debug().bps.is_empty() {
+        return "no breakpoints\n".to_string();
+    }
+    let (spaces, ios) = (m.space_names(), m.iospace_names());
+    let mut s = String::new();
+    for b in &m.debug().bps {
+        let list = if matches!(b.kind, BpKind::IoRead | BpKind::IoWrite) { &ios } else { &spaces };
+        s += &format!(
+            "{:>3}: {} in {}{}{}, {} hit(s)\n",
+            b.id,
+            b.text(),
+            list.get(b.space as usize).map(|x| x.as_str()).unwrap_or("?"),
+            if b.enabled { "" } else { ", disabled" },
+            if b.once { ", one-shot" } else { "" },
+            b.hits
+        );
+    }
+    s
+}
+
+/// Which space a breakpoint belongs to: the named one, or the chosen
+/// processor's own memory (or I/O) space.
+fn bp_space(m: &Machine, cpu: usize, kind: BpKind, name: Option<&str>) -> Result<u32, String> {
+    let io = matches!(kind, BpKind::IoRead | BpKind::IoWrite);
+    match name {
+        Some(n) if io => m
+            .iospace_names()
+            .iter()
+            .position(|x| x == n)
+            .map(|i| i as u32)
+            .ok_or_else(|| format!("no I/O space '{}' ({})", n, m.iospace_names().join(", "))),
+        Some(n) => m.space_id(n).ok_or_else(|| format!("no memory space '{}' ({})", n, m.space_names().join(", "))),
+        None => {
+            let v = m.cpu_view(cpu).ok_or("no such processor")?;
+            if io {
+                v.iospace.ok_or_else(|| "this processor has no I/O space; name one with space".to_string())
+            } else {
+                Ok(v.space)
+            }
+        }
+    }
+}
+
+/// What a snapshot is, from its header.
+fn header_text(h: &StateHeader, bytes: usize) -> String {
+    let media: Vec<String> = h.media.iter().filter(|(_, n)| !n.is_empty()).map(|(s, n)| format!("{}={}", s, n)).collect();
+    format!(
+        "{}, t = {:.3} s, {} bytes, emu {}{}{}",
+        h.machine,
+        h.now as f64 / emu_core::SEC as f64,
+        bytes,
+        h.emu_version,
+        if h.wall > 0 { format!(", taken {}", utc(h.wall)) } else { String::new() },
+        if media.is_empty() { String::new() } else { format!(", media {}", media.join(" ")) }
+    )
+}
+
+/// Seconds since the Unix epoch as a UTC date, without a date library
+/// (Howard Hinnant's civil-from-days).
+fn utc(t: u64) -> String {
+    let (days, secs) = (t / 86400, t % 86400);
+    let z = days as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, mo, d, secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 // ====================================================================== tools
@@ -619,6 +1107,29 @@ fn tools() -> Value {
         t("devices", "Each device's internal state (registers and so on), or one device's.", json!({ "name": { "type": "string" } }), &[]),
         t("query", "A device's query value (e.g. x1_video crtc9, z80dma count).", json!({ "device": { "type": "string" }, "key": { "type": "string" } }), &["device", "key"]),
         t("signal", "The value of a signal of the definition (a latch, a device output).", json!({ "name": { "type": "string" } }), &["name"]),
+        t("debug", "The target machine's debugger: status (default), on, off, break (stop now), resume, history (keep the recent program counters; value = false to stop). While it is on, breakpoints and stepping work and the processors take a slower instruction-at-a-time path; off, the machine runs at full speed again. Reports where every processor is and the breakpoints.",
+          json!({ "action": { "type": "string", "enum": ["status", "on", "off", "break", "resume", "history"] }, "value": { "type": "boolean", "description": "history: on or off" }, "screenshot": shot }), &[]),
+        t("registers", "One processor's registers (a flag register spelled out as letters, a dot for a bit that is clear), the top of its stack and the instruction at the program counter. set changes registers. Works whether or not the debugger is on.",
+          json!({ "cpu": { "type": ["integer", "string"], "description": "processor index or its device name; default the first (a machine with a sub-CPU has more than one)" },
+                  "set": { "type": "object", "description": "register name -> value, e.g. {\"PC\": \"8000h\", \"A\": 1}; the names are the ones shown (a Z80 also takes the 8-bit halves A, B, C, D, E, H and L)" },
+                  "stack": { "type": "integer", "description": "how many words of stack to show (default 8)" },
+                  "history": { "type": "integer", "description": "how many recently executed program counters to show (default 24; they are only collected after debug action = history)" } }), &[]),
+        t("disassemble", "Disassemble a processor's own memory space without disturbing it. '>' marks the program counter, '*' an execute breakpoint.",
+          json!({ "cpu": { "type": ["integer", "string"] }, "addr": { "type": ["integer", "string"], "description": "default: the program counter" },
+                  "count": { "type": "integer", "description": "instructions (default 16)" }, "back": { "type": "integer", "description": "also show this many instructions before addr" } }), &[]),
+        t("breakpoint", "Breakpoints: list (default), add, remove, clear, enable, disable. kind is exec (before an instruction), read or write (a memory access) or in / out (an I/O port); length makes it a range, value stops only on that byte, pass skips that many hits first, once removes it when it fires. Adding one switches the debugger on; the machine then stops inside run, step or the typing tools.",
+          json!({ "action": { "type": "string", "enum": ["list", "add", "remove", "clear", "enable", "disable"] },
+                  "kind": { "type": "string", "enum": ["exec", "read", "write", "in", "out"] }, "addr": { "type": ["integer", "string"] },
+                  "length": { "type": "integer" }, "value": { "type": "integer", "description": "a byte, 0-255" }, "pass": { "type": "integer" }, "once": { "type": "boolean" },
+                  "space": { "type": "string", "description": "memory or I/O space (default: the processor's own)" }, "cpu": { "type": ["integer", "string"] },
+                  "id": { "type": "integer", "description": "remove / enable / disable: which breakpoint" } }), &[]),
+        t("step", "Run one instruction (into), one instruction with a subroutine call run to its end (over), until the current subroutine returns (out), count instructions, or up to an address (to, with addr). Switches the debugger on. Emulated time moves while it runs, up to max_ms; it reports where it stopped with the registers.",
+          json!({ "cpu": { "type": ["integer", "string"] }, "action": { "type": "string", "enum": ["into", "over", "out", "count", "to"] },
+                  "count": { "type": "integer", "description": "action = count: how many instructions" }, "addr": { "type": ["integer", "string"], "description": "action = to: where to run to" },
+                  "max_ms": { "type": "integer", "description": "give up after this much emulated time (default 1000)" }, "screenshot": shot }), &[]),
+        t("state", "Snapshots of the whole machine: save, load, info, list (default). Without a path it goes to a named slot held in memory, which is the quick way to checkpoint before trying something; with a path it is a file (a bare name goes into the machine's STATE folder, .emustate added). Media images are not in a snapshot, only the drives' own state, so keep the same disk or tape in; the names it was taken with are reported when they differ.",
+          json!({ "action": { "type": "string", "enum": ["save", "load", "info", "list"] }, "slot": { "type": "string", "description": "in-memory slot name (default \"default\")" },
+                  "path": { "type": "string", "description": "a file instead of a slot" }, "screenshot": shot }), &[]),
     ])
 }
 
@@ -634,7 +1145,7 @@ fn handle(srv: &mut Server, req: &Value) -> Option<Value> {
                 "protocolVersion": ver,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "emu", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Retro PC emulator. list_machines, then start a machine (with media), run it for emulated milliseconds, type_text / key, and take screenshots. read_memory / io / devices inspect it. Emulated time only moves inside run, type_text, key and pad."
+                "instructions": "Retro PC emulator. list_machines, then start a machine (with media), run it for emulated milliseconds, type_text / key, and take screenshots. read_memory / io / devices inspect it. debug / breakpoint / step / registers / disassemble are a full target debugger, and state saves and reloads the whole machine. Emulated time only moves inside run, step, type_text, key and pad."
             }))
         }
         "ping" => Ok(json!({})),
@@ -681,7 +1192,7 @@ fn main() {
             }
         }
     }
-    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new() };
+    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new(), slots: HashMap::new() };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -701,5 +1212,204 @@ fn main() {
             let _ = writeln!(out, "{}", r);
             let _ = out.flush();
         }
+    }
+}
+
+// ====================================================================== tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Z80 with RAM everywhere and nothing else, written to a file because
+    /// `start` takes a path (this is how a definition under development is used).
+    const PLAIN: &str = r#"
+[machine]
+name = "mcp test"
+
+[clock.cpu]
+hz = 4000000
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[space]]
+name = "main"
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[iospace]]
+name = "io"
+
+[[device]]
+name = "cpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+"#;
+
+    /// ```text
+    /// 0000  31 00 80   LD SP,8000h
+    /// 0003  3E 05      LD A,05h
+    /// 0005  CD 10 00   CALL 0010h
+    /// 0008  32 00 40   LD (4000h),A
+    /// 000B  C3 05 00   JP 0005h
+    /// 0010  3C         INC A
+    /// 0011  C9         RET
+    /// ```
+    const PROGRAM: &str = "31 00 80 3E 05 CD 10 00 32 00 40 C3 05 00";
+
+    /// What a tool replied, or its error with ERROR in front of it.
+    fn out(r: ToolResult) -> String {
+        match r {
+            Ok(v) => v.iter().filter_map(|c| c.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n"),
+            Err(e) => format!("ERROR: {}", e),
+        }
+    }
+
+    fn server() -> Server {
+        Server { machines_dir: None, data: None, m: None, current: String::new(), slots: HashMap::new() }
+    }
+
+    /// A server with the plain machine running and the program in its memory.
+    /// `tag` keeps the tests, which run at the same time, off each other's file.
+    fn plain(tag: &str) -> Server {
+        let dir = std::env::temp_dir().join("emu-mcp-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{}.toml", tag));
+        std::fs::write(&file, PLAIN).unwrap();
+        let mut srv = server();
+        let r = out(srv.call("start", &json!({ "machine": file.to_string_lossy() })));
+        assert!(r.contains("mcp test"), "{}", r);
+        assert!(out(srv.call("write_memory", &json!({ "addr": 0, "bytes": PROGRAM }))).contains("wrote 14"));
+        assert!(out(srv.call("write_memory", &json!({ "addr": 0x10, "bytes": "3C C9" }))).contains("wrote 2"));
+        srv
+    }
+
+    #[test]
+    fn numbers_come_in_every_notation() {
+        assert_eq!(parse_num("1234"), Some(1234));
+        assert_eq!(parse_num("0x4D2"), Some(1234));
+        assert_eq!(parse_num("4D2h"), Some(1234));
+        assert_eq!(parse_num("$4D2"), Some(1234));
+        assert_eq!(parse_num("what"), None);
+        assert_eq!(parse_bytes(&json!("3E 01 C9")).unwrap(), vec![0x3E, 0x01, 0xC9]);
+        assert_eq!(parse_bytes(&json!([1, 2, 3])).unwrap(), vec![1, 2, 3]);
+        assert!(parse_bytes(&json!("3E 1")).is_err());
+    }
+
+    /// A tool in the list that `call` does not know would be offered and then
+    /// fail, which is the one mistake the schema cannot show.
+    #[test]
+    fn every_tool_in_the_list_is_one_the_server_answers() {
+        let mut srv = server();
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.len() > 20, "{:?}", names);
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "a tool is listed twice");
+        for n in &names {
+            let r = out(srv.call(n, &json!({})));
+            assert!(!r.contains("unknown tool"), "{}: {}", n, r);
+        }
+    }
+
+    #[test]
+    fn a_breakpoint_stops_the_machine_where_it_was_put() {
+        let mut srv = plain("bp");
+        let r = out(srv.call("breakpoint", &json!({ "action": "add", "kind": "exec", "addr": "0010h" })));
+        assert!(r.contains("breakpoint 1 added") && r.contains("exec 0010 in main"), "{}", r);
+        let r = out(srv.call("run", &json!({ "ms": 10 })));
+        assert!(r.contains("breakpoint 1 (exec 0010)") && r.contains("PC=0010"), "{}", r);
+        // stopped before the INC A, so A is still what the program loaded
+        assert!(out(srv.call("registers", &json!({}))).contains("AF=05"));
+        assert!(out(srv.call("breakpoint", &json!({ "action": "list" }))).contains("1 hit(s)"));
+        // and it comes back out of the subroutine to the instruction after the call
+        assert!(out(srv.call("step", &json!({ "action": "out" }))).contains("PC=0008"));
+        let r = out(srv.call("breakpoint", &json!({ "action": "remove", "id": 1 })));
+        assert!(r.contains("no breakpoints"), "{}", r);
+        assert!(out(srv.call("breakpoint", &json!({ "action": "remove", "id": 1 }))).starts_with("ERROR: no breakpoint"));
+    }
+
+    #[test]
+    fn a_breakpoint_can_wait_for_a_value_to_be_written() {
+        let mut srv = plain("write");
+        let r = out(srv.call("breakpoint", &json!({ "action": "add", "kind": "write", "addr": "4000h", "value": 9 })));
+        assert!(r.contains("write 4000 = 09 in main"), "{}", r);
+        let r = out(srv.call("run", &json!({ "ms": 10 })));
+        assert!(r.contains("breakpoint 1 (write 4000 = 09)"), "{}", r);
+        assert!(out(srv.call("read_memory", &json!({ "addr": "4000h", "length": 1 }))).contains("4000: 09"));
+    }
+
+    /// `OUT (n),A` puts A on the top half of the address bus, so the breakpoint
+    /// has to see the port the machine decodes, not the whole sixteen bits.
+    #[test]
+    fn an_out_breakpoint_catches_the_port_the_instruction_names() {
+        let mut srv = plain("io");
+        // 0008: OUT (40h),A in place of the store
+        srv.call("write_memory", &json!({ "addr": 8, "bytes": "D3 40 00" })).unwrap();
+        let r = out(srv.call("breakpoint", &json!({ "action": "add", "kind": "out", "addr": "40h" })));
+        assert!(r.contains("out 0040 in io"), "{}", r);
+        assert!(out(srv.call("run", &json!({ "ms": 10 }))).contains("breakpoint 1 (out 0040"));
+    }
+
+    #[test]
+    fn stepping_walks_the_program() {
+        let mut srv = plain("step");
+        for want in ["PC=0003", "PC=0005", "PC=0010"] {
+            let r = out(srv.call("step", &json!({ "action": "into" })));
+            assert!(r.contains(want), "wanted {}: {}", want, r);
+        }
+        // stepping over the call lands after it, with the subroutine's work done
+        let mut srv = plain("over");
+        srv.call("step", &json!({ "action": "count", "count": 2 })).unwrap();
+        let r = out(srv.call("step", &json!({ "action": "over" })));
+        assert!(r.contains("PC=0008") && r.contains("AF=06"), "{}", r);
+        // and running to an address is a breakpoint that takes itself away
+        let r = out(srv.call("step", &json!({ "action": "to", "addr": "0011h" })));
+        assert!(r.contains("PC=0011"), "{}", r);
+        assert!(out(srv.call("breakpoint", &json!({ "action": "list" }))).contains("no breakpoints"));
+    }
+
+    #[test]
+    fn the_disassembly_marks_the_program_counter_and_breakpoints() {
+        let mut srv = plain("dis");
+        srv.call("breakpoint", &json!({ "action": "add", "kind": "exec", "addr": 5 })).unwrap();
+        let r = out(srv.call("disassemble", &json!({ "count": 4 })));
+        let rows: Vec<&str> = r.lines().collect();
+        assert!(rows[0].starts_with(">  0000") && rows[0].contains("LD SP,8000h"), "{}", r);
+        assert!(rows[2].starts_with(" * 0005") && rows[2].contains("CALL 0010h"), "{}", r);
+        // the registers can be changed, and the disassembly follows
+        srv.call("registers", &json!({ "set": { "PC": "0010h" } })).unwrap();
+        assert!(out(srv.call("disassemble", &json!({ "count": 1 }))).contains("INC A"));
+        assert!(out(srv.call("registers", &json!({ "set": { "nope": 1 } }))).starts_with("ERROR: no register 'nope'"));
+    }
+
+    #[test]
+    fn a_snapshot_puts_the_machine_back() {
+        let mut srv = plain("state");
+        srv.call("run", &json!({ "ms": 1 })).unwrap();
+        let before = out(srv.call("registers", &json!({ "stack": 2 })));
+        assert!(out(srv.call("state", &json!({ "action": "save", "slot": "here" }))).contains("slot 'here'"));
+        srv.call("run", &json!({ "ms": 5 })).unwrap();
+        assert_ne!(before, out(srv.call("registers", &json!({ "stack": 2 }))), "the machine did not move in 5 ms");
+        assert!(out(srv.call("state", &json!({ "action": "load", "slot": "here" }))).contains("loaded slot 'here'"));
+        assert_eq!(before, out(srv.call("registers", &json!({ "stack": 2 }))));
+        assert!(out(srv.call("state", &json!({ "action": "info", "slot": "here" }))).contains("mcp test"));
+        assert!(out(srv.call("state", &json!({ "action": "list" }))).contains("slot here"));
+        assert!(out(srv.call("state", &json!({ "action": "load", "slot": "elsewhere" }))).starts_with("ERROR: no slot"));
+    }
+
+    #[test]
+    fn the_time_a_snapshot_was_taken_reads_as_a_date() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc(1_000_000_000), "2001-09-09 01:46:40 UTC");
+        assert_eq!(utc(1_767_225_600), "2026-01-01 00:00:00 UTC");
     }
 }

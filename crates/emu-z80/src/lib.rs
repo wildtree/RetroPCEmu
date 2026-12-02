@@ -330,6 +330,15 @@ impl CpuDebug for Z80Device {
             "IM" => z.im = (v as u8) & 3,
             "IFF1" => z.iff1 = v != 0,
             "IFF2" => z.iff2 = v != 0,
+            // the 8-bit halves are not in the list above, which shows pairs, but
+            // naming one is the obvious thing to try
+            "A" => z.a = v as u8,
+            "B" => z.b = v as u8,
+            "C" => z.c = v as u8,
+            "D" => z.d = v as u8,
+            "E" => z.e = v as u8,
+            "H" => z.h = v as u8,
+            "L" => z.l = v as u8,
             _ => return false,
         }
         true

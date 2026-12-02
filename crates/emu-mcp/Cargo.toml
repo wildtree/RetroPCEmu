@@ -3,7 +3,7 @@ name = "emu-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The emulator as an MCP server (stdio): start machines, run, type, take screenshots, inspect memory"
+description = "The emulator as an MCP server (stdio): start machines, run, type, take screenshots, inspect memory, debug the target and take snapshots"
 
 [[bin]]
 name = "emu-mcp"
