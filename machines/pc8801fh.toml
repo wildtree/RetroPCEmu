@@ -342,6 +342,12 @@ read = "font"
 
 [[space]]
 name = "main"
+# V1S / N: while a GVRAM plane is selected (ports 5Ch-5Eh), every memory access
+# waits as a GVRAM access does, not only those to C000h-FFFFh (a test loop in main
+# RAM takes 22 s against 6 s on the real machine,
+# https://mydocuments.g2.xrea.com/html/p8/vraminfo.html); the GVRAM rules below
+# leave their own wait to this then
+wait = "((basic_mode == 0 || basic_mode == 3) && gvsel != 3 && !port32[6]) ? (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)) : 0"
 
 [[space]]
 name = "textdma"   # what the DMA controller sees when it fetches text VRAM
@@ -450,7 +456,7 @@ range = [0xC000, 0xFFFF]
 read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
-wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)"
+wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait))"
 comment = "GVRAM plane (independent access mode)"
 
 [[map]]
@@ -459,7 +465,7 @@ range = [0xC000, 0xFFFF]
 write = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
-wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0)"
+wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0))"
 
 [[map]]
 space = "main"
