@@ -359,6 +359,15 @@ pub struct WebApp {
     dbg: emu_ui::Debugger,
     soft_kbd: emu_ui::SoftKeyboard,
     show_kbd: bool,
+    /// a phone or tablet: the soft keyboard shows itself while no hardware
+    /// keyboard is there and hides when one is, and showing or hiding it by hand
+    /// lasts only this visit
+    touch: bool,
+    /// a hardware keyboard is known to be there (the Android app says so, or a
+    /// browser saw something typed on one)
+    hw_kbd: bool,
+    /// when the Android app was last asked about its keyboard
+    kbd_poll: Instant,
     /// "Delete all ROMs" was pressed once: waiting for the confirmation
     confirm_delete_roms: bool,
     /// the keyboard for machines whose definition has none
@@ -489,7 +498,14 @@ impl WebApp {
             actions: vec![],
             dbg: Default::default(),
             soft_kbd: Default::default(),
-            show_kbd: glue::pref_get("soft_keyboard").as_deref() == Some("1"),
+            show_kbd: if glue::touch_first() {
+                glue::hardware_keyboard() != 1
+            } else {
+                glue::pref_get("soft_keyboard").as_deref() == Some("1")
+            },
+            touch: glue::touch_first(),
+            hw_kbd: glue::hardware_keyboard() == 1,
+            kbd_poll: Instant::now(),
             confirm_delete_roms: false,
             generic_kbd: emu_modules::generic_keyboard(),
             muted: glue::pref_get("muted").as_deref() == Some("1"),
@@ -1158,7 +1174,10 @@ impl WebApp {
             }
             Action::SoftKeyboard(on) => {
                 self.show_kbd = on;
-                glue::pref_set("soft_keyboard", if on { "1" } else { "0" });
+                // a phone or tablet decides afresh every visit
+                if !self.touch {
+                    glue::pref_set("soft_keyboard", if on { "1" } else { "0" });
+                }
                 if !on {
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
@@ -1326,6 +1345,18 @@ impl WebApp {
         true
     }
 
+    /// A hardware keyboard came or went: on a phone or tablet the soft keyboard
+    /// goes the other way.
+    fn hardware_keyboard_is(&mut self, there: bool) {
+        if there == self.hw_kbd {
+            return;
+        }
+        self.hw_kbd = there;
+        if self.touch && self.show_kbd == there {
+            self.actions.push(Action::SoftKeyboard(!there));
+        }
+    }
+
     fn keys(&mut self) {
         // Key events are applied in order, and a key stays down for a minimum time:
         // a press and release within one frame (or a burst of them) would otherwise
@@ -1345,6 +1376,14 @@ impl WebApp {
             if k.code == "__blur" {
                 self.release_input();
                 break;
+            }
+            // Something typed on a hardware keyboard, where the host cannot say
+            // whether there is one: a letter, a digit or the space bar (a pad or
+            // a remote can send cursor keys and Enter, and the system's own
+            // on-screen keyboard sends no key codes at all).
+            let typed = k.code.starts_with("Key") || k.code.starts_with("Digit") || k.code.starts_with("Numpad") || k.code == "Space";
+            if k.down && typed && !self.hw_kbd && glue::hardware_keyboard() == -1 {
+                self.hardware_keyboard_is(true);
             }
             if !k.repeat {
                 if k.down {
@@ -2607,6 +2646,15 @@ impl eframe::App for WebApp {
         }
         self.egui_keys = ctx.wants_keyboard_input();
         glue::set_capture(!self.egui_keys);
+        // the Android app knows when a keyboard is plugged in or taken away
+        if self.touch && self.kbd_poll.elapsed() >= Duration::from_secs(1) {
+            self.kbd_poll = Instant::now();
+            match glue::hardware_keyboard() {
+                1 => self.hardware_keyboard_is(true),
+                0 => self.hardware_keyboard_is(false),
+                _ => {}
+            }
+        }
         self.keys();
         self.poll_pads();
         self.step();

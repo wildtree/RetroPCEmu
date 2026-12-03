@@ -46,6 +46,20 @@ export function takeKeys() {
 }
 
 export function setCapture(on) { capture = on; }
+
+/** A phone or tablet: the main pointer is a finger. */
+export function touchFirst() {
+    try { return matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+}
+
+/** Whether a hardware keyboard is attached, where the host can tell (the
+ * Android app asks the system): 1 yes, 0 no, -1 cannot tell (a browser). */
+export function hardwareKeyboard() {
+    try {
+        if (window.EmuAndroid && window.EmuAndroid.hasKeyboard) return window.EmuAndroid.hasKeyboard() ? 1 : 0;
+    } catch (e) { }
+    return -1;
+}
 export function setUnsaved(on) { unsaved = on; }
 export function language() { return navigator.language || ''; }
 export function dataBase() { return (window.EMU_CONFIG && window.EMU_CONFIG.data) || 'data/'; }

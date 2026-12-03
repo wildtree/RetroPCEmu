@@ -9,6 +9,7 @@ package jp.wildtree.android.apps.emu;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -135,6 +136,15 @@ public class MainActivity extends Activity {
                     saving = null;
                 }
             });
+        }
+
+        /** Whether a hardware keyboard (USB, Bluetooth) is attached: the page
+         * shows its on-screen keyboard only while there is none. */
+        @JavascriptInterface
+        public boolean hasKeyboard() {
+            Configuration c = getResources().getConfiguration();
+            return c.keyboard == Configuration.KEYBOARD_QWERTY
+                && c.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
         }
 
         /** A tick for a touched on-screen key (when the system's touch

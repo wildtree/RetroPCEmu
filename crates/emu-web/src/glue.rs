@@ -11,6 +11,12 @@ extern "C" {
     fn take_keys_raw() -> Array;
     #[wasm_bindgen(js_name = setCapture)]
     pub fn set_capture(on: bool);
+    /// A phone or tablet (the main pointer is a finger).
+    #[wasm_bindgen(js_name = touchFirst)]
+    pub fn touch_first() -> bool;
+    /// A hardware keyboard is attached: 1 yes, 0 no, -1 the host cannot tell.
+    #[wasm_bindgen(js_name = hardwareKeyboard)]
+    pub fn hardware_keyboard() -> i32;
     #[wasm_bindgen(js_name = setUnsaved)]
     pub fn set_unsaved(on: bool);
     pub fn language() -> String;
