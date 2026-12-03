@@ -104,6 +104,11 @@ impl Z80Bus for Bus<'_, '_> {
         }
         self.ctx.int_ack(self.ack)
     }
+    fn reti(&mut self) {
+        if self.ack.is_some() {
+            self.ctx.reti(self.ack);
+        }
+    }
     #[inline]
     fn int_line(&self) -> bool {
         self.ctx.signal(self.int) != 0

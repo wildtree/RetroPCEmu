@@ -14,6 +14,10 @@
 //! z80_daisy
 //! A Z80 IM2 daisy chain: the CPU's `int_ack` names this device; it passes the
 //! acknowledge on to the first device of `devices` whose interrupt input is active.
+//! A device whose interrupt was acknowledged is under service until the CPU
+//! executes a RETI: until then it and every device after it in the chain cannot
+//! interrupt (IEO low), and only the ones before it can, so a handler that
+//! enables interrupts again is never entered by a lower priority one.
 //! params:  devices (names, highest priority first)
 //! inputs:  int0, int1, ... (each device's interrupt line, in the same order)
 //! outputs: int (any of them)
@@ -273,6 +277,8 @@ pub struct Z80Daisy {
     devs: Vec<DevId>,
     ints: Vec<SigId>,
     int: SigId,
+    /// the devices under service (bit = position in the chain)
+    serving: u32,
 }
 
 impl Z80Daisy {
@@ -283,25 +289,52 @@ impl Z80Daisy {
         }
         let devs = names.iter().map(|n| bc.device_named(n)).collect::<Result<Vec<_>, _>>()?;
         let ints = (0..names.len()).map(|i| bc.input_listen(&format!("int{}", i), 0, i as u32)).collect();
-        Ok(Z80Daisy { devs, ints, int: bc.output("int") })
+        if names.len() > 32 {
+            return Err("z80_daisy: at most 32 devices".into());
+        }
+        Ok(Z80Daisy { devs, ints, int: bc.output("int"), serving: 0 })
+    }
+
+    /// The devices that may interrupt now: those before the first one under service.
+    fn allowed(&self) -> usize {
+        (self.serving.trailing_zeros() as usize).min(self.ints.len())
+    }
+
+    fn update(&self, ctx: &mut Ctx) {
+        let any = self.ints[..self.allowed()].iter().any(|s| ctx.signal(*s) != 0);
+        ctx.set_signal(self.int, any as u32);
     }
 }
 
 impl Device for Z80Daisy {
     fn reset(&mut self, ctx: &mut Ctx) {
-        let any = self.ints.iter().any(|s| ctx.signal(*s) != 0);
-        ctx.set_signal(self.int, any as u32);
+        self.serving = 0;
+        self.update(ctx);
     }
     fn on_signal(&mut self, _input: u32, _value: u32, ctx: &mut Ctx) {
-        let any = self.ints.iter().any(|s| ctx.signal(*s) != 0);
-        ctx.set_signal(self.int, any as u32);
+        self.update(ctx);
     }
     fn int_ack(&mut self, ctx: &mut Ctx) -> u8 {
-        for (i, s) in self.ints.iter().enumerate() {
-            if ctx.signal(*s) != 0 {
-                return ctx.int_ack(Some(self.devs[i]));
-            }
+        let Some(i) = (0..self.allowed()).find(|&i| ctx.signal(self.ints[i]) != 0) else { return 0xFF };
+        self.serving |= 1 << i;
+        let v = ctx.int_ack(Some(self.devs[i]));
+        self.update(ctx);
+        v
+    }
+    fn reti(&mut self, ctx: &mut Ctx) {
+        // the RETI ends the interrupt of the device being served that is first in
+        // the chain (any later one was interrupted by it)
+        self.serving &= self.serving.wrapping_sub(1);
+        self.update(ctx);
+    }
+    fn debug_state(&self) -> String {
+        let serving: Vec<String> = (0..self.ints.len()).filter(|i| self.serving & (1 << i) != 0).map(|i| i.to_string()).collect();
+        format!("under service: [{}]", serving.join(", "))
+    }
+    fn state(&mut self, s: &mut StateIo) {
+        if s.loading() {
+            self.serving = 0; // a snapshot from before this was kept: nothing under service
         }
-        0xFF
+        s.f(&mut self.serving);
     }
 }

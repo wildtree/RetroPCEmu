@@ -52,6 +52,9 @@ pub trait Device {
     fn int_ack(&mut self, _ctx: &mut Ctx) -> u8 {
         0xFF
     }
+    /// The CPU executed a return from interrupt (the Z80's RETI), which ends the
+    /// interrupt a daisy chain is serving.
+    fn reti(&mut self, _ctx: &mut Ctx) {}
 
     /// Executing devices (CPUs) return true and implement `run`.
     fn is_cpu(&self) -> bool {
@@ -748,6 +751,16 @@ impl<'a> Ctx<'a> {
         };
         self.flush_pending();
         v
+    }
+
+    /// Return from interrupt, passed to the device named by the CPU's `int_ack` parameter.
+    pub fn reti(&mut self, dev: Option<DevId>) {
+        let Some(dev) = dev else { return };
+        let devs = self.devs;
+        if let Ok(mut d) = devs[dev as usize].try_borrow_mut() {
+            d.reti(self);
+        }
+        self.flush_pending();
     }
 
     // ------------------------------------------------------------ outputs

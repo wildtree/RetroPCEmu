@@ -13,6 +13,9 @@ pub trait Z80Bus {
     fn input(&mut self, port: u16, cycles: u64) -> u8;
     fn output(&mut self, port: u16, v: u8, cycles: u64);
     fn int_ack(&mut self, cycles: u64) -> u8;
+    /// A RETI (ED 4D) was executed: the daisy chain's peripherals watch for it to
+    /// end the interrupt they are serving.
+    fn reti(&mut self) {}
     fn int_line(&self) -> bool;
     fn nmi_line(&self) -> bool;
     /// Stop executing once `cycles >= limit()`; re-read every instruction.
@@ -1015,6 +1018,9 @@ impl Z80 {
                     self.iff1 = self.iff2;
                     self.pc = self.pop(bus);
                     self.memptr = self.pc;
+                    if y == 1 {
+                        bus.reti();
+                    }
                 }
                 6 => {
                     self.cycles += 8;

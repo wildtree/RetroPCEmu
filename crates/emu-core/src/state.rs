@@ -41,14 +41,20 @@ pub struct StateIo {
     err: Option<String>,
     /// Things that loaded but did not quite fit (a device the machine no longer has).
     warnings: Vec<String>,
+    /// Loading: the end of the chunk being read. A field past it (one a newer
+    /// version added at the end of a device's state) keeps the value it has.
+    end: usize,
+    /// Loading: a field ran past the end of its chunk (everything after it in
+    /// the chunk is missing too).
+    short: bool,
 }
 
 impl StateIo {
     pub fn writer() -> StateIo {
-        StateIo { mode: Mode::Save, buf: vec![], pos: 0, err: None, warnings: vec![] }
+        StateIo { mode: Mode::Save, buf: vec![], pos: 0, err: None, warnings: vec![], end: usize::MAX, short: false }
     }
     pub fn reader(data: &[u8]) -> StateIo {
-        StateIo { mode: Mode::Load, buf: data.to_vec(), pos: 0, err: None, warnings: vec![] }
+        StateIo { mode: Mode::Load, buf: data.to_vec(), pos: 0, err: None, warnings: vec![], end: usize::MAX, short: false }
     }
     pub fn warn(&mut self, msg: impl Into<String>) {
         self.warnings.push(msg.into());
@@ -90,6 +96,12 @@ impl StateIo {
         self.buf.extend_from_slice(b);
     }
     fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.err.is_none() && (self.short || self.pos + n > self.end) && self.end <= self.buf.len() {
+            // past the end of the chunk: a field the snapshot is too old to have
+            self.pos = self.end;
+            self.short = true;
+            return None;
+        }
         if self.err.is_some() || self.pos + n > self.buf.len() {
             if self.err.is_none() {
                 self.err = Some(format!("state truncated (wanted {} bytes at {})", n, self.pos));
@@ -138,6 +150,9 @@ impl StateIo {
         } else {
             let mut n = 0u32;
             self.f(&mut n);
+            if self.short {
+                return;
+            }
             if let Some(s) = self.take(n as usize) {
                 *v = s.to_vec();
             }
@@ -167,7 +182,11 @@ impl StateIo {
                 self.fail(format!("chunk '{}' runs past the end of the state", n));
                 return;
             }
+            let outer = std::mem::replace(&mut self.end, end);
+            self.short = false;
             body(self);
+            self.end = outer;
+            self.short = false;
             // whatever the body read, carry on at the chunk's end
             self.pos = end;
         }
@@ -262,6 +281,9 @@ impl StateField for String {
         } else {
             let mut n = 0u32;
             s.f(&mut n);
+            if s.short {
+                return;
+            }
             if n > 1 << 24 {
                 s.fail("state: absurd string length");
                 return;
@@ -290,6 +312,9 @@ impl<T: StateField + Default> StateField for Vec<T> {
         } else {
             let mut n = 0u32;
             s.f(&mut n);
+            if s.short {
+                return;
+            }
             // a plausible length: the longest thing a device keeps is a disk track
             if n as usize > 1 << 26 {
                 s.fail("state: absurd vector length");
@@ -320,6 +345,9 @@ impl<T: StateField + Default> StateField for std::collections::VecDeque<T> {
         } else {
             let mut n = 0u32;
             s.f(&mut n);
+            if s.short {
+                return;
+            }
             if n as usize > 1 << 26 {
                 s.fail("state: absurd queue length");
                 return;
@@ -415,6 +443,29 @@ impl StateField for StateHeader {
 
 #[cfg(test)]
 mod tests {
+    /// A field a newer version added at the end of a device's state keeps its
+    /// value when an older snapshot, which lacks it, is loaded, and does not read
+    /// into the next chunk.
+    #[test]
+    fn fields_past_the_end_of_a_chunk_keep_their_values() {
+        let mut w = StateIo::writer();
+        w.chunk("old", |s| s.f(&mut 7u8));
+        w.chunk("next", |s| s.f(&mut 0x55u8));
+        let data = w.into_bytes();
+        let mut r = StateIo::reader(&data);
+        let (mut a, mut b, mut v, mut name) = (0u8, 0x1234u32, vec![1u8, 2], String::from("kept"));
+        r.chunk("old", |s| {
+            s.f(&mut a);
+            s.f(&mut b);
+            s.block(&mut v);
+            s.f(&mut name);
+        });
+        let mut next = 0u8;
+        r.chunk("next", |s| s.f(&mut next));
+        assert_eq!((a, b, v, name.as_str(), next), (7, 0x1234, vec![1, 2], "kept", 0x55));
+        assert!(r.error().is_none());
+    }
+
     use super::*;
 
     #[derive(Default)]
