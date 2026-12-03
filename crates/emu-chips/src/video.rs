@@ -623,19 +623,25 @@ impl Device for CharDisplay {
 /// Text screen of a NEC uPD3301 CRTC fed by DMA: each row is `width` characters
 /// followed by (position, attribute) pairs. Used by the PC-8001 and PC-8801 series.
 ///
+/// The pairs: column 0 always starts a run of columns and each position starts
+/// another; the positions are taken in ascending order and the attributes in the
+/// order they are written, the first attribute for the first run. So a row whose
+/// first position is not 0 has one run more than it has positions, and each
+/// attribute then reaches *up to* its own position (how N88-BASIC writes them);
+/// a row starting with position 0 has each attribute *from* its position (how
+/// N-BASIC writes them). Colour attributes and decorations change separately.
+/// (Real-machine experiments: <https://mydocuments.g2.xrea.com/html/p8/vraminfo.html>.)
+///
 /// params:  crtc, dmac (devices), dma_addr ("ch2.addr"), text_space, font (region) or
 ///          font_space (address space, so that [[map]] rules can swap glyphs, e.g. for
 ///          a PCG), font_offset, palette (8 colours),
-///          attr_semantics ("until" | "from"; default for attr_until),
 ///          gfx_region + gfx_planes (optional: monochrome graphics coloured by the text
 ///          attributes, as the PC-8801 shows 640x200 B&W graphics: each dot takes the
 ///          colour of the character cell it lies in)
 /// inputs:  cols80 (1 = 80 columns, 0 = 40 columns), text_on (default 1),
 ///          mono (1: every character in colour 7, whatever its attribute says —
 ///          the PC-8801's monochrome text screen, port 30h bit 1),
-///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n),
-///          attr_until (1: a (position, attribute) pair colours the columns *up to*
-///          position, as N88-BASIC uses it; 0: *from* position, as N-BASIC uses it)
+///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n)
 pub struct Upd3301Text {
     crtc: DevId,
     dmac: DevId,
@@ -646,7 +652,6 @@ pub struct Upd3301Text {
     font_off: usize,
     palette: DevId,
     cols80: SigId,
-    attr_until: SigId,
     frame: u64,
     gfx_region: Option<RegionId>,
     gfx_planes: Vec<usize>,
@@ -681,10 +686,6 @@ impl Upd3301Text {
             font_off: bc.int("font_offset", 0) as usize,
             palette: bc.device("palette")?.ok_or("upd3301_text: missing 'palette'")?,
             cols80: bc.input("cols80", 1),
-            attr_until: {
-                let d = (bc.str("attr_semantics").unwrap_or("until") == "until") as u32;
-                bc.input("attr_until", d)
-            },
             frame: 0,
             gfx_region: if bc.str("gfx_region").is_some() { Some(bc.region("gfx_region")?) } else { None },
             gfx_planes: bc.int_list("gfx_planes").iter().map(|v| *v as usize).collect(),
@@ -762,7 +763,6 @@ impl Device for Upd3301Text {
         let text_addr = ctx.query(self.dmac, &self.dma_key).unwrap_or(0) as u32;
         let pal = fetch_palette(ctx, self.palette);
         let cols80 = ctx.signal(self.cols80) != 0;
-        let attr_until = ctx.signal(self.attr_until) != 0;
         // a monochrome text screen ignores the colour the attributes ask for
         let mono = ctx.signal(self.mono) != 0;
         // uPD3301 attribute mode (AT1 AT0 SC): 0b010 transparent colour, 0b000 transparent
@@ -780,15 +780,19 @@ impl Device for Upd3301Text {
         for row in 0..rows {
             let base = text_addr + (row * stride) as u32;
             let mut state = cur;
-            let mut start = 0usize;
             if attr_mode != 1 {
+                // run starts: column 0, then the positions (one more run when the
+                // first position is not 0), in ascending order
+                let mut starts = [0usize; 21];
+                let mut vals = [0u8; 20];
+                let skip = (ctx.peek(self.text_space, base + width as u32) != 0) as usize;
                 for i in 0..attrs {
                     let raw = ctx.peek(self.text_space, base + (width + i * 2) as u32) as usize;
-                    let a = ctx.peek(self.text_space, base + (width + i * 2 + 1) as u32);
-                    let pos = if raw & 0x80 != 0 { width } else { raw.min(width) };
-                    if !attr_until {
-                        line_attr[start.min(pos)..pos].iter_mut().for_each(|c| *c = state);
-                    }
+                    vals[i] = ctx.peek(self.text_space, base + (width + i * 2 + 1) as u32);
+                    starts[i + skip] = if raw & 0x80 != 0 { width } else { raw.min(width) };
+                }
+                starts[..attrs + skip].sort_unstable();
+                for (k, &a) in vals[..attrs].iter().enumerate() {
                     if text_color && a & 0x08 != 0 {
                         state.color = a >> 5;
                         state.graph = a & 0x10 != 0;
@@ -802,15 +806,14 @@ impl Device for Upd3301Text {
                             state.graph = a & 0x80 != 0;
                         }
                     }
-                    if attr_until {
-                        line_attr[start.min(pos)..pos].iter_mut().for_each(|c| *c = state);
-                    }
-                    start = start.max(pos);
+                    // the last attribute runs to the end of the row
+                    let end = if k + 1 < attrs { starts[k + 1] } else { width };
+                    line_attr[starts[k].min(end)..end].iter_mut().for_each(|c| *c = state);
                 }
             } else {
                 state = PLAIN;
+                line_attr[..width].iter_mut().for_each(|c| *c = state);
             }
-            line_attr[start.min(width)..width].iter_mut().for_each(|c| *c = state);
             cur = line_attr[width - 1];
             // glyphs of this row: 8 lines per code
             let mut glyph = [[0u8; 8]; 256];

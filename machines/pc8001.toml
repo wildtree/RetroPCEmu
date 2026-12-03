@@ -285,7 +285,6 @@ dmac = "dmac"
 text_space = "main"
 font_space = "cgfont"      # character ROM, or PCG pattern RAM
 palette = "rgb8"
-attr_semantics = "from"
 inputs = { cols80 = "port30[0]" }
 
 [[device]]

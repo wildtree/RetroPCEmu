@@ -391,7 +391,6 @@ dmac = "dmac"
 text_space = "main"
 font_space = "cgfont"      # character ROM, or PCG pattern RAM
 palette = "rgb8"
-attr_semantics = "from"     # N80-BASIC's attribute pairs mark where an attribute starts
 # 640x200 graphics in attribute mode (port 31h bit 2 = 0) are drawn here, each dot in
 # the colour of the text attribute of its character cell (gfx640 below lays the
 # background)

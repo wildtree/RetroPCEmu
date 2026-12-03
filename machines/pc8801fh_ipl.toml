@@ -687,13 +687,11 @@ dmac = "dmac"
 text_space = "textdma"
 font_space = "cgfont"      # character ROM, or PCG pattern RAM
 palette = "textpal"
-# attribute pairs mean "up to this column" (N88), "from this column" when software
-# selects the N-BASIC mode (port 31h bit 2)
 # 640x200 monochrome graphics (port 31h: graphics on, colour off, 200 lines) are drawn
 # here, each dot in the colour of the text attribute of its character cell
 gfx_region = "gvram"
 gfx_planes = [0x0000, 0x4000, 0x8000]
-inputs = { cols80 = "port30[0]", mono = "port30[1]", attr_until = "!port31[2]", text_on = "!port53[0]", gfx_on = "port31[3] && !port31[4] && port31[0]", gfx_mask = "~(port53 >> 1) & 7" }
+inputs = { cols80 = "port30[0]", mono = "port30[1]", text_on = "!port53[0]", gfx_on = "port31[3] && !port31[4] && port31[0]", gfx_mask = "~(port53 >> 1) & 7" }
 
 [[device]]
 name = "gfx_color"   # 640x200, 8 colours, B/R/G planes

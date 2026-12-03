@@ -376,7 +376,7 @@ layers = [                      # 奥から手前へ
 | `palette` | 色表 | `entries`, `color` |
 | `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
 | `char_display` | キャラクタ画面。`font_planes` を書くとカラーの PCG (プレーン n が色番号の bit n、`transparent` の色番号 (0) は透明) | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette`, `font_planes`, `transparent` |
-| `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `attr_semantics`, `gfx_region`, `gfx_planes`; in: `cols80`, `attr_until`, `text_on`, `gfx_on`, `gfx_mask` |
+| `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `gfx_region`, `gfx_planes`; in: `cols80`, `mono`, `text_on`, `gfx_on`, `gfx_mask` |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
 | `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |
 | `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
