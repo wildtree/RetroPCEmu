@@ -8,7 +8,7 @@
 | NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 起動・入力・グラフィック・OPN 発音を確認。サウンドボード II (OPNA) を取り付けられる |
 | PC-8801FH-IPL | `machines/pc8801fh_ipl.toml` | PC-8801FH (V2) に内蔵の互換 ROM を載せたもの。NEC の ROM なしで、BASIC を使わないディスクのゲームを起動 (SHIBA JINTORI で確認) |
 | NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
-| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色) を確認 |
+| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色)、640x200 (白黒モード: 選択色の点 / アトリビュートモード: 文字のアトリビュートの色の点と選択色の背景) を確認。漢字 ROM ボード (PC-8001mkII-01、I/O E8h〜EBh) 付き |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
@@ -354,7 +354,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 
 PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
 中のフォント (1000h から) を使います。PC-8801 では漢字 ROM (kanji1.rom) が必須、PC-8001 / PC-8001mkII では
-font.rom があれば漢字 ROM はなくてもかまいません。
+font.rom があれば漢字 ROM はなくてもかまいません (PC-8001mkII では、kanji1.rom があれば漢字 ROM ボードとしても読めます)。
 
 ### PC-8801FH-IPL (互換 ROM)
 PC-8801FH と同じハードウェアを V2 モード固定で動かし、本体 ROM とディスクユニットの ROM には

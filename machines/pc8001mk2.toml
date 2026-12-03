@@ -330,6 +330,15 @@ rows = 15
 keymap = "pc8001_keymap.toml"
 io = { space = "main_io", base = 0x00, count = 16, dir = "r" }
 
+# Kanji ROM board PC-8001mkII-01: E8h/E9h take the address (low, high) and give the
+# font bytes (E8h the odd line, E9h the even line); EAh/EBh (read start/end) need
+# nothing here
+[[device]]
+name = "kanji1rom"
+type = "kanji_rom"
+region = "kanji1"
+io = { space = "main_io", base = 0xE8 }
+
 [[device]]
 name = "usart"
 type = "i8251"
@@ -383,7 +392,12 @@ text_space = "main"
 font_space = "cgfont"      # character ROM, or PCG pattern RAM
 palette = "rgb8"
 attr_semantics = "from"     # N80-BASIC's attribute pairs mark where an attribute starts
-inputs = { cols80 = "port30[0]" }
+# 640x200 graphics in attribute mode (port 31h bit 2 = 0) are drawn here, each dot in
+# the colour of the text attribute of its character cell (gfx640 below lays the
+# background)
+gfx_region = "gvram"
+gfx_planes = [0]
+inputs = { cols80 = "port30[0]", gfx_on = "port31[3] && !port31[4] && !port31[2] && !port53[1]" }
 
 [[device]]
 name = "gfx320"      # 320x200, 4 colours: 3 fixed + 1 chosen colour
@@ -399,7 +413,7 @@ palette = "rgb8"
 index = "i == 3 ? port31[7:5] : (i * 2) | port31[2]"
 
 [[device]]
-name = "gfx640"      # 640x200 monochrome
+name = "gfx640"      # 640x200, one plane
 type = "bitplane"
 region = "gvram"
 width = 640
@@ -407,7 +421,10 @@ height = 200
 stride = 80
 planes = [0]
 palette = "rgb8"
-index = "i ? 7 : 0"
+# port 31h bit 2 = 1 (monochrome): dots in the colour of bits 7-5 on black;
+# bit 2 = 0 (attribute colour): the background in the colour of bits 7-5, the dots
+# drawn over it by the text layer in their cells' colours
+index = "port31[2] ? (i ? port31[7:5] : 0) : (i ? 0 : port31[7:5])"
 
 [[device]]
 name = "screen"
