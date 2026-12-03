@@ -133,6 +133,12 @@ pub const PAD_RIGHT: u32 = 1 << 3;
 /// Button n (0-based) is `PAD_B0 << n`.
 pub const PAD_B0: u32 = 1 << 4;
 pub const PAD_BUTTONS: usize = 8;
+pub const PAD_SELECT: u32 = PAD_B0 << 6;
+pub const PAD_START: u32 = PAD_B0 << 7;
+/// The keys SELECT and START press on a joystick port that has no such buttons
+/// (most machines'): ESC, and P for a pause.
+pub const PAD_SELECT_KEY: &str = "Escape";
+pub const PAD_START_KEY: &str = "KeyP";
 
 /// A rendered screen. Pixels are 0x00RRGGBB.
 #[derive(Clone, Default)]

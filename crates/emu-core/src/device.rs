@@ -214,6 +214,11 @@ pub struct World {
     pub char_input: bool,
     /// Number of emulated joystick ports (devices taking `pad_event`).
     pub joysticks: u32,
+    /// Host pads whose joystick port reads SELECT and START itself; on the
+    /// others they press keys instead (`host::PAD_SELECT_KEY`, `PAD_START_KEY`).
+    pub pad_select_start: Vec<u32>,
+    /// The last state `Machine::pad` passed on, by host pad.
+    pub pad_last: Vec<u32>,
     /// Gamepad-to-keyboard choices of the definition.
     pub gamepad_keys: Vec<crate::config::GamepadCfg>,
     /// On-screen keyboard of the definition, if it has one.

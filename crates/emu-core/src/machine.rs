@@ -240,6 +240,22 @@ impl Machine {
             }
         }
         ctx.flush_pending();
+        // SELECT and START on a joystick port that has no such buttons: keys
+        if done && !self.w.pad_select_start.contains(&pad) {
+            let i = pad as usize;
+            if self.w.pad_last.len() <= i {
+                self.w.pad_last.resize(i + 1, 0);
+            }
+            let old = std::mem::replace(&mut self.w.pad_last[i], state);
+            use crate::host::{key_code, PAD_SELECT, PAD_SELECT_KEY, PAD_START, PAD_START_KEY};
+            for (bit, key) in [(PAD_SELECT, PAD_SELECT_KEY), (PAD_START, PAD_START_KEY)] {
+                if (old ^ state) & bit != 0 {
+                    if let Some(k) = key_code(key) {
+                        self.key_event(k, state & bit != 0);
+                    }
+                }
+            }
+        }
         done
     }
 

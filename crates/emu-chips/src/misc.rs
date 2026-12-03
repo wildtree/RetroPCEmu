@@ -567,7 +567,9 @@ impl Device for I8251 {
 /// joystick (a PSG I/O port, a PPI...) with expressions, e.g. active-low 4 bits:
 /// `porta = "~joy & 0x0F"`.
 ///
-/// params:  pad (host gamepad number, 0 = first)
+/// params:  pad (host gamepad number, 0 = first), select_start (false: the port has
+///          no SELECT / START, so those buttons press ESC and P on the keyboard;
+///          true: they are in `state` for the machine to read)
 /// outputs: state: bit 0 up, 1 down, 2 left, 3 right, 4.. buttons A, B, X, Y, L, R,
 ///          Select, Start (1 = pressed)
 pub struct Joystick {
@@ -578,7 +580,11 @@ pub struct Joystick {
 impl Joystick {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         bc.w.joysticks += 1;
-        Ok(Joystick { pad: bc.int("pad", 0) as u32, out: bc.output("state") })
+        let pad = bc.int("pad", 0) as u32;
+        if bc.bool("select_start", false) {
+            bc.w.pad_select_start.push(pad);
+        }
+        Ok(Joystick { pad, out: bc.output("state") })
     }
 }
 

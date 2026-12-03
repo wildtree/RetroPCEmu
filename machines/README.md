@@ -364,7 +364,7 @@ layers = [                      # 奥から手前へ
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |
 | `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`; out: `cols` |
-| `joystick` | ホストのゲームパッド | `pad` (何台目か); out: `state` (bit0 上, 1 下, 2 左, 3 右, 4〜 ボタン A B X Y L R Select Start) |
+| `joystick` | ホストのゲームパッド | `pad` (何台目か), `select_start` (既定 false: その端子に SELECT / START はなく、押すとキーボードの ESC と P になる。true: `state` に入れて機種側で読む); out: `state` (bit0 上, 1 下, 2 左, 3 右, 4〜 ボタン A B X Y L R Select Start) |
 | `pcg8100` | PCG-8100/8200/8800 の文字パターン RAM | `font`, `cg_space`; in: `chars256`; out: `ctrl` |
 | `p6_sub` | PC-6001 のサブ CPU (キーボード・カセット) と割り込み・タイマー | `keymap`, `sr` (1: mkIISR / 6601SR の割り込み。レジスタ 4-11 がベクタ B8h〜BFh、12 が FAh (マスク)、13 が FBh (ベクタ選択))、`cpu_hz` (SR のタイマー: SR モードで 56 クロック、互換モードで 1792 クロック x (`timer_div` + 1)); in: `sr_mode` (SR モード中 1), `vrtc` (立ち上がりで VRTC 割り込み、ベクタ 22h), `timer_on`, `timer_div`, `timer_vector`, `timer_mask`, `motor`; out: `int`, `pc` |
 | `p6_video` | PC-6001mkII の画面 (互換モードと mkII モード。PC-6001 では `c1 = 2` で互換モード固定) | `ram`, `font`, `vdg` (1: PC-6001 の MC6847 の色。テキストは暗い緑の地に明るい緑、グラフィックでは周辺も緑 / バフ); in: `base`, `c0`, `c1` |

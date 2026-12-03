@@ -529,3 +529,19 @@ fn the_ten_key_1235_assignment_reaches_the_keyboard() {
         assert_eq!(m.io_read("main_io", 0x00), Some(0xFF));
     }
 }
+
+/// The PC-8801's joystick port has no SELECT / START: on a gamepad (the
+/// on-screen one too) they press ESC and P, and the joystick sees only the rest.
+#[test]
+fn select_and_start_press_esc_and_p_on_a_joystick_without_them() {
+    use emu_core::host::{PAD_B0, PAD_SELECT, PAD_START};
+    let mut m = machine();
+    let row = |m: &mut Machine, r: u32| m.io_read("main_io", r).unwrap();
+    m.pad(0, PAD_SELECT);
+    assert_eq!(row(&mut m, 0x09) & 0x80, 0, "SELECT holds ESC (row 9 bit 7)");
+    m.pad(0, PAD_SELECT | PAD_START | PAD_B0);
+    assert_eq!((row(&mut m, 0x09) & 0x80, row(&mut m, 0x04) & 0x01), (0, 0), "START holds P (row 4 bit 0)");
+    m.pad(0, PAD_B0);
+    assert_eq!((row(&mut m, 0x09) & 0x80, row(&mut m, 0x04) & 0x01), (0x80, 0x01), "both let go");
+    m.pad(0, 0);
+}
