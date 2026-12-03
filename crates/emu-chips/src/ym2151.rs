@@ -102,6 +102,11 @@ pub struct Ym2151 {
     /// busy (status bit 7) until then
     busy_end: Time,
     volume: f32,
+    /// for the debug view: each channel's last key on / off write (value, when),
+    /// data writes while busy, and how far the chip has run
+    keys: [Option<(u8, Time)>; 8],
+    busy_writes: u32,
+    now: Time,
 }
 
 /// Chip clocks the chip is busy after a data write.
@@ -135,6 +140,9 @@ impl Ym2151 {
             status: 0,
             busy_end: 0,
             volume: bc.float("fm_volume", 1.0) as f32,
+            keys: [None; 8],
+            busy_writes: 0,
+            now: 0,
         })
     }
 
@@ -269,6 +277,7 @@ impl Ym2151 {
     }
 
     fn render(&mut self, until: Time, ctx: &mut Ctx) {
+        self.now = self.now.max(until);
         let n = ctx.stream_due(self.stream, until);
         for _ in 0..n {
             self.eg_timer += 1;
@@ -335,6 +344,7 @@ impl Ym2151 {
             }
             0x08 => {
                 let c = (v & 7) as usize;
+                self.keys[c] = Some((v, ctx.now()));
                 for i in 0..4 {
                     let op = &mut self.ch[c].op[i];
                     if v & (8 << i) != 0 {
@@ -454,6 +464,8 @@ impl Device for Ym2151 {
         }
         self.status = 0;
         self.busy_end = 0;
+        self.keys = [None; 8];
+        self.busy_writes = 0;
         self.lfo_counter = 0;
         ctx.cancel(self.id, EV_TA);
         ctx.cancel(self.id, EV_TB);
@@ -477,6 +489,9 @@ impl Device for Ym2151 {
             self.addr = v;
         } else {
             let now = ctx.now();
+            if now < self.busy_end {
+                self.busy_writes = self.busy_writes.saturating_add(1);
+            }
             self.render(now, ctx);
             self.write_reg(self.addr, v, ctx);
             self.busy_end = now + ctx.clock_freq(self.clock).cycles_to_time(BUSY_CLOCKS);
@@ -529,7 +544,62 @@ impl Device for Ym2151 {
         Some(self.ch.get(c)?.op.get(i)?.inc as i64)
     }
     fn debug_state(&self) -> String {
-        format!("addr={:02X} status={:02X} r14={:02X}", self.addr, self.status, self.regs[0x14])
+        let ms = |t: Time| format!("{}.{:03}ms", t / emu_core::MS, t % emu_core::MS / emu_core::US);
+        let mut out = format!(
+            "addr={:02X} status={:02X} r14={:02X}\nnow {}, writes while busy {}",
+            self.addr,
+            self.status,
+            self.regs[0x14],
+            ms(self.now),
+            self.busy_writes
+        );
+        // operators in algorithm order (M1, C1, M2, C2); the carriers of each algorithm
+        const NAME: [&str; 4] = ["M1", "C1", "M2", "C2"];
+        const CARRIER: [u8; 8] = [1, 1, 1, 1, 5, 7, 7, 15];
+        for (c, ch) in self.ch.iter().enumerate() {
+            let key = match self.keys[c] {
+                Some((v, t)) => format!("key {:02X} at {}", v, ms(t)),
+                None => "no key write".into(),
+            };
+            let quiet = ch.op.iter().all(|o| !o.key && o.env >= 1023);
+            out += &format!(
+                "\nch{} KC {:02X} AL {} FB {} {}{} | {}{}",
+                c,
+                ch.kc,
+                ch.alg,
+                ch.fb,
+                if ch.left { "L" } else { "-" },
+                if ch.right { "R" } else { "-" },
+                key,
+                if quiet { " | silent" } else { "" }
+            );
+            if quiet {
+                continue;
+            }
+            for (i, o) in ch.op.iter().enumerate() {
+                let eg = match o.eg {
+                    Eg::Attack => "att",
+                    Eg::Decay => "dec",
+                    Eg::Sustain => "sus",
+                    Eg::Release => "rel",
+                };
+                out += &format!(
+                    "\n  {}{} {} {} env {:4} TL {:02X} AR {:2} DR {:2} SR {:2} SL {:2} RR {:2}",
+                    NAME[i],
+                    if CARRIER[ch.alg as usize & 7] >> (3 - i) & 1 != 0 { "*" } else { " " },
+                    if o.key { "on " } else { "off" },
+                    eg,
+                    o.env,
+                    o.tl,
+                    o.ar,
+                    o.dr,
+                    o.sr,
+                    o.sl,
+                    o.rr
+                );
+            }
+        }
+        out
     }
 
     fn state(&mut self, s: &mut StateIo) {
