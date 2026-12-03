@@ -750,3 +750,52 @@ fn a_sector_write_nobody_feeds_still_ends() {
     want.resize(256, 0);
     assert_eq!((got, st.map(|s| s & 0x1C)), (want, Some(0)));
 }
+
+/// Sectors the D88 records as unreadable (its status byte: the PC-98 BIOS's
+/// result codes) read the way the chip would meet them: a copy protection asks
+/// for one and expects it to fail.
+#[test]
+fn sectors_the_image_marks_unreadable_fail_as_on_the_disk() {
+    let lim = 2 * emu_core::SEC; // Record Not Found takes five turns of the disk
+    // no data mark: the ID is there, the data is not
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xF0, vec![0x11; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got.len(), st.map(|s| s & 0x18)), (0, Some(0x10)), "no data mark: Record Not Found");
+    // the ID's CRC is bad: never matched, so not found, with the CRC error seen
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xA0, vec![0x22; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got.len(), st.map(|s| s & 0x18)), (0, Some(0x18)), "bad ID CRC: Record Not Found and CRC error");
+    // no address mark at all: the sector is not there for the chip
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xE0, vec![0x33; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got.len(), st.map(|s| s & 0x18)), (0, Some(0x10)), "no address mark: Record Not Found");
+    // a data CRC error still reads, and says so at the end
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xB0, vec![0x44; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got, st.map(|s| s & 0x18)), (vec![0x44; 256], Some(0x08)));
+    // two sectors with the same ID: the readable one is the one read
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xA0, vec![0x55; 256]), (1, 1, 0, vec![0x66; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got, st.map(|s| s & 0x18)), (vec![0x66; 256], Some(0)));
+    // a write lays down its own data mark, so a sector without one takes it
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0xF0, vec![0x11; 256])]));
+    let (_, st) = fdc_command(&mut m, 0xA0, 256, lim);
+    assert_eq!(st.map(|s| s & 0x1C), Some(0));
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+    assert_eq!((got, st.map(|s| s & 0x18)), (vec![0xAA; 256], Some(0)));
+}
+
+/// Read Address passes over a sector without an address mark, and reports the
+/// CRC error of an ID whose CRC is bad.
+#[test]
+fn read_address_meets_the_ids_that_are_there() {
+    let lim = 2 * emu_core::SEC;
+    let mut m = fdc_with(d88_track0(&[(7, 1, 0xE0, vec![0; 256]), (9, 1, 0, vec![0; 256])]));
+    for _ in 0..3 {
+        let (id, st) = fdc_command(&mut m, 0xC0, 6, lim);
+        assert_eq!((id[2], st.map(|s| s & 0x18)), (9, Some(0)), "only sector 9 has an ID");
+    }
+    let mut m = fdc_with(d88_track0(&[(5, 1, 0xA0, vec![0; 256])]));
+    let (id, st) = fdc_command(&mut m, 0xC0, 6, lim);
+    assert_eq!((id[2], st.map(|s| s & 0x18)), (5, Some(0x08)), "the ID is read, with its CRC error");
+}

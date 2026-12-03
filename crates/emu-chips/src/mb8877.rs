@@ -59,6 +59,24 @@ const SEARCH: Time = 500 * US;
 /// Bytes of a 2D / 2DD MFM track (what write track takes before the index comes round).
 const TRACK_BYTES: usize = 6250;
 
+/// What a D88 records about a sector that did not read cleanly (its status
+/// byte holds the PC-98 BIOS's result codes).
+fn no_id(s: &Sector) -> bool {
+    s.status & 0xF0 == 0xE0 // no address mark: the chip never sees the ID
+}
+fn id_crc(s: &Sector) -> bool {
+    s.status & 0xF0 == 0xA0 // the ID is there, its CRC is bad
+}
+fn data_crc(s: &Sector) -> bool {
+    s.status & 0xF0 == 0xB0 // the data is there, its CRC is bad
+}
+fn no_data(s: &Sector) -> bool {
+    s.status & 0xF0 == 0xF0 // the ID is there, no data mark follows it
+}
+
+/// How many commands the debug view keeps.
+const LOG_LEN: usize = 16;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
     None,
@@ -141,6 +159,8 @@ pub struct Mb8877 {
     pos: usize,
     /// sector being written (index in the track)
     target: Option<usize>,
+    /// the last commands and what they ended with, for the debug view
+    log: std::collections::VecDeque<String>,
 }
 
 impl Mb8877 {
@@ -171,7 +191,34 @@ impl Mb8877 {
             buf: vec![],
             pos: 0,
             target: None,
+            log: Default::default(),
         })
+    }
+
+    /// Note a command for the debug view (its result is filled in by `finish`).
+    fn note(&mut self, v: u8, ctx: &Ctx) {
+        let name = match v >> 4 {
+            0x0 => "RESTORE",
+            0x1 => "SEEK",
+            0x2 | 0x3 => "STEP",
+            0x4 | 0x5 => "STEP-IN",
+            0x6 | 0x7 => "STEP-OUT",
+            0x8 | 0x9 => "READ",
+            0xA | 0xB => "WRITE",
+            0xC => "READ-ADR",
+            0xD => "FORCE-INT",
+            0xE => "READ-TRK",
+            _ => "WRITE-TRK",
+        };
+        let sel = self.sel(ctx);
+        let disk = self.drives[sel].cur;
+        if self.log.len() == LOG_LEN {
+            self.log.pop_front();
+        }
+        self.log.push_back(format!(
+            "{:02X} {:<9} drive {} disk {} cyl {:2} side {} | T {:02X} S {:02X} D {:02X} ->",
+            v, name, sel, disk, self.drives[sel].cyl, self.side(ctx), self.track, self.sector, self.data
+        ));
     }
 
     fn sel(&self, ctx: &Ctx) -> usize {
@@ -199,6 +246,16 @@ impl Mb8877 {
     /// End the command: not busy, interrupt request.
     fn finish(&mut self, extra: u8, ctx: &mut Ctx) {
         self.status = (self.status | extra) & !ST_BUSY;
+        // the bytes moved, for the commands that move any
+        let result = match self.cmd {
+            Cmd::Type1 | Cmd::None => format!(" {:02X}", self.status),
+            _ => format!(" {:02X} ({} bytes)", self.status, self.pos),
+        };
+        if let Some(l) = self.log.back_mut() {
+            if l.ends_with("->") {
+                l.push_str(&result);
+            }
+        }
         self.set_drq(false, ctx);
         ctx.cancel(self.id, EV_SEARCH);
         ctx.cancel(self.id, EV_BYTE);
@@ -222,11 +279,33 @@ impl Mb8877 {
     }
 
     fn find(&self, ctx: &Ctx) -> Option<usize> {
+        self.find_sector(ctx).ok()
+    }
+
+    /// The sector the track and sector registers name, as the chip finds it
+    /// going round the track: one without an address mark is not there, one
+    /// whose ID has a bad CRC never matches, and one without a data mark has
+    /// nothing to read (a write lays down its own mark, so it may use it). With
+    /// none, whether an ID with a CRC error went by (Err(true)).
+    fn find_sector(&self, ctx: &Ctx) -> Result<usize, bool> {
         let side_check = self.command & 0x02 != 0;
         let want_h = (self.command >> 3) & 1;
-        self.sectors(ctx, &self.drives)?
-            .iter()
-            .position(|s| s.c == self.track && s.r == self.sector && (!side_check || s.h & 1 == want_h))
+        let write = self.cmd == Cmd::Write;
+        let mut crc = false;
+        for (i, s) in self.sectors(ctx, &self.drives).unwrap_or(&[]).iter().enumerate() {
+            if s.c != self.track || s.r != self.sector || (side_check && s.h & 1 != want_h) || no_id(s) {
+                continue;
+            }
+            if id_crc(s) {
+                crc = true;
+                continue;
+            }
+            if no_data(s) && !write {
+                continue;
+            }
+            return Ok(i);
+        }
+        Err(crc)
     }
 
     fn command(&mut self, v: u8, ctx: &mut Ctx) {
@@ -248,6 +327,7 @@ impl Mb8877 {
             self.status &= !ST_BUSY;
             self.set_drq(false, ctx);
             self.command = v;
+            self.note(v, ctx);
             ctx.set_signal(self.out_intrq, (v & 0x0F != 0) as u32);
             return;
         }
@@ -255,6 +335,7 @@ impl Mb8877 {
             return;
         }
         self.command = v;
+        self.note(v, ctx);
         ctx.set_signal(self.out_intrq, 0);
         self.set_drq(false, ctx);
         let sel = self.sel(ctx);
@@ -342,9 +423,15 @@ impl Mb8877 {
         }
         let sel = self.sel(ctx);
         match self.cmd {
-            Cmd::Read | Cmd::Write => match self.find(ctx) {
-                None => ctx.schedule_in(self.id, EV_RNF, 5 * REV),
-                Some(i) => {
+            Cmd::Read | Cmd::Write => match self.find_sector(ctx) {
+                Err(crc) => {
+                    // five turns of the disk, an ID with a bad CRC among what went by
+                    if crc {
+                        self.status |= ST_CRC;
+                    }
+                    ctx.schedule_in(self.id, EV_RNF, 5 * REV)
+                }
+                Ok(i) => {
                     let s = &self.sectors(ctx, &self.drives).unwrap()[i];
                     let len = Self::field_len(s);
                     if self.cmd == Cmd::Read {
@@ -370,16 +457,23 @@ impl Mb8877 {
             },
             Cmd::ReadAddress => {
                 let next = self.drives[sel].next_id;
-                let Some(secs) = self.sectors(ctx, &self.drives).filter(|s| !s.is_empty()) else {
+                // the next ID to come under the head (one without an address mark
+                // never does)
+                let secs = self.sectors(ctx, &self.drives).unwrap_or(&[]);
+                let n = secs.len();
+                let Some(i) = (0..n).map(|k| (next + k) % n.max(1)).find(|&i| !no_id(&secs[i])) else {
                     ctx.schedule_in(self.id, EV_RNF, 5 * REV);
                     return;
                 };
-                let s = &secs[next % secs.len()];
+                let s = &secs[i];
                 self.buf = vec![s.c, s.h, s.r, s.n, 0, 0];
-                let crc = crc16(&[0xA1, 0xA1, 0xA1, 0xFE, s.c, s.h, s.r, s.n]);
+                let mut crc = crc16(&[0xA1, 0xA1, 0xA1, 0xFE, s.c, s.h, s.r, s.n]);
+                if id_crc(s) {
+                    crc ^= 0xFFFF; // what the disk holds does not match
+                }
                 self.buf[4] = (crc >> 8) as u8;
                 self.buf[5] = crc as u8;
-                self.drives[sel].next_id = next.wrapping_add(1);
+                self.drives[sel].next_id = i.wrapping_add(1);
                 self.pos = 0;
                 ctx.schedule_in(self.id, EV_BYTE, BYTE_TIME);
             }
@@ -471,7 +565,7 @@ impl Mb8877 {
                     let s = &self.sectors(ctx, &self.drives).unwrap()[i];
                     // the two bytes after the field are the CRC only when the
                     // sector really is as long as its N says
-                    if s.status & 0xF0 == 0xB0 || s.status & 0xF0 == 0xA0 || s.data.len() != Self::field_len(s) {
+                    if data_crc(s) || s.data.len() != Self::field_len(s) {
                         extra |= ST_CRC;
                     }
                 }
@@ -489,7 +583,13 @@ impl Mb8877 {
                     }
                 }
             }
-            Cmd::ReadAddress => self.sector = self.buf[0],
+            Cmd::ReadAddress => {
+                self.sector = self.buf[0];
+                let crc = crc16(&[0xA1, 0xA1, 0xA1, 0xFE, self.buf[0], self.buf[1], self.buf[2], self.buf[3]]);
+                if self.buf[4..6] != [(crc >> 8) as u8, crc as u8] {
+                    extra |= ST_CRC;
+                }
+            }
             _ => {}
         }
         self.drives[sel].activity += 1;
@@ -733,7 +833,7 @@ impl Device for Mb8877 {
             self.drives.iter().map(|d| d.cyl).collect::<Vec<_>>(),
             self.pos,
             self.buf.len()
-        )
+        ) + &self.log.iter().rev().map(|l| format!("\n  {}", l)).collect::<String>()
     }
 
     fn state(&mut self, s: &mut StateIo) {
@@ -773,20 +873,28 @@ fn raw_track(secs: &[Sector]) -> Vec<u8> {
     out.extend([0xC2, 0xC2, 0xC2, 0xFC]);
     out.extend([0x4E; 50]);
     for s in secs {
+        // an ID (unless the sector has no address mark), its CRC bad if the image says so
         out.extend([0; 12]);
         let id = [0xA1, 0xA1, 0xA1, 0xFE, s.c, s.h, s.r, s.n];
-        out.extend(id);
-        let crc = crc16(&id);
-        out.extend([(crc >> 8) as u8, crc as u8]);
+        if no_id(s) {
+            out.extend([0x4E; 10]);
+        } else {
+            out.extend(id);
+            let crc = crc16(&id) ^ if id_crc(s) { 0xFFFF } else { 0 };
+            out.extend([(crc >> 8) as u8, crc as u8]);
+        }
         out.extend([0x4E; 22]);
-        out.extend([0; 12]);
-        let mark = [0xA1, 0xA1, 0xA1, if s.deleted { 0xF8 } else { 0xFB }];
-        out.extend(mark);
-        out.extend(&s.data);
-        let mut all = mark.to_vec();
-        all.extend(&s.data);
-        let crc = crc16(&all);
-        out.extend([(crc >> 8) as u8, crc as u8]);
+        // the data field, unless it has no mark
+        if !no_data(s) {
+            out.extend([0; 12]);
+            let mark = [0xA1, 0xA1, 0xA1, if s.deleted { 0xF8 } else { 0xFB }];
+            out.extend(mark);
+            out.extend(&s.data);
+            let mut all = mark.to_vec();
+            all.extend(&s.data);
+            let crc = crc16(&all) ^ if data_crc(s) { 0xFFFF } else { 0 };
+            out.extend([(crc >> 8) as u8, crc as u8]);
+        }
         out.extend([0x4E; 54]);
     }
     out.resize(out.len().max(TRACK_BYTES), 0x4E);
