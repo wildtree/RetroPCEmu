@@ -799,3 +799,20 @@ fn read_address_meets_the_ids_that_are_there() {
     let (id, st) = fdc_command(&mut m, 0xC0, 6, lim);
     assert_eq!((id[2], st.map(|s| s & 0x18)), (5, Some(0x08)), "the ID is read, with its CRC error");
 }
+
+/// Two sectors with the same ID (a copy protection): which one a read finds
+/// depends on where the disk has turned to, as on the drive, so reading the
+/// sector again and again meets both.
+#[test]
+fn sectors_with_the_same_id_are_met_as_the_disk_turns() {
+    let lim = 2 * emu_core::SEC;
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0, vec![0x11; 256]), (2, 1, 0, vec![0x22; 256]), (1, 1, 0, vec![0x33; 256])]));
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..40 {
+        let (got, st) = fdc_command(&mut m, 0x80, 1000, lim);
+        assert_eq!(st.map(|s| s & 0x1C), Some(0));
+        seen.insert(got[0]);
+        m.run_for((7 + i % 5) * MS);
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![0x11, 0x33]);
+}

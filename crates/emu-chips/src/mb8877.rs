@@ -4,8 +4,10 @@
 //!
 //! Commands: restore, seek, step / step in / step out (with verify), read sector,
 //! write sector (single and multiple), read address, read track, write track
-//! (formatting) and force interrupt. Data moves one byte per DRQ; the next byte
-//! waits for the CPU (no lost data).
+//! (formatting) and force interrupt. Data moves one byte per DRQ; a byte nobody
+//! takes in time is lost (LOST DATA) and the command goes on to the end of the field.
+//! Of two sectors with the same ID, the one the head meets first (from where the
+//! disk has turned to) is the one found.
 //!
 //! regs:    0 = command (w) / status (r), 1 = track, 2 = sector, 3 = data
 //! inputs:  drive (selected drive number), side (head), motor (drive motor on),
@@ -76,6 +78,24 @@ fn no_data(s: &Sector) -> bool {
 
 /// How many commands the debug view keeps.
 const LOG_LEN: usize = 16;
+
+/// Where each sector's ID comes under the head, in bytes from the index hole:
+/// the layout read track gives the track (squeezed into one turn if the image
+/// holds more than fits).
+fn id_positions(secs: &[Sector]) -> Vec<usize> {
+    let mut at = 80 + 12 + 4 + 50;
+    let mut out = Vec::with_capacity(secs.len());
+    for s in secs {
+        out.push(at);
+        at += 12 + 10 + 22 + if no_data(s) { 0 } else { 12 + 4 + s.data.len() + 2 } + 54;
+    }
+    if at > TRACK_BYTES {
+        for p in &mut out {
+            *p = *p * TRACK_BYTES / at;
+        }
+    }
+    out
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
@@ -157,10 +177,14 @@ pub struct Mb8877 {
     // transfer
     buf: Vec<u8>,
     pos: usize,
-    /// sector being written (index in the track)
+    /// sector being read or written (index in the track)
     target: Option<usize>,
     /// the last commands and what they ended with, for the debug view
     log: std::collections::VecDeque<String>,
+    /// bytes of the field the CPU (or DMA) took or gave, for the debug view
+    taken: usize,
+    /// the track the last read or write went to (drive, track index), for the debug view
+    seen: Option<(usize, usize)>,
 }
 
 impl Mb8877 {
@@ -192,7 +216,30 @@ impl Mb8877 {
             pos: 0,
             target: None,
             log: Default::default(),
+            taken: 0,
+            seen: None,
         })
+    }
+
+    /// The sectors of the track the last read or write went to, as the image
+    /// holds them, for the debug view.
+    fn seen_track(&self) -> String {
+        let Some((d, t)) = self.seen else { return String::new() };
+        let Some(tr) = self.drives[d].disk().and_then(|k| k.tracks.get(t)) else { return String::new() };
+        let mut out = format!("\ndrive {} cyl {} side {}: {} sectors", d, t / 2, t % 2, tr.sectors.len());
+        for s in &tr.sectors {
+            out += &format!(
+                "\n  C {:02X} H {:02X} R {:02X} N {:02X} {:4} bytes{}{}",
+                s.c,
+                s.h,
+                s.r,
+                s.n,
+                s.data.len(),
+                if s.deleted { " deleted" } else { "" },
+                if s.status != 0 { format!(" status {:02X}", s.status) } else { String::new() }
+            );
+        }
+        out
     }
 
     /// Note a command for the debug view (its result is filled in by `finish`).
@@ -249,7 +296,7 @@ impl Mb8877 {
         // the bytes moved, for the commands that move any
         let result = match self.cmd {
             Cmd::Type1 | Cmd::None => format!(" {:02X}", self.status),
-            _ => format!(" {:02X} ({} bytes)", self.status, self.pos),
+            _ => format!(" {:02X} ({}/{} bytes taken)", self.status, self.taken, self.buf.len()),
         };
         if let Some(l) = self.log.back_mut() {
             if l.ends_with("->") {
@@ -278,12 +325,9 @@ impl Mb8877 {
         d.disk()?.tracks.get(t).map(|t| t.sectors.as_slice())
     }
 
-    fn find(&self, ctx: &Ctx) -> Option<usize> {
-        self.find_sector(ctx).ok()
-    }
-
     /// The sector the track and sector registers name, as the chip finds it
-    /// going round the track: one without an address mark is not there, one
+    /// going round the track from where the head is now (of two with the same ID,
+    /// the one that comes first): one without an address mark is not there, one
     /// whose ID has a bad CRC never matches, and one without a data mark has
     /// nothing to read (a write lays down its own mark, so it may use it). With
     /// none, whether an ID with a CRC error went by (Err(true)).
@@ -292,7 +336,11 @@ impl Mb8877 {
         let want_h = (self.command >> 3) & 1;
         let write = self.cmd == Cmd::Write;
         let mut crc = false;
-        for (i, s) in self.sectors(ctx, &self.drives).unwrap_or(&[]).iter().enumerate() {
+        let secs = self.sectors(ctx, &self.drives).unwrap_or(&[]);
+        let head = ((ctx.now() % REV) / BYTE_TIME) as usize;
+        let first = id_positions(secs).iter().position(|&p| p >= head).unwrap_or(0);
+        for i in (0..secs.len()).map(|k| (first + k) % secs.len()) {
+            let s = &secs[i];
             if s.c != self.track || s.r != self.sector || (side_check && s.h & 1 != want_h) || no_id(s) {
                 continue;
             }
@@ -434,6 +482,9 @@ impl Mb8877 {
                 Ok(i) => {
                     let s = &self.sectors(ctx, &self.drives).unwrap()[i];
                     let len = Self::field_len(s);
+                    self.target = Some(i);
+                    self.taken = 0;
+                    self.seen = Some((sel, self.drives[sel].cyl as usize * 2 + self.side(ctx)));
                     if self.cmd == Cmd::Read {
                         // A sector stored longer than its N says is cut there; one
                         // stored shorter goes on into what follows it on the disk:
@@ -449,7 +500,6 @@ impl Mb8877 {
                         }
                     } else {
                         self.buf = vec![0; len];
-                        self.target = Some(i);
                     }
                     self.pos = 0;
                     ctx.schedule_in(self.id, EV_BYTE, BYTE_TIME);
@@ -537,6 +587,7 @@ impl Mb8877 {
         }
         ctx.cancel(self.id, EV_LOST);
         self.set_drq(false, ctx);
+        self.taken += 1;
         match self.cmd {
             Cmd::Write => {
                 if let Some(b) = self.buf.get_mut(self.pos) {
@@ -561,8 +612,7 @@ impl Mb8877 {
         let mut extra = 0;
         match self.cmd {
             Cmd::Read => {
-                if let Some(i) = self.find(ctx) {
-                    let s = &self.sectors(ctx, &self.drives).unwrap()[i];
+                if let Some(s) = self.target.and_then(|i| self.sectors(ctx, &self.drives)?.get(i)) {
                     // the two bytes after the field are the CRC only when the
                     // sector really is as long as its N says
                     if data_crc(s) || s.data.len() != Self::field_len(s) {
@@ -834,6 +884,7 @@ impl Device for Mb8877 {
             self.pos,
             self.buf.len()
         ) + &self.log.iter().rev().map(|l| format!("\n  {}", l)).collect::<String>()
+            + &self.seen_track()
     }
 
     fn state(&mut self, s: &mut StateIo) {
