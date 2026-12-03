@@ -24,7 +24,7 @@ up = "ArrowUp"
 down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "Enter"]
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 [clock.cpu]
 hz = 3546894          # 17.73447 MHz / 5

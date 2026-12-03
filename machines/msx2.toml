@@ -31,7 +31,7 @@ up = "ArrowUp"
 down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
-buttons = ["Space", "KeyM", "KeyN", "Enter", "ShiftLeft", "Escape", "F5", "Enter"]
+buttons = ["Space", "KeyM", "KeyN", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 [[switch]]
 name = "ram"

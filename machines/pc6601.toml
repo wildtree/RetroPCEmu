@@ -38,7 +38,7 @@ up = "ArrowUp"
 down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
-buttons = ["Space", "ShiftLeft", "KeyZ", "Enter", "Pause", "Escape", "Pause", "Enter"]
+buttons = ["Space", "ShiftLeft", "KeyZ", "Enter", "Pause", "Escape", "Escape", "KeyP"]
 
 # ======================================================================= clocks
 

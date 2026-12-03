@@ -144,7 +144,7 @@ up = "Numpad8"            # ホストのキー名 (キーマップと同じ W3C 
 down = "Numpad2"
 left = "Numpad4"
 right = "Numpad6"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]  # A B X Y L R Select Start
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]  # A B X Y L R Select Start
 ```
 複数書くと「設定 > ゲームパッド」で選べます。マシンに `joystick` 部品があれば
 「ジョイスティックとして」も選べ、それが既定になります。選んだ割り当ては番号で覚えるので、足すときは

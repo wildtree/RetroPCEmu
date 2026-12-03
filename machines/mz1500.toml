@@ -27,7 +27,7 @@ up = "ArrowUp"
 down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "Enter"]
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 # MZ-1E05 floppy disk unit. With it the monitor tries the floppy first at power-on
 # (and only then the Quick Disk); without it, the Quick Disk.

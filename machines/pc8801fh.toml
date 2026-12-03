@@ -151,7 +151,7 @@ up = "Numpad8"
 down = "Numpad2"
 left = "Numpad4"
 right = "Numpad6"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 [[gamepad]]
 label = "Cursor keys + Space"
@@ -160,7 +160,7 @@ up = "ArrowUp"
 down = "ArrowDown"
 left = "ArrowLeft"
 right = "ArrowRight"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 # PC-8001 games often steer with 5 / 1 2 3 on the ten-key, an upside-down T
 # (added last, so a saved choice of the ones above keeps its place)
@@ -171,7 +171,7 @@ up = "Numpad5"
 down = "Numpad2"
 left = "Numpad1"
 right = "Numpad3"
-buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Pause", "Enter"]
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
 
 # ======================================================================= clocks
 
