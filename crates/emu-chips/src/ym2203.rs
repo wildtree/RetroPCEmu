@@ -131,14 +131,15 @@ impl Op {
         if counter & ((1 << shift) - 1) != 0 {
             return;
         }
+        // rates 60-63 all step by 8 (row 18 is the zero row of rates 0-1)
         let row = if rate < 2 {
             18
         } else if rate < 48 {
             (rate & 3) as usize
         } else {
-            (4 + (rate - 48)) as usize
+            (4 + (rate - 48)).min(16) as usize
         };
-        let inc = EG_INC[row.min(18)][((counter >> shift) & 7) as usize] as i32;
+        let inc = EG_INC[row][((counter >> shift) & 7) as usize] as i32;
         match self.eg {
             Eg::Attack => {
                 if rate >= 62 {
@@ -726,5 +727,31 @@ impl Device for Ym2203 {
         s.f(&mut self.status);
         s.f(&mut self.ssg);
         s.f(&mut self.ssg_acc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The envelope after `steps` envelope clocks of an operator released at
+    /// `rr` (key code 0) from full volume.
+    fn released(rr: u8, steps: u32) -> i32 {
+        let mut op = Op { rr, ..Default::default() };
+        op.key_on();
+        op.env = 0;
+        op.key_off();
+        for c in 1..=steps {
+            op.eg_step(c);
+        }
+        op.env
+    }
+
+    #[test]
+    fn the_fastest_release_silences_at_once() {
+        // RR 15 is rate 62 and more: 8 a step, silent within 128 steps
+        assert_eq!(released(15, 128), 1023);
+        assert_eq!(released(14, 2000), 1023);
+        assert!(released(1, 2000) < 1023);
     }
 }
