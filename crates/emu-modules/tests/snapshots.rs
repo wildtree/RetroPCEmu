@@ -20,8 +20,6 @@ const STATELESS: &[&str] = &[
     // a compositor: it only asks its layers to draw, into a buffer it refills
     // every frame
     "screen",
-    // a colour table recomputed from the signals that feed it
-    "palette",
     // a description of where the pixels are; the pixels are in a memory region
     "bitplane",
     // the interrupt daisy chain: wiring, with nothing latched

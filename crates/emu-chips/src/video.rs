@@ -71,6 +71,12 @@ impl Device for Palette {
         }
         key.parse::<usize>().ok().and_then(|i| self.rgb.get(i)).map(|v| *v as i64)
     }
+
+    /// The colours worked out from the entries' signals: loading a snapshot sets
+    /// the signals back without telling the palette, so it keeps its colours here
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.rgb);
+    }
 }
 
 // ====================================================================== screen
