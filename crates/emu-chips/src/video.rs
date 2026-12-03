@@ -357,6 +357,103 @@ impl Device for BlankWait {
     }
 }
 
+// ====================================================================== vram_snow
+
+/// Display noise from CPU accesses that collide with the display's own fetches
+/// (PC-8801 V1S high-speed drawing: GVRAM touched while a line is drawn shows a
+/// short black dash there). Name it in the memory's map rule, `hold = "<name>"`,
+/// and put it in the screen's layers above what the noise covers: it draws, for
+/// the frame just shown, a black dash where the beam was at each such access.
+///
+/// params:  width (pixels, 640), dots (length of a dash, 8)
+/// inputs:  on (count accesses at all), vrtc (1 in the vertical blanking; its end
+///          starts a frame), line_hz, rows (display lines between two vertical
+///          blankings), visible_permille (the part of a line that is displayed)
+pub struct VramSnow {
+    on: SigId,
+    vrtc: SigId,
+    line_hz: SigId,
+    rows: SigId,
+    visible: SigId,
+    width: u32,
+    dots: u32,
+    /// when the displayed part of the frame began
+    frame_start: Time,
+    /// dashes of this frame: y << 16 | x
+    marks: Vec<u32>,
+    /// the frame before, which `render` draws (the screen renders as the vertical
+    /// blanking begins, and this frame's dashes then go on into the next)
+    shown: Vec<u32>,
+}
+
+const SNOW_MAX: usize = 16384;
+
+impl VramSnow {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(VramSnow {
+            on: bc.input("on", 1),
+            vrtc: bc.input_listen("vrtc", 0, 0),
+            line_hz: bc.input("line_hz", 15734),
+            rows: bc.input("rows", 200),
+            visible: bc.input("visible_permille", 750),
+            width: bc.int("width", 640).max(8) as u32,
+            dots: bc.int("dots", 8).max(1) as u32,
+            frame_start: 0,
+            marks: vec![],
+            shown: vec![],
+        })
+    }
+}
+
+impl Device for VramSnow {
+    fn on_signal(&mut self, _input: u32, value: u32, ctx: &mut Ctx) {
+        if value != 0 {
+            // the vertical blanking begins: the frame's dashes are complete
+            std::mem::swap(&mut self.marks, &mut self.shown);
+            self.marks.clear();
+        } else {
+            self.frame_start = ctx.now();
+        }
+    }
+    fn bus_hold(&mut self, ctx: &mut Ctx) {
+        if ctx.signal(self.on) == 0 || ctx.signal(self.vrtc) != 0 || self.marks.len() >= SNOW_MAX {
+            return;
+        }
+        let line = SEC / ctx.signal(self.line_hz).max(100) as u64;
+        let dt = ctx.now().saturating_sub(self.frame_start);
+        let y = dt / line;
+        if y >= ctx.signal(self.rows) as u64 {
+            return;
+        }
+        let phase = (dt % line) * 1000 / line;
+        let visible = ctx.signal(self.visible).clamp(1, 1000) as u64;
+        if phase >= visible {
+            return; // horizontal blanking: no collision
+        }
+        let x = (phase * self.width as u64 / visible) as u32 / self.dots * self.dots;
+        self.marks.push((y as u32) << 16 | x);
+    }
+    fn render(&mut self, ctx: &mut Ctx, out: &mut Layer) {
+        let rows = ctx.signal(self.rows).clamp(1, 1024);
+        out.resize(self.width, rows);
+        out.clear(0);
+        let w = self.width as usize;
+        for &m in &self.shown {
+            let (x, y) = ((m & 0xFFFF) as usize, (m >> 16) as usize);
+            if y < rows as usize {
+                let end = (x + self.dots as usize).min(w);
+                out.pixels[y * w + x.min(end)..y * w + end].iter_mut().for_each(|p| *p = OPAQUE);
+            }
+        }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.frame_start);
+        s.f(&mut self.marks);
+        s.f(&mut self.shown);
+    }
+}
+
 // ====================================================================== bitplane
 
 enum PixFormat {

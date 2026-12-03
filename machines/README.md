@@ -232,7 +232,8 @@ mask = 0xFF        # ポートアドレスのデコード幅
 
 表示のタイミングで CPU を止めるものは部品で書きます。
 * `[[map]]` の `hold = "部品名"`: そのページへのアクセスの前に部品に問い合わせ、部品が CPU を待たせる
-  (`blank_wait`: 表示中のアクセスは次の水平帰線まで WAIT。MZ-700 の VRAM)
+  (`blank_wait`: 表示中のアクセスは次の水平帰線まで WAIT。MZ-700 の VRAM。
+  `vram_snow`: 待たせずに、表示中のアクセスの位置に黒い線を出す。PC-8801 V1S の高速描画)
 * `upd3301` の `cpu` / `dmac` / `busreq_x100`: テキスト DMA が表示ラインごとに CPU を止める (PC-8001 / PC-8801)
 
 ```toml
@@ -379,6 +380,7 @@ layers = [                      # 奥から手前へ
 | `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `gfx_region`, `gfx_planes`; in: `cols80`, `mono`, `text_on`, `gfx_on`, `gfx_mask` |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
 | `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |
+| `vram_snow` | 表示と競合したアクセスのノイズ (`[[map]]` の `hold` に指定し、screen のレイヤーにも置く。表示中のアクセスごとに、そのときのビーム位置に黒い線を描く。帰線中と水平帰線の部分は出ない) | `width` (640), `dots` (線の長さ、8); in: `on`, `vrtc`, `line_hz`, `rows` (表示ライン数), `visible_permille` (1 ラインのうち表示部分の割合、千分率) |
 | `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
 
 ## キーマップ

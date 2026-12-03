@@ -456,6 +456,7 @@ range = [0xC000, 0xFFFF]
 read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
+hold = "gvsnow"
 wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait))"
 comment = "GVRAM plane (independent access mode)"
 
@@ -465,6 +466,7 @@ range = [0xC000, 0xFFFF]
 write = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
+hold = "gvsnow"
 wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0))"
 
 [[map]]
@@ -472,6 +474,7 @@ space = "main"
 range = [0xC000, 0xFFFF]
 read = "@alu"
 when = "port32[6] && port35[7]"
+hold = "gvsnow"
 wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM through the ALU (expanded access mode)"
 
@@ -480,6 +483,7 @@ space = "main"
 range = [0xC000, 0xFFFF]
 write = "@alu"
 when = "port32[6] && port35[7]"
+hold = "gvsnow"
 wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0)"
 
 # ---- text DMA view
@@ -720,6 +724,12 @@ inputs = { enable = "port40[5]", direct = "port40[7]" }
 # ======================================================================= devices: video
 
 [[device]]
+name = "gvsnow"   # V1S / N high-speed drawing (port 40h bit 4): GVRAM touched while a
+                  # line is displayed shows black dashes (SCREEN ,1 on N88-BASIC)
+type = "vram_snow"
+inputs = { on = "(basic_mode == 0 || basic_mode == 3) && port40[4] && port31[3]", vrtc = "vrtc", line_hz = "monitor24k ? 24830 : 15980", rows = "monitor24k ? 400 : 200", visible_permille = "monitor24k ? 760 : 700" }
+
+[[device]]
 name = "crtc"
 type = "upd3301"
 io = { space = "main_io", base = 0x50 }
@@ -827,5 +837,7 @@ layers = [
   # 640x200 monochrome graphics are drawn by the text layer (attribute colours)
   { device = "gfx_hi_top", enable = "port31[3] && !port31[4] && !port31[0]", y = 0, h = 200 },
   { device = "gfx_hi_bottom", enable = "port31[3] && !port31[4] && !port31[0]", y = 200, h = 200 },
+  # the collisions of high-speed drawing blank the graphics, not the text over them
+  { device = "gvsnow", enable = "port31[3]" },
   { device = "text", enable = "!port53[0] || (port31[3] && !port31[4] && port31[0])" },
 ]

@@ -83,6 +83,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
     reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));
     reg.add("blank_wait", "Memory the CPU may only access during horizontal blanking (WAIT until then)", |bc| Ok(Box::new(video::BlankWait::new(bc)?)));
+    reg.add("vram_snow", "Black dashes where CPU accesses collide with the display fetch (PC-8801 V1S high-speed drawing)", |bc| Ok(Box::new(video::VramSnow::new(bc)?)));
     reg.add("tms9918a", "TI TMS9918A video display processor", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::Tms9918a)?)));
     reg.add("v9938", "Yamaha V9938 video display processor (MSX2)", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::V9938)?)));
     reg.add("v9958", "Yamaha V9958 video display processor (MSX2+)", |bc| Ok(Box::new(v99x8::Vdp::new(bc, v99x8::Variant::V9958)?)));
