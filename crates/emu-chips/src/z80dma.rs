@@ -259,6 +259,10 @@ impl Z80Dma {
                 self.b.cycles = self.b.default_cycles();
             }
             0xCF => {
+                // load also ends a force ready (as on Zilog's part): a program that
+                // forced one transfer and then sets up the next to wait on RDY gets
+                // a DMA that waits
+                self.force_ready = false;
                 self.load();
                 self.end_of_block = false;
                 self.matched = false;

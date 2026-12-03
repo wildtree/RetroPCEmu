@@ -574,6 +574,35 @@ fn dma_reads_a_floppy_sector_on_drq() {
     assert_eq!(m.io_read("io", 0x0FF8).unwrap() & 0x05, 0x00);
 }
 
+/// A program that forced the DMA ready for one transfer (a memory copy, say) and
+/// then sets it up for the floppy without a reset: LOAD ends the force ready, so
+/// the DMA waits for each byte. (Y's II reads its game disk this way; a DMA that
+/// stayed forced ran through the block at once and took 85 of 1024 bytes.)
+#[test]
+fn dma_load_ends_a_force_ready() {
+    let mut m = machine();
+    let mut img = vec![0xE5u8; 327_680];
+    for i in 0..256 {
+        img[i] = i as u8;
+    }
+    m.insert_media("fdd0", img, "t.2d").unwrap();
+    m.io_write("io", 0x0FFC, 0x80).unwrap(); // drive 0, motor on
+    m.run_for(10 * MS);
+    m.io_write("io", 0x1F81, 0xB3).unwrap(); // force ready, left over
+    // as dma_reads_a_floppy_sector_on_drq, but no reset first
+    for b in [0x79u8, 0x00, 0x90, 0xFF, 0x00, 0x14, 0x28, 0x8D, 0xFB, 0x0F, 0x82, 0xCF, 0x87] {
+        m.io_write("io", 0x1F81, b).unwrap();
+    }
+    m.run_for(MS);
+    assert_eq!(m.devs[m.device_id("dma").unwrap() as usize].borrow().query("count"), Some(0), "the DMA waits for RDY");
+    m.io_write("io", 0x0FFA, 1).unwrap(); // sector 1
+    m.io_write("io", 0x0FF8, 0x80).unwrap(); // read sector
+    m.run_for(100 * MS);
+    let got: Vec<u8> = (0..256).map(|i| m.mem_read("main", 0x9000 + i).unwrap()).collect();
+    assert_eq!(got, (0..=255u8).collect::<Vec<_>>());
+    assert_eq!(m.io_read("io", 0x0FF8).unwrap() & 0x05, 0x00, "no lost data");
+}
+
 /// A command (and its parameters) to the sub CPU, then `n` bytes back.
 fn sub(m: &mut Machine, bytes: &[u8], n: usize) -> Vec<u8> {
     for &b in bytes {
