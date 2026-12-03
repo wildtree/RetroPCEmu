@@ -40,9 +40,18 @@ const EV_SEARCH: u32 = 1;
 const EV_BYTE: u32 = 2;
 const EV_RNF: u32 = 3;
 const EV_MOTOR: u32 = 4;
+/// The byte under DRQ was not taken (read) or given (write) in time.
+const EV_LOST: u32 = 5;
 
 /// One byte at 250 kbit/s MFM.
 const BYTE_TIME: Time = 32 * US;
+/// A byte nobody takes is lost once the next one comes, one byte time later on
+/// the chip; a second byte time of slack here keeps a reader that is merely late
+/// in emulated time from losing data the real machine would not.
+const LOST_AFTER: Time = 2 * BYTE_TIME;
+/// Write sector / write track wait this long for their first byte, then give up
+/// without writing anything (22 bytes in MFM, as the WD179x / MB8877 do).
+const FIRST_WRITE_BYTE: Time = 22 * BYTE_TIME;
 /// One turn of the disk (300 rpm).
 const REV: Time = 200 * MS;
 /// Time from a command (or the end of a sector) to the ID of the sector wanted.
@@ -194,7 +203,15 @@ impl Mb8877 {
         ctx.cancel(self.id, EV_SEARCH);
         ctx.cancel(self.id, EV_BYTE);
         ctx.cancel(self.id, EV_RNF);
+        ctx.cancel(self.id, EV_LOST);
         ctx.set_signal(self.out_intrq, 1);
+    }
+
+    /// The bytes a read or write of sector `s` moves: the chip takes the length
+    /// from the low two bits of the ID's N (N = 6 is 512 bytes), whatever the
+    /// image stored for it.
+    fn field_len(s: &Sector) -> usize {
+        128 << (s.n & 3)
     }
 
     /// Sectors under the head of the selected drive.
@@ -220,6 +237,7 @@ impl Mb8877 {
             ctx.cancel(self.id, EV_SEARCH);
             ctx.cancel(self.id, EV_BYTE);
             ctx.cancel(self.id, EV_RNF);
+            ctx.cancel(self.id, EV_LOST);
             if self.cmd == Cmd::WriteTrack {
                 self.format_track(ctx);
             }
@@ -328,13 +346,22 @@ impl Mb8877 {
                 None => ctx.schedule_in(self.id, EV_RNF, 5 * REV),
                 Some(i) => {
                     let s = &self.sectors(ctx, &self.drives).unwrap()[i];
+                    let len = Self::field_len(s);
                     if self.cmd == Cmd::Read {
+                        // A sector stored longer than its N says is cut there; one
+                        // stored shorter goes on into what follows it on the disk:
+                        // its CRC, then the gap.
                         self.buf = s.data.clone();
+                        if self.buf.len() < len {
+                            let crc = crc16(&s.data);
+                            self.buf.extend_from_slice(&[(crc >> 8) as u8, crc as u8]);
+                        }
+                        self.buf.resize(len, 0x4E);
                         if s.deleted {
                             self.status |= ST_RT;
                         }
                     } else {
-                        self.buf = vec![0; s.data.len()];
+                        self.buf = vec![0; len];
                         self.target = Some(i);
                     }
                     self.pos = 0;
@@ -381,6 +408,32 @@ impl Mb8877 {
         if matches!(self.cmd, Cmd::Read | Cmd::ReadAddress | Cmd::ReadTrack) {
             self.data = self.buf.get(self.pos).copied().unwrap_or(0);
         }
+        let first_write = self.pos == 0 && matches!(self.cmd, Cmd::Write | Cmd::WriteTrack);
+        ctx.schedule_in(self.id, EV_LOST, if first_write { FIRST_WRITE_BYTE } else { LOST_AFTER });
+    }
+
+    /// Nobody took (or gave) the byte under DRQ in time. The chip does not wait:
+    /// a read goes on through the field, a write writes zeros, and LOST DATA is
+    /// set; only a write that never got its first byte gives up there, having
+    /// written nothing. (A program that reads part of a sector and then waits for
+    /// BUSY to drop depends on this; so does a DMA set up for fewer bytes than
+    /// the sector has.)
+    fn lost(&mut self, ctx: &mut Ctx) {
+        if self.status & ST_DRQ == 0 || self.status & ST_BUSY == 0 {
+            return;
+        }
+        self.set_drq(false, ctx);
+        if self.pos == 0 && matches!(self.cmd, Cmd::Write | Cmd::WriteTrack) {
+            self.buf.clear();
+            self.target = None;
+            self.finish(ST_LOST, ctx);
+            return;
+        }
+        self.status |= ST_LOST;
+        if self.cmd == Cmd::WriteTrack {
+            self.buf.push(0);
+        }
+        self.advance(ctx);
     }
 
     /// The CPU took the byte (read) or gave it (write).
@@ -388,6 +441,7 @@ impl Mb8877 {
         if self.status & ST_DRQ == 0 || self.status & ST_BUSY == 0 {
             return;
         }
+        ctx.cancel(self.id, EV_LOST);
         self.set_drq(false, ctx);
         match self.cmd {
             Cmd::Write => {
@@ -398,6 +452,11 @@ impl Mb8877 {
             Cmd::WriteTrack => self.buf.push(self.data),
             _ => {}
         }
+        self.advance(ctx);
+    }
+
+    /// On to the next byte of the field, or the end of it.
+    fn advance(&mut self, ctx: &mut Ctx) {
         self.pos += 1;
         if self.cmd == Cmd::WriteTrack || self.pos < self.buf.len() {
             ctx.schedule_in(self.id, EV_BYTE, BYTE_TIME);
@@ -410,7 +469,9 @@ impl Mb8877 {
             Cmd::Read => {
                 if let Some(i) = self.find(ctx) {
                     let s = &self.sectors(ctx, &self.drives).unwrap()[i];
-                    if s.status & 0xF0 == 0xB0 || s.status & 0xF0 == 0xA0 {
+                    // the two bytes after the field are the CRC only when the
+                    // sector really is as long as its N says
+                    if s.status & 0xF0 == 0xB0 || s.status & 0xF0 == 0xA0 || s.data.len() != Self::field_len(s) {
                         extra |= ST_CRC;
                     }
                 }
@@ -420,7 +481,8 @@ impl Mb8877 {
                 let deleted = self.command & 0x01 != 0;
                 if let (Some(i), Some(d)) = (self.target, self.drives[sel].disk_mut()) {
                     if let Some(s) = d.tracks.get_mut(t).and_then(|t| t.sectors.get_mut(i)) {
-                        s.data.copy_from_slice(&self.buf);
+                        // as long as the chip wrote it, with a good CRC after it
+                        s.data = self.buf.clone();
                         s.deleted = deleted;
                         s.status = 0;
                         d.dirty = true;
@@ -503,7 +565,7 @@ impl Mb8877 {
 
 impl Device for Mb8877 {
     fn reset(&mut self, ctx: &mut Ctx) {
-        for t in [EV_TYPE1, EV_SEARCH, EV_BYTE, EV_RNF] {
+        for t in [EV_TYPE1, EV_SEARCH, EV_BYTE, EV_RNF, EV_LOST] {
             ctx.cancel(self.id, t);
         }
         self.status = 0;
@@ -575,6 +637,7 @@ impl Device for Mb8877 {
             EV_SEARCH => self.search_done(ctx),
             EV_BYTE => self.byte(ctx),
             EV_RNF => self.finish(ST_RNF, ctx),
+            EV_LOST => self.lost(ctx),
             EV_MOTOR => self.spinning = ctx.signal(self.in_motor) != 0,
             _ => {}
         }

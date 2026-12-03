@@ -636,3 +636,117 @@ fn turbo_keyboard_modes() {
     key(&mut m, "Convert", true);
     assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xE8);
 }
+
+// ---------------------------------------------------------------- the FDC's copy protection cases
+
+/// A D88 with only track 0, side 0: each sector as (R, N, D88 status, data).
+fn d88_track0(sectors: &[(u8, u8, u8, Vec<u8>)]) -> Vec<u8> {
+    let mut tr = vec![];
+    for (r, n, status, data) in sectors {
+        let mut h = [0u8; 16];
+        h[2] = *r;
+        h[3] = *n;
+        h[4..6].copy_from_slice(&(sectors.len() as u16).to_le_bytes());
+        h[8] = *status;
+        h[0x0E..0x10].copy_from_slice(&(data.len() as u16).to_le_bytes());
+        tr.extend_from_slice(&h);
+        tr.extend_from_slice(data);
+    }
+    let mut out = vec![0u8; 0x2B0];
+    out[0x20..0x24].copy_from_slice(&0x2B0u32.to_le_bytes());
+    out.extend_from_slice(&tr);
+    let size = out.len() as u32;
+    out[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// A machine with `img` in drive 0, its motor turning.
+fn fdc_with(img: Vec<u8>) -> Machine {
+    let mut m = machine();
+    m.insert_media("fdd0", img, "t.d88").unwrap();
+    m.io_write("io", 0x0FFC, 0x80).unwrap(); // drive 0, motor on
+    m.run_for(10 * MS);
+    m
+}
+
+/// Run a command, the CPU taking (or giving) at most `take` bytes as a polling
+/// loop would, then waiting for BUSY to drop, for at most `limit`. Returns the
+/// bytes read, and the status once BUSY dropped (None: it never did).
+fn fdc_command(m: &mut Machine, cmd: u8, take: usize, limit: emu_core::Time) -> (Vec<u8>, Option<u8>) {
+    m.io_write("io", 0x0FFA, 1).unwrap(); // sector 1
+    m.io_write("io", 0x0FF8, cmd).unwrap();
+    let mut got = vec![];
+    let mut waited = 0;
+    loop {
+        m.run_for(8 * US);
+        waited += 8 * US;
+        let st = m.io_read("io", 0x0FF8).unwrap();
+        if st & 0x01 == 0 {
+            return (got, Some(st));
+        }
+        if waited > limit {
+            return (got, None);
+        }
+        if st & 0x02 != 0 && got.len() < take {
+            if cmd & 0x20 != 0 {
+                m.io_write("io", 0x0FFB, 0xAA).unwrap();
+                got.push(0xAA);
+            } else {
+                got.push(m.io_read("io", 0x0FFB).unwrap());
+            }
+        }
+    }
+}
+
+/// A program that reads part of a sector and then waits for the command to end:
+/// the MB8877 goes on through the sector, the bytes nobody takes are lost, and
+/// BUSY drops at the end of it (with LOST DATA).
+#[test]
+fn a_sector_read_only_in_part_still_ends() {
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0, (0..=255u8).collect())]));
+    let (got, st) = fdc_command(&mut m, 0x80, 16, 100 * MS);
+    assert_eq!(got, (0..16u8).collect::<Vec<_>>());
+    let st = st.expect("BUSY never dropped");
+    assert_eq!(st & 0x04, 0x04, "LOST DATA");
+    // read in full, it ends clean
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, 100 * MS);
+    assert_eq!(got.len(), 256);
+    assert_eq!(st.expect("BUSY never dropped") & 0x1C, 0);
+}
+
+/// The MB8877 takes the sector length from the low two bits of the ID's N: a
+/// sector whose ID says N = 6 is read as 512 bytes, and what follows them on the
+/// disk is not their CRC (a copy protection: Falcom's among others).
+#[test]
+fn a_sector_length_beyond_1024_is_taken_from_the_low_two_bits() {
+    let data: Vec<u8> = (0..8192).map(|i| (i * 7) as u8).collect();
+    let mut m = fdc_with(d88_track0(&[(1, 6, 0, data.clone())]));
+    let (got, st) = fdc_command(&mut m, 0x80, 100_000, 400 * MS);
+    let st = st.expect("BUSY never dropped");
+    assert_eq!(got, data[..512].to_vec(), "512 bytes: N = 6 & 3 = 2");
+    assert_eq!(st & 0x0C, 0x08, "a CRC error and no lost data");
+    // a sector stored shorter than its N says: the bytes after it on the disk
+    let mut m = fdc_with(d88_track0(&[(1, 2, 0, vec![0x5A; 256])]));
+    let (got, st) = fdc_command(&mut m, 0x80, 100_000, 400 * MS);
+    assert_eq!(got.len(), 512);
+    assert_eq!(&got[..256], &[0x5A; 256][..]);
+    assert_eq!(st.expect("BUSY never dropped") & 0x08, 0x08);
+}
+
+/// A write the CPU never feeds gives up (LOST DATA) without touching the
+/// sector; one fed in part writes zeros for the rest. Either way it ends.
+#[test]
+fn a_sector_write_nobody_feeds_still_ends() {
+    let mut m = fdc_with(d88_track0(&[(1, 1, 0, vec![0x11; 256])]));
+    let (_, st) = fdc_command(&mut m, 0xA0, 0, 100 * MS);
+    assert_eq!(st.expect("BUSY never dropped") & 0x04, 0x04, "LOST DATA");
+    let (got, _) = fdc_command(&mut m, 0x80, 1000, 100 * MS);
+    assert_eq!(got, vec![0x11; 256], "a write that never started leaves the sector alone");
+    // ten bytes, then nothing: the rest are zeros
+    let (_, st) = fdc_command(&mut m, 0xA0, 10, 100 * MS);
+    assert_eq!(st.expect("BUSY never dropped") & 0x04, 0x04);
+    let (got, st) = fdc_command(&mut m, 0x80, 1000, 100 * MS);
+    let mut want = vec![0xAA; 10];
+    want.resize(256, 0);
+    assert_eq!((got, st.map(|s| s & 0x1C)), (want, Some(0)));
+}
