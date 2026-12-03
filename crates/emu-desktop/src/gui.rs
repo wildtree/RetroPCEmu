@@ -2625,7 +2625,7 @@ mod debugger_tests {
         for want in ["Debugger", "PC", "SP", "AF", "Disassembly", "Memory", "Watch"] {
             assert!(find(&out, want).is_some(), "'{}' is not in the debug window", want);
         }
-        for name in ["run", "break", "reset", "step_into", "step_over", "step_out"] {
+        for name in ["run", "break", "reset", "step_into", "step_over", "step_out", "save_state", "load_state"] {
             assert!(g.dbg.control(name).is_some(), "no '{}' control in the debug window", name);
         }
         // a stopped machine does not move on, however long the frontend runs it
@@ -2727,10 +2727,10 @@ mod debugger_tests {
         let Some(mut g) = gui() else { return };
         let ctx = egui::Context::default();
         open_debugger(&mut g, &ctx);
-        tap(&mut g, &ctx, "Save state");
+        tap_control(&mut g, &ctx, "save_state");
         assert!(matches!(g.actions.first(), Some(Action::SaveStateDialog)), "{:?}", g.actions.len());
         g.actions.clear();
-        tap(&mut g, &ctx, "Load state");
+        tap_control(&mut g, &ctx, "load_state");
         assert!(matches!(g.actions.first(), Some(Action::LoadStateDialog)));
     }
 

@@ -179,6 +179,9 @@ enum Icon {
     StepInto,
     StepOver,
     StepOut,
+    /// the same glyphs as the System panel's entries for them (💾, 📂)
+    SaveState,
+    LoadState,
 }
 
 const GREEN: Color32 = Color32::from_rgb(90, 200, 110);
@@ -235,6 +238,8 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, s: f32, ink: Color32)
             dot(p);
             shaft(p, c + egui::vec2(0.0, 0.14 * s), c + egui::vec2(0.0, -0.42 * s));
         }
+        Icon::SaveState => crate::text_centred(p, c, "💾", egui::FontId::proportional(s * 0.95), ink),
+        Icon::LoadState => crate::text_centred(p, c, "📂", egui::FontId::proportional(s * 0.95), ink),
         Icon::StepOver => {
             dot(p);
             // over the dot from left to right, coming down on the far side
@@ -275,8 +280,9 @@ impl Debugger {
         self.cpu
     }
 
-    /// Where a run control was drawn in the last frame: "run", "break", "reset",
-    /// "step_into", "step_over" or "step_out". They are icons, with no text to
+    /// Where a control was drawn in the last frame: "run", "break", "reset",
+    /// "step_into", "step_over", "step_out", "save_state" or "load_state". They
+    /// are icons, with no text to
     /// find them by, so the front ends' tests (and anything else driving the
     /// window) look them up here.
     pub fn control(&self, name: &str) -> Option<egui::Rect> {
@@ -414,10 +420,15 @@ impl Debugger {
                 });
                 ui.separator();
             }
-            if ui.button(t(ja, "状態を保存", "Save state")).clicked() {
+            // the machine's state: the System panel's icons for the same thing
+            let r = icon_button(ui, Icon::SaveState, true, t(ja, "状態を保存", "Save state"));
+            self.controls.push(("save_state", r.rect));
+            if r.clicked() {
                 cmds.push(DebugCmd::SaveState);
             }
-            if ui.button(t(ja, "状態を読み込み", "Load state")).clicked() {
+            let r = icon_button(ui, Icon::LoadState, true, t(ja, "状態を読み込み", "Load state"));
+            self.controls.push(("load_state", r.rect));
+            if r.clicked() {
                 cmds.push(DebugCmd::LoadState);
             }
         });
