@@ -443,24 +443,27 @@ impl Server {
                         '\u{1b}' => Some("Escape"),
                         _ => None,
                     };
+                    // letters, digits and space also have a key by position: a keyboard
+                    // whose character table leaves them out (they "go by key position")
+                    // falls back to that key, so it must be the real one, not `any`
+                    let by_pos = match c {
+                        'a'..='z' | 'A'..='Z' => key_code(&format!("Key{}", c.to_ascii_uppercase())),
+                        '0'..='9' => key_code(&format!("Digit{}", c)),
+                        ' ' => key_code("Space"),
+                        _ => None,
+                    };
                     if let Some(k) = special {
                         let k = key_code(k).unwrap();
                         m.key_event(k, true);
                         m.run_for(hold);
                         m.key_event(k, false);
                     } else if m.has_char_input() {
-                        m.char_event(any, Some(c), true);
+                        let k = by_pos.unwrap_or(any);
+                        m.char_event(k, Some(c), true);
                         m.run_for(hold);
-                        m.char_event(any, None, false);
+                        m.char_event(k, None, false);
                     } else {
-                        // by position: letters, digits and space
-                        let k = match c {
-                            'a'..='z' | 'A'..='Z' => key_code(&format!("Key{}", c.to_ascii_uppercase())),
-                            '0'..='9' => key_code(&format!("Digit{}", c)),
-                            ' ' => key_code("Space"),
-                            _ => None,
-                        };
-                        let Some(k) = k else {
+                        let Some(k) = by_pos else {
                             skipped.push(c);
                             continue;
                         };
