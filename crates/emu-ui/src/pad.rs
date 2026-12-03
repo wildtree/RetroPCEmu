@@ -13,7 +13,8 @@
 //!   quick tap is not lost between two reads of the joystick.
 
 use crate::keyboard::{finger_events, MIN_HOLD, MOUSE, TOUCH_AFTER_MOUSE};
-use egui::{Align2, Event, FontId, Pos2, Rect, Stroke, TouchPhase, Ui, Vec2};
+use crate::text_centred;
+use egui::{Event, FontId, Pos2, Rect, Stroke, TouchPhase, Ui, Vec2};
 use emu_core::host::{PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
 use std::collections::HashMap;
 
@@ -247,13 +248,15 @@ impl SoftPad {
         for (i, (bit, label)) in BUTTONS.iter().enumerate() {
             let r = g.buttons[i];
             let fill = if self.state & bit != 0 { down } else if i < 2 { plain } else { func };
+            // each legend by the middle of its glyphs: a line box's centre puts
+            // a capital above the middle of the button
             if i < 2 {
                 p.circle_filled(r.center(), r.width() * 0.5, fill);
-                p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(r.width() * 0.42), text);
+                text_centred(&p, r.center(), label, FontId::proportional(r.width() * 0.42), text);
             } else {
                 p.rect_filled(r, r.height() * 0.5, fill);
                 let size = (r.height() * 0.5).min(r.width() / label.len() as f32 * 1.5).clamp(7.0, 16.0);
-                p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(size), text);
+                text_centred(&p, r.center(), label, FontId::proportional(size), text);
             }
         }
 
@@ -261,7 +264,7 @@ impl SoftPad {
         if let Some(back) = g.back {
             let held = self.fingers.values().any(|g| *g == Grip::Back);
             p.rect_filled(back, 4.0, if held { down } else { func });
-            p.text(back.center(), Align2::CENTER_CENTER, "⌨", FontId::proportional(back.height() * 0.62), text);
+            text_centred(&p, back.center(), "⌨", FontId::proportional(back.height() * 0.62), text);
         }
     }
 }

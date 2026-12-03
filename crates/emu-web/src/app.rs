@@ -5,7 +5,7 @@
 use crate::glue;
 use crate::loader::{self, MachineRef, RomEntry, RomSrc};
 use eframe::egui;
-use emu_ui::{big, pick, tool_button};
+use emu_ui::{item, pick, pick_icon, sub, tool_button};
 use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -2262,31 +2262,31 @@ impl WebApp {
         match p {
             Panel::System => {
                 title(ui, t("システム", "System"));
-                if big(ui, format!("{}  ▶", t("機種の選択", "Machine"))).clicked() {
+                if sub(ui, "🖳", t("機種の選択", "Machine")).clicked() {
                     *nav = Some(Some(Panel::Machines));
                 }
-                if big(ui, t("リセット", "Reset")).clicked() {
+                if item(ui, "🔄", t("リセット", "Reset")).clicked() {
                     acts.push(Action::Reset);
                     *nav = Some(None);
                 }
                 if self.site.debugger {
                     let dbg_on = self.dbg.open;
-                    if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
+                    if pick_icon(ui, "🐞", dbg_on, t("デバッガ", "Debugger")).clicked() {
                         acts.push(Action::Debugger(!dbg_on));
                         *nav = Some(None);
                     }
                 }
                 ui.separator();
-                if big(ui, t("状態を保存 (ダウンロード)", "Save state (download)")).clicked() {
+                if item(ui, "💾", t("状態を保存 (ダウンロード)", "Save state (download)")).clicked() {
                     acts.push(Action::SaveState);
                     *nav = Some(None);
                 }
-                if big(ui, t("状態を読み込み…", "Load state…")).clicked() {
+                if item(ui, "📂", t("状態を読み込み…", "Load state…")).clicked() {
                     acts.push(Action::LoadState);
                     *nav = Some(None);
                 }
                 ui.separator();
-                if big(ui, t("ROM とブラウザ内のファイル…", "ROMs and stored files…")).clicked() {
+                if item(ui, "🗄", t("ROM とブラウザ内のファイル…", "ROMs and stored files…")).clicked() {
                     self.files_window = true;
                     *nav = Some(None);
                 }
@@ -2312,7 +2312,7 @@ impl WebApp {
                 }
                 if self.site.open_definitions {
                     ui.separator();
-                    if big(ui, t("定義ファイルを開く…", "Open definition…")).clicked() {
+                    if item(ui, "📄", t("定義ファイルを開く…", "Open definition…")).clicked() {
                         acts.push(Action::OpenMachineDef);
                         *nav = Some(None);
                     }
@@ -2328,7 +2328,7 @@ impl WebApp {
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
                     let what = if st.loaded { format!("{}{}", st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
-                    if big(ui, format!("{}: {}  ▶", slot_label(slots, &sl.name), what)).clicked() {
+                    if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
                 }
@@ -2348,15 +2348,15 @@ impl WebApp {
                 let served = self.server.in_folder(folder).filter(|n| sl.info.extensions.contains(&ext_of(n))).count();
                 let locked = self.media_locked();
                 ui.columns(2, |c| {
-                    if c[0].add_enabled_ui(!locked, |ui| big(ui, t("開く…", "Open…"))).inner.clicked() {
+                    if c[0].add_enabled_ui(!locked, |ui| item(ui, "📂", t("開く…", "Open…"))).inner.clicked() {
                         acts.push(Action::InsertDialog(s.clone()));
                         *nav = Some(None);
                     }
-                    if c[1].add_enabled_ui(stored > 0, |ui| big(ui, format!("{} ({})  ▶", t("ブラウザ内", "Stored"), stored))).inner.clicked() {
+                    if c[1].add_enabled_ui(stored > 0, |ui| sub(ui, "🗄", &format!("{} ({})", t("ブラウザ内", "Stored"), stored))).inner.clicked() {
                         *nav = Some(Some(Panel::Stored(s.clone())));
                     }
                 });
-                if served > 0 && big(ui, format!("{} ({})  ▶", t("サーバー", "On the site"), served)).clicked() {
+                if served > 0 && sub(ui, "🌐", &format!("{} ({})", t("サーバー", "On the site"), served)).clicked() {
                     *nav = Some(Some(Panel::Server(s.clone())));
                 }
                 ui.separator();
@@ -2370,7 +2370,7 @@ impl WebApp {
                                 acts.push(Action::Media(s.clone(), cmd));
                             }
                         });
-                        if big(ui, t("新しいテープ (録音)", "New tape (record)")).clicked() {
+                        if item(ui, "🆕", t("新しいテープ (録音)", "New tape (record)")).clicked() {
                             if st.loaded {
                                 acts.push(Action::Eject(s.clone()));
                             }
@@ -2378,7 +2378,7 @@ impl WebApp {
                         }
                     }
                     _ => {
-                        if big(ui, t("新しいブランクディスク", "New blank disk")).clicked() {
+                        if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             if st.loaded {
                                 acts.push(Action::Eject(s.clone()));
                             }
@@ -2391,7 +2391,7 @@ impl WebApp {
                                 }
                             }
                         }
-                        if st.loaded && pick(ui, st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
+                        if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
                             acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
                         }
                     }
@@ -2399,14 +2399,14 @@ impl WebApp {
                 ui.separator();
                 ui.add_enabled_ui(st.loaded, |ui| {
                     ui.columns(2, |c| {
-                        if c[0].add_enabled_ui(st.modified, |ui| big(ui, t("ブラウザ内に保存", "Save in browser"))).inner.clicked() {
+                        if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("ブラウザ内に保存", "Save in browser"))).inner.clicked() {
                             acts.push(Action::Save(s.clone()));
                         }
-                        if c[1].add_enabled_ui(!self.download_locked(), |ui| big(ui, t("ダウンロード", "Download"))).inner.clicked() {
+                        if c[1].add_enabled_ui(!self.download_locked(), |ui| item(ui, "📥", t("ダウンロード", "Download"))).inner.clicked() {
                             acts.push(Action::Download(s.clone()));
                         }
                     });
-                    if big(ui, t("取り出し", "Eject")).clicked() {
+                    if item(ui, "⏏", t("取り出し", "Eject")).clicked() {
                         acts.push(Action::Eject(s.clone()));
                     }
                 });
@@ -2421,7 +2421,7 @@ impl WebApp {
                 for n in self.server.in_folder(folder).filter(|n| sl.info.extensions.contains(&ext_of(n))) {
                     // a file of the same name kept in the browser is the one used
                     let label = if self.library.iter().any(|l| l == n) { format!("{}  {}", n, t("(ブラウザ内)", "(stored)")) } else { n.to_string() };
-                    if big(ui, label).clicked() {
+                    if item(ui, "📄", &label).clicked() {
                         acts.push(Action::InsertServer(name.clone(), folder.to_string(), n.to_string()));
                         *nav = Some(None);
                     }
@@ -2435,7 +2435,7 @@ impl WebApp {
                 title(ui, &format!("{} — {}", slot_label(slots, name), t("ブラウザ内", "stored")));
                 let folder = server_folder(sl.info.kind);
                 for n in self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n)) && self.stored_ok(folder, n)) {
-                    if big(ui, n).clicked() {
+                    if item(ui, "📄", n).clicked() {
                         acts.push(Action::InsertLibrary(name.clone(), n.clone()));
                         *nav = Some(None);
                     }
@@ -2456,14 +2456,14 @@ impl WebApp {
                         label.push_str(" ※");
                     }
                     if sw.choices.is_empty() {
-                        if big(ui, format!("{} = {:#04X}…", label, cur)).clicked() {
+                        if item(ui, "⚙", &format!("{} = {:#04X}…", label, cur)).clicked() {
                             acts.push(Action::EditDip(sw.name.clone()));
                             *nav = Some(None);
                         }
                     } else {
                         let k = sw.choices.iter().position(|c| c.1 == cur);
                         let now = k.map(|k| ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), &sw.choices[k].0).to_string()).unwrap_or_else(|| format!("{}", cur));
-                        if big(ui, format!("{}: {}  ▶", label, now)).clicked() {
+                        if sub(ui, "⚙", &format!("{}: {}", label, now)).clicked() {
                             *nav = Some(Some(Panel::Choice(sw.name.clone())));
                         }
                     }
@@ -2478,18 +2478,18 @@ impl WebApp {
                     Speed::X4 => "×4",
                     Speed::Max => t("最大", "Maximum"),
                 };
-                if big(ui, format!("{}: {}  ▶", t("速度", "Speed"), speed)).clicked() {
+                if sub(ui, "⏩", &format!("{}: {}", t("速度", "Speed"), speed)).clicked() {
                     *nav = Some(Some(Panel::Speed));
                 }
-                if pick(ui, self.tape_turbo, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
+                if pick_icon(ui, "📼", self.tape_turbo, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
                     acts.push(Action::TapeTurbo(!self.tape_turbo));
                 }
-                if big(ui, format!("{}  ▶", t("ゲームパッド", "Gamepad"))).clicked() {
+                if sub(ui, "🎮", t("ゲームパッド", "Gamepad")).clicked() {
                     *nav = Some(Some(Panel::Gamepad));
                 }
                 if m.has_char_input() {
                     let now = if self.char_input { t("文字", "characters") } else { t("位置", "positions") };
-                    if big(ui, format!("{}: {}  ▶", t("キー入力", "Keyboard input"), now)).clicked() {
+                    if sub(ui, "⌨", &format!("{}: {}", t("キー入力", "Keyboard input"), now)).clicked() {
                         *nav = Some(Some(Panel::KeyInput));
                     }
                 }
@@ -2586,7 +2586,8 @@ impl WebApp {
                     modes.push((t("全画面 (バーを隠す)", "Fullscreen without bars"), Action::FullscreenBare));
                 }
                 for (label, act) in modes {
-                    if big(ui, label).clicked() {
+                    let icon = if matches!(act, Action::Windowed) { "🗖" } else { "⛶" };
+                    if item(ui, icon, label).clicked() {
                         acts.push(act);
                         *nav = Some(None);
                     }
@@ -2604,7 +2605,7 @@ impl WebApp {
             }
             Panel::Help => {
                 title(ui, &format!("emu {} (Web)", env!("CARGO_PKG_VERSION")));
-                if big(ui, t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
+                if item(ui, "ℹ", t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
                     self.about = true;
                     *nav = Some(None);
                 }

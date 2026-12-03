@@ -344,7 +344,7 @@ impl Panel {
     }
 }
 
-use emu_ui::{big, pick, tool_button, TOOL_H};
+use emu_ui::{item, pick, pick_icon, sub, tool_button, TOOL_H};
 
 struct Gl {
     window: Rc<Window>,
@@ -1862,40 +1862,40 @@ impl Gui {
         match p {
             Panel::System => {
                 title(ui, t("システム", "System"));
-                if big(ui, format!("{}  ▶", t("機種の選択", "Machine"))).clicked() {
+                if sub(ui, "🖳", t("機種の選択", "Machine")).clicked() {
                     *nav = Some(Some(Panel::Machines));
                 }
-                if big(ui, t("リセット", "Reset")).clicked() {
+                if item(ui, "🔄", t("リセット", "Reset")).clicked() {
                     acts.push(Action::Reset);
                     *nav = Some(None);
                 }
-                if big(ui, t("定義ファイルを開く…", "Open definition…")).clicked() {
+                if item(ui, "📄", t("定義ファイルを開く…", "Open definition…")).clicked() {
                     acts.push(Action::OpenMachineDialog);
                     *nav = Some(None);
                 }
                 let dbg_on = self.dbg.open;
-                if pick(ui, dbg_on, t("デバッガ", "Debugger")).clicked() {
+                if pick_icon(ui, "🐞", dbg_on, t("デバッガ", "Debugger")).clicked() {
                     acts.push(Action::Debugger(!dbg_on));
                     *nav = Some(None);
                 }
                 ui.separator();
-                if big(ui, t("状態を保存…", "Save state…")).clicked() {
+                if item(ui, "💾", t("状態を保存…", "Save state…")).clicked() {
                     acts.push(Action::SaveStateDialog);
                     *nav = Some(None);
                 }
-                if big(ui, t("状態を読み込み…", "Load state…")).clicked() {
+                if item(ui, "📂", t("状態を読み込み…", "Load state…")).clicked() {
                     acts.push(Action::LoadStateDialog);
                     *nav = Some(None);
                 }
                 ui.separator();
-                if big(ui, t("ROM・ディスク置き場を開く", "Open ROM / disk folder")).clicked() {
+                if item(ui, "📁", t("ROM・ディスク置き場を開く", "Open ROM / disk folder")).clicked() {
                     if let Some(d) = self.data_dir() {
                         open_folder(&d);
                     }
                     *nav = Some(None);
                 }
                 ui.separator();
-                if big(ui, t("終了", "Quit")).clicked() {
+                if item(ui, "🚪", t("終了", "Quit")).clicked() {
                     acts.push(Action::Quit);
                     *nav = Some(None);
                 }
@@ -1918,7 +1918,7 @@ impl Gui {
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
                     let what = if st.loaded { format!("{}{}", st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
-                    if big(ui, format!("{}: {}  ▶", slot_label(slots, &sl.name), what)).clicked() {
+                    if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
                 }
@@ -1933,7 +1933,7 @@ impl Gui {
                 title(ui, &slot_label(slots, name));
                 ui.label(if st.loaded { format!("{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }) } else { t("(空)", "(empty)").to_string() });
                 let s = name.clone();
-                if big(ui, t("開く…", "Open…")).clicked() {
+                if item(ui, "📂", t("開く…", "Open…")).clicked() {
                     acts.push(Action::InsertDialog(s.clone()));
                     *nav = Some(None);
                 }
@@ -1943,7 +1943,7 @@ impl Gui {
                     ui.label(t("最近使ったファイル", "Recent"));
                     for r in recent.iter().take(5) {
                         let fname = Path::new(r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(r.clone());
-                        if big(ui, fname).on_hover_text(r).clicked() {
+                        if item(ui, "📄", &fname).on_hover_text(r).clicked() {
                             acts.push(Action::Insert(s.clone(), PathBuf::from(r)));
                             *nav = Some(None);
                         }
@@ -1960,12 +1960,12 @@ impl Gui {
                                 acts.push(Action::Media(s.clone(), cmd));
                             }
                         });
-                        if big(ui, t("新しいテープ (録音)", "New tape (record)")).clicked() {
+                        if item(ui, "🆕", t("新しいテープ (録音)", "New tape (record)")).clicked() {
                             acts.push(Action::NewMedia(s.clone(), MediaCmd::Record));
                         }
                     }
                     _ => {
-                        if big(ui, t("新しいブランクディスク", "New blank disk")).clicked() {
+                        if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             acts.push(Action::NewMedia(s.clone(), MediaCmd::NewBlank));
                         }
                         if st.images.len() > 1 {
@@ -1975,7 +1975,7 @@ impl Gui {
                                 }
                             }
                         }
-                        if st.loaded && pick(ui, st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
+                        if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
                             acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
                         }
                     }
@@ -1983,15 +1983,15 @@ impl Gui {
                 ui.separator();
                 ui.add_enabled_ui(st.loaded, |ui| {
                     ui.columns(2, |c| {
-                        if c[0].add_enabled_ui(st.modified, |ui| big(ui, t("上書き保存", "Save"))).inner.clicked() {
+                        if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("上書き保存", "Save"))).inner.clicked() {
                             acts.push(Action::Save(s.clone()));
                         }
-                        if big(&mut c[1], t("別名で保存…", "Save as…")).clicked() {
+                        if item(&mut c[1], "📥", t("別名で保存…", "Save as…")).clicked() {
                             acts.push(Action::SaveAsDialog(s.clone()));
                             *nav = Some(None);
                         }
                     });
-                    if big(ui, t("取り出し", "Eject")).clicked() {
+                    if item(ui, "⏏", t("取り出し", "Eject")).clicked() {
                         acts.push(Action::Eject(s.clone()));
                     }
                 });
@@ -2007,14 +2007,14 @@ impl Gui {
                         label.push_str(" ※");
                     }
                     if sw.choices.is_empty() {
-                        if big(ui, format!("{} = {:#04X}…", label, cur)).clicked() {
+                        if item(ui, "⚙", &format!("{} = {:#04X}…", label, cur)).clicked() {
                             acts.push(Action::EditDip(sw.name.clone()));
                             *nav = Some(None);
                         }
                     } else {
                         let k = sw.choices.iter().position(|c| c.1 == cur);
                         let now = k.map(|k| ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), &sw.choices[k].0).to_string()).unwrap_or_else(|| format!("{}", cur));
-                        if big(ui, format!("{}: {}  ▶", label, now)).clicked() {
+                        if sub(ui, "⚙", &format!("{}: {}", label, now)).clicked() {
                             *nav = Some(Some(Panel::Choice(sw.name.clone())));
                         }
                     }
@@ -2029,19 +2029,19 @@ impl Gui {
                     Speed::X4 => "×4",
                     Speed::Max => t("最大", "Maximum"),
                 };
-                if big(ui, format!("{}: {}  ▶", t("速度", "Speed"), speed)).clicked() {
+                if sub(ui, "⏩", &format!("{}: {}", t("速度", "Speed"), speed)).clicked() {
                     *nav = Some(Some(Panel::Speed));
                 }
                 let tt = self.settings.tape_turbo.unwrap_or(true);
-                if pick(ui, tt, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
+                if pick_icon(ui, "📼", tt, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
                     acts.push(Action::TapeTurbo(!tt));
                 }
-                if big(ui, format!("{}  ▶", t("ゲームパッド", "Gamepad"))).clicked() {
+                if sub(ui, "🎮", t("ゲームパッド", "Gamepad")).clicked() {
                     *nav = Some(Some(Panel::Gamepad));
                 }
                 if self.m.has_char_input() {
                     let now = if self.char_input { t("文字", "characters") } else { t("位置", "positions") };
-                    if big(ui, format!("{}: {}  ▶", t("キー入力", "Keyboard input"), now)).clicked() {
+                    if sub(ui, "⌨", &format!("{}: {}", t("キー入力", "Keyboard input"), now)).clicked() {
                         *nav = Some(Some(Panel::KeyInput));
                     }
                 }
@@ -2103,7 +2103,7 @@ impl Gui {
                     acts.push(Action::Gamepad(PadMode::Off));
                 }
                 ui.separator();
-                if big(ui, t("ゲームパッドを探し直す", "Re-scan gamepads")).clicked() {
+                if item(ui, "🔍", t("ゲームパッドを探し直す", "Re-scan gamepads")).clicked() {
                     acts.push(Action::RescanPads);
                 }
             }
@@ -2143,7 +2143,8 @@ impl Gui {
                     modes.push((t("全画面 (バーを隠す)", "Fullscreen without bars"), Action::FullscreenBare));
                 }
                 for (label, act) in modes {
-                    if big(ui, label).clicked() {
+                    let icon = if matches!(act, Action::Windowed) { "🗖" } else { "⛶" };
+                    if item(ui, icon, label).clicked() {
                         acts.push(act);
                         *nav = Some(None);
                     }
@@ -2162,7 +2163,7 @@ impl Gui {
             }
             Panel::Help => {
                 title(ui, &format!("emu {}", env!("CARGO_PKG_VERSION")));
-                if big(ui, t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
+                if item(ui, "ℹ", t("キー割り当てとこのソフトについて", "Keys and about")).clicked() {
                     self.about = true;
                     *nav = Some(None);
                 }
@@ -2542,6 +2543,11 @@ mod panel_tests {
     pub(super) fn tap(g: &mut Gui, ctx: &egui::Context, want: &str) {
         let out = frame(g, ctx, vec![]);
         let pos = find(&out, want).unwrap_or_else(|| panic!("'{}' is not on screen (panel {:?})", want, g.panel));
+        tap_at(g, ctx, pos);
+    }
+
+    /// Tap the point `pos`.
+    pub(super) fn tap_at(g: &mut Gui, ctx: &egui::Context, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frame(g, ctx, vec![egui::Event::PointerMoved(pos)]);
         frame(g, ctx, vec![button(true)]);
@@ -2576,7 +2582,14 @@ mod panel_tests {
 
 #[cfg(test)]
 mod debugger_tests {
-    use super::panel_tests::{find, frame, gui, tap, visible};
+    use super::panel_tests::{find, frame, gui, tap, tap_at, visible};
+
+    /// Tap one of the debug window's run controls (icons: no text to find).
+    fn tap_control(g: &mut Gui, ctx: &egui::Context, name: &str) {
+        frame(g, ctx, vec![]);
+        let r = g.dbg.control(name).unwrap_or_else(|| panic!("no '{}' control in the debug window", name));
+        tap_at(g, ctx, r.center());
+    }
     use super::*;
 
     /// Carry out the actions the interface queued (the real loop does this in `redraw`).
@@ -2609,8 +2622,11 @@ mod debugger_tests {
         assert!(g.m.debug_stopped(), "and stops the machine");
 
         let out = frame(&mut g, &ctx, vec![]);
-        for want in ["Debugger", "PC", "SP", "AF", "Run", "Step in", "Disassembly", "Memory", "Watch"] {
+        for want in ["Debugger", "PC", "SP", "AF", "Disassembly", "Memory", "Watch"] {
             assert!(find(&out, want).is_some(), "'{}' is not in the debug window", want);
+        }
+        for name in ["run", "break", "reset", "step_into", "step_over", "step_out"] {
+            assert!(g.dbg.control(name).is_some(), "no '{}' control in the debug window", name);
         }
         // a stopped machine does not move on, however long the frontend runs it
         let (c0, t0) = (g.m.cpu_cycles("maincpu").unwrap(), g.m.now());
@@ -2636,7 +2652,7 @@ mod debugger_tests {
         open_debugger(&mut g, &ctx);
         let pc = g.m.cpu_view(0).unwrap().pc;
         let len = g.m.disasm(0, pc, 1)[0].len;
-        tap(&mut g, &ctx, "Step in");
+        tap_control(&mut g, &ctx, "step_into");
         pump(&mut g);
         // the step is carried out by the frontend's own frame loop
         for _ in 0..20 {
@@ -2692,7 +2708,7 @@ mod debugger_tests {
         let pc = g.m.cpu_view(0).unwrap().pc;
         let next = g.m.disasm(0, pc, 2)[1].addr;
         g.m.debug_mut().add_bp(emu_modules::emu_core::Bp::exec(next));
-        tap(&mut g, &ctx, "▶ Run");
+        tap_control(&mut g, &ctx, "run");
         pump(&mut g);
         for _ in 0..50 {
             if g.m.debug_stopped() {

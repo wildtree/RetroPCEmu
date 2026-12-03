@@ -80,15 +80,100 @@ pub fn mute_button(ui: &mut Ui, muted: bool, tip: &str) -> Response {
     ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 0.0))).on_hover_text(tip)
 }
 
-/// A full-width panel button.
-pub fn big(ui: &mut Ui, text: impl Into<String>) -> Response {
+/// What a panel row shows at its right edge.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mark {
+    None,
+    /// ▶: the row opens a page
+    Sub,
+    /// ✔ when true: the current choice, or a setting that is on
+    Check(bool),
+}
+
+/// Draw `text` with the middle of its glyphs (not of its line box, which
+/// leaves room below for descenders) at `at`: a capital or a symbol then sits in
+/// the middle of whatever it labels.
+pub fn text_centred(p: &egui::Painter, at: egui::Pos2, text: &str, font: egui::FontId, color: egui::Color32) {
+    let g = p.layout_no_wrap(text.to_string(), font, color);
+    let b = g.mesh_bounds;
+    let pos = if b.is_finite() && b.width() > 0.0 { at - b.center().to_vec2() } else { at - g.size() / 2.0 };
+    p.galley(pos, g, color);
+}
+
+/// A full-width panel row. The label is centred in the row whatever is beside
+/// it: the icon sits in a column of its own at the left, the mark in one at the
+/// right, so the labels of every row line up on the same centre and the icons
+/// and marks in their columns. A label too long for the room left is cut with …
+pub fn row(ui: &mut Ui, icon: &str, text: &str, mark: Mark) -> Response {
     let w = ui.available_width();
-    ui.add_sized([w, ROW_H], egui::Button::new(egui::RichText::new(text.into()).size(16.0)).wrap_mode(egui::TextWrapMode::Truncate))
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&resp);
+        let p = ui.painter();
+        let r = rect.expand(v.expansion);
+        p.rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        let color = v.text_color();
+        // the side columns: square, as wide as the row is high
+        let side = ROW_H;
+        if !icon.is_empty() {
+            text_centred(p, egui::pos2(r.left() + side * 0.5, r.center().y), icon, egui::FontId::proportional(23.0), color);
+        }
+        let mark = match mark {
+            Mark::Sub => "▶",
+            Mark::Check(true) => "✔",
+            _ => "",
+        };
+        if !mark.is_empty() {
+            text_centred(p, egui::pos2(r.right() - side * 0.5, r.center().y), mark, egui::FontId::proportional(15.0), color);
+        }
+        let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat::simple(egui::FontId::proportional(16.0), color));
+        job.wrap = egui::text::TextWrapping { max_width: (r.width() - 2.0 * side).max(16.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(r.center() - g.size() / 2.0, g, color);
+    }
+    resp
+}
+
+/// A panel row that does something.
+pub fn item(ui: &mut Ui, icon: &str, text: &str) -> Response {
+    row(ui, icon, text, Mark::None)
+}
+
+/// A panel row that opens a page (▶).
+pub fn sub(ui: &mut Ui, icon: &str, text: &str) -> Response {
+    row(ui, icon, text, Mark::Sub)
+}
+
+/// A panel row for a choice or an on/off setting, ✔ when it is the current one
+/// (or on).
+pub fn pick_icon(ui: &mut Ui, icon: &str, on: bool, text: &str) -> Response {
+    row(ui, icon, text, Mark::Check(on))
+}
+
+/// A panel row without an icon. Text ending in "▶" opens a page: the mark goes
+/// to its column.
+pub fn big(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let text = text.into();
+    match text.strip_suffix('▶') {
+        Some(t) => row(ui, "", t.trim_end(), Mark::Sub),
+        None => row(ui, "", &text, Mark::None),
+    }
 }
 
 /// A choice in a panel, marked when it is the current one.
 pub fn pick(ui: &mut Ui, on: bool, text: &str) -> Response {
-    big(ui, format!("{}  {}", if on { "✔" } else { "　" }, text))
+    row(ui, "", text, Mark::Check(on))
+}
+
+/// The icon for a kind of media.
+pub fn media_icon(kind: emu_core::MediaKind) -> &'static str {
+    match kind {
+        emu_core::MediaKind::Floppy => "💾",
+        emu_core::MediaKind::Tape => "📼",
+        emu_core::MediaKind::QuickDisk => "💿",
+        emu_core::MediaKind::Other => "🔌",
+    }
 }
 
 /// A row of equal buttons (e.g. tape controls, sizes); returns the index tapped.

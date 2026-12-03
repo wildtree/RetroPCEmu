@@ -110,6 +110,8 @@ pub struct Debugger {
     bp_form: BpForm,
     device: usize,
     message: Option<String>,
+    /// where each run control was drawn in the last frame (see [`Debugger::control`])
+    controls: Vec<(&'static str, egui::Rect)>,
 }
 
 impl Default for Debugger {
@@ -134,6 +136,7 @@ impl Default for Debugger {
             bp_form: BpForm::default(),
             device: 0,
             message: None,
+            controls: vec![],
         }
     }
 }
@@ -161,6 +164,106 @@ fn mono(text: impl Into<String>) -> RichText {
     RichText::new(text.into()).monospace()
 }
 
+/// Height of the window's buttons and tabs: something a finger can hit.
+const TOUCH_H: f32 = 34.0;
+/// Padding inside them, for that height.
+const TOUCH_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
+
+/// The run controls, drawn as the icons Visual Studio and IntelliJ made
+/// familiar (a dot for the current statement, an arrow for where the step goes).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Icon {
+    Run,
+    Break,
+    Restart,
+    StepInto,
+    StepOver,
+    StepOut,
+}
+
+const GREEN: Color32 = Color32::from_rgb(90, 200, 110);
+const BLUE: Color32 = Color32::from_rgb(100, 165, 255);
+
+/// A filled arrowhead with its point at `tip`, pointing along `dir`.
+fn arrow_head(p: &egui::Painter, tip: egui::Pos2, dir: egui::Vec2, size: f32, c: Color32) {
+    let d = dir.normalized();
+    let n = egui::vec2(-d.y, d.x);
+    let base = tip - d * size;
+    p.add(egui::Shape::convex_polygon(vec![tip, base + n * size * 0.62, base - n * size * 0.62], c, egui::Stroke::NONE));
+}
+
+/// Points along a circle from angle `a0` to `a1` (screen angles: 0 right, a
+/// quarter turn down).
+fn arc(c: egui::Pos2, r: f32, a0: f32, a1: f32) -> Vec<egui::Pos2> {
+    (0..=20).map(|i| a0 + (a1 - a0) * i as f32 / 20.0).map(|a| c + egui::vec2(a.cos(), a.sin()) * r).collect()
+}
+
+/// Draw `icon` in a square of side `s` around `c`.
+fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, s: f32, ink: Color32) {
+    use std::f32::consts::PI;
+    let w = (s * 0.11).max(1.5);
+    let head = s * 0.26;
+    let dot = |p: &egui::Painter| p.circle_filled(c + egui::vec2(0.0, s * 0.33), s * 0.1, ink);
+    let shaft = |p: &egui::Painter, from: egui::Pos2, to: egui::Pos2| {
+        let d = (to - from).normalized();
+        p.line_segment([from, to - d * head * 0.8], egui::Stroke::new(w, BLUE));
+        arrow_head(p, to, d, head, BLUE);
+    };
+    match icon {
+        Icon::Run => {
+            let pts = vec![c + egui::vec2(-0.3 * s, -0.36 * s), c + egui::vec2(-0.3 * s, 0.36 * s), c + egui::vec2(0.38 * s, 0.0)];
+            p.add(egui::Shape::convex_polygon(pts, GREEN, egui::Stroke::NONE));
+        }
+        Icon::Break => {
+            for x in [-0.17, 0.17] {
+                p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(x * s, 0.0), egui::vec2(0.18 * s, 0.68 * s)), 1.0, BLUE);
+            }
+        }
+        Icon::Restart => {
+            // a circle going round clockwise, with the gap at the bottom
+            let (a0, a1) = (0.8 * PI, 2.45 * PI);
+            let pts = arc(c, s * 0.32, a0, a1);
+            p.add(egui::Shape::line(pts, egui::Stroke::new(w, GREEN)));
+            let end = c + egui::vec2(a1.cos(), a1.sin()) * s * 0.32;
+            arrow_head(p, end + egui::vec2(-a1.sin(), a1.cos()) * head * 0.6, egui::vec2(-a1.sin(), a1.cos()), head, GREEN);
+        }
+        Icon::StepInto => {
+            dot(p);
+            shaft(p, c + egui::vec2(0.0, -0.4 * s), c + egui::vec2(0.0, 0.14 * s));
+        }
+        Icon::StepOut => {
+            dot(p);
+            shaft(p, c + egui::vec2(0.0, 0.14 * s), c + egui::vec2(0.0, -0.42 * s));
+        }
+        Icon::StepOver => {
+            dot(p);
+            // over the dot from left to right, coming down on the far side
+            let (o, r) = (c + egui::vec2(0.0, 0.12 * s), s * 0.34);
+            let (a0, a1) = (PI, 1.88 * PI);
+            p.add(egui::Shape::line(arc(o, r, a0, a1), egui::Stroke::new(w, BLUE)));
+            let end = o + egui::vec2(a1.cos(), a1.sin()) * r;
+            let dir = egui::vec2(-a1.sin(), a1.cos());
+            arrow_head(p, end + dir * head * 0.7, dir, head, BLUE);
+        }
+    }
+}
+
+/// A finger-sized button showing only `icon`; `tip` names it (and its key).
+fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool, tip: &str) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(TOUCH_H + 8.0, TOUCH_H), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+        if ui.is_rect_visible(rect) {
+            let v = ui.style().interact(&resp);
+            let r = rect.expand(v.expansion);
+            ui.painter().rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+            draw_icon(ui.painter(), icon, r.center(), TOUCH_H * 0.62, v.text_color());
+        }
+        resp.on_hover_text(tip).on_disabled_hover_text(tip)
+    })
+    .inner
+}
+
 impl Debugger {
     /// `open`: show the window (and switch the debugger on) straight away.
     pub fn new(open: bool) -> Debugger {
@@ -170,6 +273,14 @@ impl Debugger {
     /// The processor the window is showing (a frontend's step shortcuts step this one).
     pub fn cpu(&self) -> usize {
         self.cpu
+    }
+
+    /// Where a run control was drawn in the last frame: "run", "break", "reset",
+    /// "step_into", "step_over" or "step_out". They are icons, with no text to
+    /// find them by, so the front ends' tests (and anything else driving the
+    /// window) look them up here.
+    pub fn control(&self, name: &str) -> Option<egui::Rect> {
+        self.controls.iter().find(|(n, _)| *n == name).map(|(_, r)| *r)
     }
 
     /// Draw the window if it is open, and keep the machine's debugger in step
@@ -217,6 +328,8 @@ impl Debugger {
             ui.separator();
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = TOUCH_PAD;
+                    ui.spacing_mut().interact_size.y = TOUCH_H;
                     for (page, label) in [
                         (Page::Disasm, t(ja, "逆アセンブル", "Disassembly")),
                         (Page::Memory, t(ja, "メモリ", "Memory")),
@@ -250,27 +363,40 @@ impl Debugger {
     fn toolbar(&mut self, ui: &mut Ui, m: &mut Machine, ja: bool, cmds: &mut Vec<DebugCmd>) {
         let stopped = m.debug_stopped();
         ui.horizontal_wrapped(|ui| {
-            if stopped {
-                if ui.button(RichText::new(t(ja, "▶ 実行", "▶ Run")).strong()).clicked() {
-                    m.debug_resume();
-                    cmds.push(DebugCmd::Running);
-                }
-            } else if ui.button(t(ja, "⏸ 停止", "⏸ Break")).clicked() {
+            ui.spacing_mut().button_padding = TOUCH_PAD;
+            ui.spacing_mut().interact_size.y = TOUCH_H;
+            // the run controls as icons, in Visual Studio's order
+            self.controls.clear();
+            let r = icon_button(ui, Icon::Run, stopped, t(ja, "実行 (F5)", "Continue (F5)"));
+            self.controls.push(("run", r.rect));
+            if r.clicked() {
+                m.debug_resume();
+                cmds.push(DebugCmd::Running);
+            }
+            let r = icon_button(ui, Icon::Break, !stopped, t(ja, "停止 (F5)", "Break (F5)"));
+            self.controls.push(("break", r.rect));
+            if r.clicked() {
                 m.debug_break();
             }
-            ui.add_enabled_ui(stopped, |ui| {
-                let steps = [
-                    (StepAction::Into, t(ja, "ステップイン", "Step in"), t(ja, "1 命令実行 (F11)", "one instruction, into calls")),
-                    (StepAction::Over, t(ja, "ステップオーバー", "Step over"), t(ja, "CALL は最後まで実行 (F10)", "run a call to its end")),
-                    (StepAction::Out, t(ja, "ステップアウト", "Step out"), t(ja, "呼び出し元へ戻るまで実行", "until this subroutine returns")),
-                ];
-                for (action, label, tip) in steps {
-                    if ui.button(label).on_hover_text(tip).clicked() {
-                        m.debug_step(self.cpu, action);
-                        cmds.push(DebugCmd::Running);
-                    }
+            let r = icon_button(ui, Icon::Restart, true, t(ja, "リセット", "Reset"));
+            self.controls.push(("reset", r.rect));
+            if r.clicked() {
+                cmds.push(DebugCmd::Reset);
+            }
+            ui.separator();
+            let steps = [
+                (StepAction::Into, Icon::StepInto, "step_into", t(ja, "ステップイン: 1 命令実行 (F11)", "Step into: one instruction (F11)")),
+                (StepAction::Over, Icon::StepOver, "step_over", t(ja, "ステップオーバー: CALL は最後まで実行 (F10)", "Step over: a call runs to its end (F10)")),
+                (StepAction::Out, Icon::StepOut, "step_out", t(ja, "ステップアウト: 呼び出し元へ戻るまで実行 (Shift+F11)", "Step out: until this subroutine returns (Shift+F11)")),
+            ];
+            for (action, icon, name, tip) in steps {
+                let r = icon_button(ui, icon, stopped, tip);
+                self.controls.push((name, r.rect));
+                if r.clicked() {
+                    m.debug_step(self.cpu, action);
+                    cmds.push(DebugCmd::Running);
                 }
-            });
+            }
             ui.separator();
             if m.cpu_count() > 1 {
                 let name = m.cpu_name(self.cpu).unwrap_or("?").to_string();
@@ -287,9 +413,6 @@ impl Debugger {
                     }
                 });
                 ui.separator();
-            }
-            if ui.button(t(ja, "リセット", "Reset")).clicked() {
-                cmds.push(DebugCmd::Reset);
             }
             if ui.button(t(ja, "状態を保存", "Save state")).clicked() {
                 cmds.push(DebugCmd::SaveState);
