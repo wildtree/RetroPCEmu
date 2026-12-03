@@ -276,6 +276,8 @@ impl Z80Dma {
             0xAF => self.int_enabled = false,
             0xAB => self.int_enabled = true,
             0xA3 => {
+                // reset and disable interrupts: a force ready ends too
+                self.force_ready = false;
                 self.int_enabled = false;
                 self.pending = false;
                 self.update_int(ctx);
