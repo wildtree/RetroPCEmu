@@ -1,0 +1,397 @@
+# NEC PC-6001mkIISR
+#
+# Z80 3.58MHz, 64KB RAM, YM2203 (OPN: FM 3 channels + SSG) at 4MHz, uPD7752 voice,
+# the keyboard/cassette sub-CPU behind the 8255 at 90h, and the SR screen
+# (640x240: 40/80-column text, 320x200 16-colour and 640x200 4-colour bitmaps).
+#
+# The memory is mapped in 8KB windows: in SR mode by ports 60h-6Fh (`p6sr_memory`),
+# in the mkII-compatible mode (port C8h bit 0 = 1) by ports F0h-F2h as on the mkII.
+# At reset SYSTEMROM1 starts in SR mode; its boot code chooses the BASIC.
+# Interrupts: the mkII ones, plus the SR vector registers B8h-BFh and the mask /
+# vector-select ports FAh / FBh. The sub-CPU also answers the SR date command (the
+# host's local time) and stores the TV reservation data.
+#
+# The PC-6031SR disk unit (menu 設定 > ディスクユニット) takes 1D and 1DD disks (.d88).
+#
+# Behaviour follows PC6001VX (VM64). Not emulated: RS-232C, printer, the TV / teloper
+# control, the 戦士のカートリッジmkII's SCC. The voice is synthesised approximately.
+#
+# ROM files (in <data dir>/PC-6001mkIISR/ROM): SYSTEMROM1.64, SYSTEMROM2.64 (64KB each;
+# SYSTEMROM2 holds the voice and kanji ROMs), CGROM68.64 (16KB character generator).
+# Without CGROM68.64 the mkII fonts CGROM60.62 + CGROM60m.62 (copied into the same
+# folder) stand in: the compatible modes then show the right characters, the SR text
+# modes do not.
+
+[machine]
+name = "PC-6001mkIISR"
+description = "NEC PC-6001mkIISR: Z80 3.58MHz, SR / N66 BASIC, OPN (FM), SR screen modes"
+rom_dir = "../ROM/PC-6001mk2SR"
+keyboard = "p6_keyboard.toml"   # on-screen keyboard
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "ShiftLeft", "KeyZ", "Enter", "Pause", "Escape", "Escape", "KeyP"]
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = 3580000
+
+[clock.opn]
+hz = 4000000          # YM2203, its own oscillator (PC6001VX)
+
+# ======================================================================= memory
+
+[[region]]
+name = "sysrom1"      # SR BASIC, mkII-compatible BASIC (pages 0-3), boot code
+size = 0x10000
+files = [{ file = "SYSTEMROM1.64", offset = 0 }]
+
+[[region]]
+name = "sysrom2"      # menu, voice (pages 2-3), kanji (pages 4-7)
+size = 0x10000
+files = [{ file = "SYSTEMROM2.64", offset = 0 }]
+
+[[region]]
+name = "cg_mk2"       # stand-in for CGROM68: the mkII fonts
+size = 0x4000
+optional = true
+files = [{ file = "CGROM60.62", offset = 0 }, { file = "CGROM60m.62", offset = 0x2000, alt = "CGROM60.62" }]
+
+[[region]]
+name = "cgrom"        # N60 font (0000h), 8x8 font (1000h), N60m / SR 20-line font (2000h)
+size = 0x4000
+files = [{ file = "CGROM68.64", offset = 0 }]
+fallback = { region = "cg_mk2" }
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "exram"        # expansion RAM of the cartridge slot
+size = 0x10000
+
+[[switch]]
+name = "disk_drives"
+label = "Disk unit"
+label_ja = "ディスクユニット"
+group = "Expansion"
+default = 1
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PC-6031SR (1 drive)", label_ja = "PC-6031SR (1 台)", value = 1 },
+  { label = "PC-6031SR x 2 (2 drives)", label_ja = "PC-6031SR x 2 (2 台)", value = 2 },
+]
+
+[[space]]
+name = "main"
+# one more wait state while the video circuit reads memory (as the mkII)
+wait = "ppi_pc[1] && !bus_vblank && !bus_hblank"
+
+[[iospace]]
+name = "io"
+mask = 0xFF
+
+# ======================================================================= latches
+
+[[latch]]
+name = "portF0"       # compatible mode: read banks 0000-3FFF / 4000-7FFF
+reset = 0x71
+
+[[latch]]
+name = "portF1"       # compatible mode: read banks 8000-BFFF / C000-FFFF
+reset = 0xDD
+
+[[latch]]
+name = "portF2"       # compatible mode: write banks
+reset = 0x50
+
+[[latch]]
+name = "portF3"       # bit 7: M1 wait, 6: ROM wait, 5: RAM wait; bit 2: timer interrupt mask
+reset = 0xC0
+
+[[latch]]
+name = "portF6"       # timer divider
+reset = 0x03
+
+[[latch]]
+name = "portF7"       # timer interrupt vector (compatible mode)
+reset = 0x06
+
+[[latch]]
+name = "portF8"       # CG ROM window: bit 6 enable, bits 5-3 / 2-0 its address
+reset = 0x43
+
+[[latch]]
+name = "portB0"       # bit 0: timer off, bits 1-2: VRAM bank, bit 3: cassette motor
+reset = 0x00
+
+[[latch]]
+name = "portC0"       # colour set
+reset = 0x00
+
+[[latch]]
+name = "portC1"       # screen mode / VRAM bank (SR: bit 0 200 lines, 1 40 columns, 2 text, 3 320 dots)
+reset = 0x06
+
+[[latch]]
+name = "portC8"       # bit 0: compatible mode (0 = SR), 2: 20 lines, 3: text, 4: graphic VRAM page
+reset = 0x0C
+
+[[latch]]
+name = "portC9"       # SR text address (bits 3-0, 4KB steps)
+reset = 0x00
+
+[[latch]]
+name = "portCA"       # horizontal scroll (low)
+
+[[latch]]
+name = "portCB"       # horizontal scroll (bits 9-8)
+
+[[latch]]
+name = "portCC"       # vertical scroll
+
+[[latch]]
+name = "portCD"
+
+[[latch]]
+name = "portCE"       # graphic VRAM window: line (low)
+
+[[latch]]
+name = "portCF"       # graphic VRAM window: line (bit 8)
+
+[[signal]]
+name = "sr_mode"
+expr = "!portC8[0]"
+
+[[signal]]
+name = "vbank"        # compatible modes: as the mkII
+expr = "(portB0[2:1] << 1) | portC1[1]"
+
+[[signal]]
+name = "vbase"
+expr = "vbank == 0 ? 0x8000 : vbank == 1 ? 0xC000 : vbank == 2 ? 0xC000 : vbank == 3 ? 0xE000 : vbank == 4 ? 0x0000 : vbank == 5 ? 0x8000 : vbank == 6 ? 0x4000 : 0xA000"
+
+# ======================================================================= memory map
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+read = "@mem"
+write = "@mem"
+offset = "0"
+
+# ======================================================================= I/O
+
+[[io]]
+space = "io"
+port = 0xF0
+latch = "portF0"
+
+[[io]]
+space = "io"
+port = 0xF1
+latch = "portF1"
+
+[[io]]
+space = "io"
+port = 0xF2
+latch = "portF2"
+
+[[io]]
+space = "io"
+port = 0xF3
+latch = "portF3"
+
+[[io]]
+space = "io"
+port = 0xF6
+latch = "portF6"
+
+[[io]]
+space = "io"
+port = 0xF7
+latch = "portF7"
+
+[[io]]
+space = "io"
+port = 0xF8
+latch = "portF8"
+
+[[io]]
+space = "io"
+port = 0xB0
+latch = "portB0"
+
+[[io]]
+space = "io"
+port = 0xC0
+write = ["portC0"]
+read = "0xFF"         # printer ready, no RS-232C carrier
+
+[[io]]
+space = "io"
+port = 0xC1
+latch = "portC1"
+
+[[io]]
+space = "io"
+port = 0xC8
+latch = "portC8"
+
+[[io]]
+space = "io"
+port = 0xC9
+latch = "portC9"
+
+[[io]]
+space = "io"
+port = 0xCA
+latch = "portCA"
+
+[[io]]
+space = "io"
+port = 0xCB
+latch = "portCB"
+
+[[io]]
+space = "io"
+port = 0xCC
+latch = "portCC"
+
+[[io]]
+space = "io"
+port = 0xCD
+latch = "portCD"
+
+[[io]]
+space = "io"
+port = 0xCE
+latch = "portCE"
+
+[[io]]
+space = "io"
+port = 0xCF
+latch = "portCF"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "sub"
+inputs = { int = "sub_int", m1_wait = "portF3[7]" }
+
+[[device]]
+name = "mem"            # 8KB banks (60h-6Fh) / compatible banks (F0h-F2h), C2h/C3h
+type = "p6sr_memory"
+sysrom1 = "sysrom1"
+sysrom2 = "sysrom2"
+cgrom = "cgrom"
+ram = "ram"
+cart = "cart"
+io = [{ space = "io", base = 0x60, reg = 0, count = 16 }, { space = "io", base = 0xC2, reg = 16, count = 2 }]
+inputs = { sr = "sr_mode", f0 = "portF0", f1 = "portF1", f2 = "portF2", f3 = "portF3", f8 = "portF8", cg_on = "!ppi_pc[2]", cg_sel = "portC1[1]", bitmap = "!portC8[3]", gvram_y = "portCE | (portCF[0] << 8)", gvram_page = "portC8[4]" }
+
+[[device]]
+name = "sub"            # keyboard / cassette sub-CPU, timer and interrupts (B8h-BFh, FAh, FBh)
+type = "p6_sub"
+sr = 1
+cpu_hz = 3580000
+keymap = "p6_keymap.toml"
+io = [{ space = "io", base = 0x90, count = 4 }, { space = "io", base = 0xB8, reg = 4, count = 8 }, { space = "io", base = 0xFA, reg = 12, count = 2 }]
+inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]", joy1 = "joy", sr_mode = "sr_mode", vrtc = "vblank" }
+outputs = { int = "sub_int", pc = "ppi_pc" }
+
+[[device]]
+name = "opn"            # YM2203: A0h address, A1h data, A2h read data, A3h status
+type = "ym2203"
+clock = "opn"
+io = [{ space = "io", base = 0xA0, reg = 0, count = 1, dir = "w" }, { space = "io", base = 0xA1, reg = 1, count = 1, dir = "w" },
+      { space = "io", base = 0xA2, reg = 1, count = 1, dir = "r" }, { space = "io", base = 0xA3, reg = 0, count = 1, dir = "r" }]
+# port A: joystick (port B bit 6 selects which), bit 6 hblank, bit 7 vblank
+inputs = { porta = "((opn_pb[6] ? ~joy : ~joy2) & 0x3F) | (hblank << 6) | (vblank << 7)" }
+outputs = { portb_out = "opn_pb" }
+volume = 1.0
+
+[[device]]
+name = "voice"          # uPD7752 formant voice synthesizer (TALK)
+type = "upd7752"
+io = [{ space = "io", base = 0xE0, count = 4 }]
+volume = 0.8
+
+[[device]]
+name = "disk"           # PC-6031SR mini floppy disk unit(s) at D0h-D3h (1D / 1DD)
+type = "pc6031"
+sr = 1
+drives = 2
+slot_prefix = "fdd"
+io = [{ space = "io", base = 0xD0, count = 4 }]
+inputs = { connected = "disk_drives" }
+
+[[device]]
+name = "cart"           # cartridge slot: plain ROM or 戦士のカートリッジ (by image size)
+type = "p6_cartridge"
+ram = "ram"
+exram = "exram"
+io = [{ space = "io", base = 0x30, reg = 0, count = 8 }, { space = "io", base = 0x7F, reg = 8, count = 1 }, { space = "io", base = 0x06, reg = 9, count = 2 }]
+inputs = { f2 = "portF2" }
+
+[[device]]
+name = "joystick1"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "joystick2"
+type = "joystick"
+pad = 1
+outputs = { state = "joy2" }
+
+# ======================================================================= video
+
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.25
+inputs = { line_hz = 15700, lines = 262, vblank_lines = 62 }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "bus_timing"     # when the video circuit holds the bus (as the mkII)
+type = "video_timing"
+inputs = { line_hz = 15700, lines = 262, vblank_lines = "portC1[1] ? 70 : 62", hblank_permille = "portC1[1] ? 333 : 193" }
+outputs = { vblank = "bus_vblank", hblank = "bus_hblank" }
+
+[[device]]
+name = "video"          # SR screen; the mkII screen (doubled) in the compatible mode
+type = "p6sr_video"
+ram = "ram"
+font = "cgrom"
+io = { space = "io", base = 0x40, count = 4 }
+inputs = { sr = "sr_mode", c0 = "portC0", c1 = "portC1", c8 = "portC8", c9 = "portC9", scroll_x = "portCA | (portCB[1:0] << 8)", scroll_y = "portCC", base = "vbase" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 240
+aspect = 1.3333
+inputs = { vsync = "vblank" }
+layers = [{ device = "video" }]

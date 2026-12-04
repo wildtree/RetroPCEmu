@@ -108,6 +108,8 @@ pub struct Upd765 {
     pub(crate) check_density: bool,
     /// what MediaCmd::NewBlank inserts
     pub(crate) blank_disk: fn() -> Disk,
+    /// 80-track (1DD) drives
+    pub(crate) dd: bool,
 }
 
 const EV_BYTE: u32 = 0;
@@ -203,6 +205,7 @@ impl Upd765 {
             hd_mode,
             check_density: bc.int("check_density", 1) != 0,
             blank_disk: || Disk::blank(0x00),
+            dd: false,
         })
     }
 
@@ -289,8 +292,16 @@ impl Upd765 {
         self.finish(res, ctx);
     }
 
+    /// Where the head is in the image's track list (cylinder * 2 + head). In an
+    /// 80-track drive (`dd`) a 1D disk is read the way PC6001VX's 1DD drives read
+    /// one: cylinder n sees the image's track n of side 0, so the 1D tracks (kept
+    /// at 2t) are found by double-stepping.
     fn track_index(&self) -> usize {
-        self.drives[self.us].pcn as usize * 2 + self.hd as usize
+        let pcn = self.drives[self.us].pcn as usize;
+        if self.dd && !self.drives[self.us].disk().is_some_and(|d| d.double_track()) {
+            return if self.hd == 0 { pcn } else { usize::MAX };
+        }
+        pcn * 2 + self.hd as usize
     }
 
     /// Locate the sector (C,H,R,N) on the current track.
@@ -578,12 +589,15 @@ impl Upd765 {
                 let t = self.track_index();
                 let mf = self.cmd[0] & 0x40 != 0;
                 let drive = &mut self.drives[us];
-                let secs: Vec<(u8, u8, u8, u8)> = drive.disk().unwrap().tracks[t]
-                    .sectors
-                    .iter()
-                    .filter(|s| !self.check_density || (s.density & 0x40 == 0) == mf)
-                    .map(|s| (s.c, s.h, s.r, s.n))
-                    .collect();
+                let secs: Vec<(u8, u8, u8, u8)> = drive
+                    .disk()
+                    .unwrap()
+                    .tracks
+                    .get(t)
+                    .map(|tr| {
+                        tr.sectors.iter().filter(|s| !self.check_density || (s.density & 0x40 == 0) == mf).map(|s| (s.c, s.h, s.r, s.n)).collect()
+                    })
+                    .unwrap_or_default();
                 if secs.is_empty() {
                     self.st1 = 0x01;
                     self.rw_result(0x40, ctx);
@@ -663,9 +677,11 @@ impl Upd765 {
             self.n = last.n;
         }
         let us = self.us;
-        if let Some(d) = self.drives[us].disk_mut() {
-            d.tracks[t].sectors = secs;
+        if let Some(tr) = self.drives[us].disk_mut().and_then(|d| {
             d.dirty = true;
+            d.tracks.get_mut(t)
+        }) {
+            tr.sectors = secs;
         }
         self.rw_result(0x00, ctx);
     }

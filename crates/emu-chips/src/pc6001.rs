@@ -27,6 +27,13 @@ const IN_JOY1: u32 = 2;
 const IN_SR: u32 = 3;
 const IN_VRTC: u32 = 4;
 
+/// TV reservation data at power-on (PC6001VX)
+const TVR_RESET: [u8; 32] = {
+    let mut t = [0xFF; 32];
+    t[0] = 0xA6;
+    t
+};
+
 /// Key codes the sub-CPU sends: [normal, shift, kana, kana+shift][row * 8 + bit]
 /// (matrix of 10 rows; row 0: -, CTRL, SHIFT, GRAPH; row 9 bit 0: KANA).
 #[rustfmt::skip]
@@ -83,6 +90,13 @@ static KEYTABLE: [[u8; 80]; 4] = [
 /// (vector 22h) in SR mode while the timer is enabled; it lapses after a line if
 /// not taken. The timer counts `timer_div` + 1 periods of 56 CPU clocks in SR mode
 /// and 1792 otherwise (`cpu_hz`, 3.58MHz).
+///
+/// The SR sub-CPU also answers (after PC6001VX's SUB68): 30h TV reservation write
+/// (the bytes that follow, up to FFh or 32 of them, are stored), 31h TV reservation
+/// read (interrupt 18h, then the stored bytes up to FFh), 32h date (interrupt 1Ah,
+/// then five BCD bytes: month << 4 | weekday (Monday 0 - Sunday 6), day, hour,
+/// minute, second, from the host's local time). Each read of port 90h after the
+/// interrupt gives the next byte.
 pub struct P6Sub {
     id: DevId,
     map: Vec<Vec<(u8, u8)>>,
@@ -130,6 +144,12 @@ pub struct P6Sub {
     sr_mask: u8,
     /// port FBh: sources using their vector register
     sr_vec_on: u8,
+    /// TV reservation data (command 30h stores, 31h reads back)
+    tvr: [u8; 32],
+    /// command 30h: bytes stored so far (None: not receiving)
+    tvr_write: Option<u8>,
+    /// bytes still to come after the one in `keycode` (31h / 32h replies)
+    reply: Vec<u8>,
 }
 
 impl P6Sub {
@@ -197,7 +217,31 @@ impl P6Sub {
             vectors: [0; 8],
             sr_mask: 0xFF,
             sr_vec_on: 0,
+            tvr: TVR_RESET,
+            tvr_write: None,
+            reply: vec![],
         })
+    }
+
+    /// An interrupt whose data is several bytes: the first is read with the vector's
+    /// data, the rest one per read of port 90h.
+    fn sub_irq_data(&mut self, vector: u8, data: &[u8], ctx: &mut Ctx) {
+        let Some((first, rest)) = data.split_first() else { return };
+        self.keycode = *first;
+        self.reply = rest.iter().rev().copied().collect();
+        self.sub_irq(vector, ctx);
+    }
+
+    /// The date reply of command 32h: the host's local time.
+    fn date_bytes() -> [u8; 5] {
+        let t = crate::upd1990::host_unix_time() + crate::upd1990::host_utc_offset();
+        let days = t.div_euclid(86400);
+        let secs = t.rem_euclid(86400);
+        let (_, m, d) = crate::upd1990::civil(days);
+        // 1970-01-01 was a Thursday; Monday = 0
+        let wday = (days + 3).rem_euclid(7);
+        let bcd = |v: i64| (((v / 10) << 4) | (v % 10)) as u8;
+        [((m << 4) | wday) as u8, bcd(d), bcd(secs / 3600), bcd(secs / 60 % 60), bcd(secs % 60)]
     }
 
     fn raise(&mut self, bit: u8, ctx: &mut Ctx) {
@@ -274,6 +318,10 @@ impl P6Sub {
 
     /// A key code produced by the keyboard (or typed as a host character).
     fn key(&mut self, code: u8, fnkey: bool, ctx: &mut Ctx) {
+        if !self.reply.is_empty() {
+            // the sub-CPU is still sending a reply: the key waits (dropped here)
+            return;
+        }
         if fnkey {
             if code == 0xFA || !self.cas_switch {
                 self.keycode = code;
@@ -337,6 +385,8 @@ impl Device for P6Sub {
         self.vectors = [0; 8];
         self.sr_mask = 0xFF;
         self.sr_vec_on = 0;
+        self.tvr_write = None;
+        self.reply.clear();
         self.port_c = 0xFF;
         self.pc_latch = 0xFF;
         ctx.set_signal(self.pc_out, 0xFF);
@@ -358,7 +408,13 @@ impl Device for P6Sub {
     }
     fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
         match reg {
-            0 => self.keycode,
+            0 => {
+                let v = self.keycode;
+                if let Some(next) = self.reply.pop() {
+                    self.keycode = next;
+                }
+                v
+            }
             2 => self.port_c,
             12 => self.sr_mask,
             13 => self.sr_vec_on,
@@ -379,7 +435,19 @@ impl Device for P6Sub {
                     self.tape_modified = true;
                 }
             }
+            0 if self.tvr_write.is_some() => {
+                let n = self.tvr_write.unwrap_or(0);
+                self.tvr[n as usize] = v;
+                self.tvr_write = if v == 0xFF || n + 1 >= 32 { None } else { Some(n + 1) };
+            }
             0 => match v {
+                0x30 if self.sr => self.tvr_write = Some(0),
+                0x31 if self.sr => {
+                    let end = self.tvr.iter().position(|&b| b == 0xFF).map_or(32, |i| i + 1);
+                    let data = self.tvr[..end].to_vec();
+                    self.sub_irq_data(0x18, &data, ctx);
+                }
+                0x32 if self.sr => self.sub_irq_data(0x1A, &Self::date_bytes(), ctx),
                 0x38 => self.rec_byte = true,
                 0x06 => ctx.schedule_in(self.id, EV_JOY, 3333 * US),
                 0x19 | 0x39 => {
@@ -686,6 +754,9 @@ impl Device for P6Sub {
         s.f(&mut self.vectors);
         s.f(&mut self.sr_mask);
         s.f(&mut self.sr_vec_on);
+        s.f(&mut self.tvr);
+        s.f(&mut self.tvr_write);
+        s.f(&mut self.reply);
     }
 }
 

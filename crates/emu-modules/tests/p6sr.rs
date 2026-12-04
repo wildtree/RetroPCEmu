@@ -377,3 +377,119 @@ fn pc6031sr_set_mode_and_get_memory() {
     m.io_write("io", 0xD1, 0x12);
     assert_eq!(m.io_read("io", 0xD0), Some(0xFF));
 }
+
+fn ack(m: &mut Machine) -> u8 {
+    let id = m.device_id("sub").unwrap();
+    let devs = &m.devs[..];
+    let mut ctx = emu_core::Ctx::new(&mut m.w, devs);
+    ctx.int_ack(Some(id))
+}
+
+#[test]
+fn sr_sub_cpu_date_and_tv_reservation() {
+    let mut m = machine();
+    m.io_write("io", 0xFA, !0x01); // unmask the sub CPU
+    // 32h: interrupt 1Ah, then month / weekday, day, hour, minute, second in BCD
+    m.io_write("io", 0x90, 0x32);
+    m.run_for(MS);
+    assert_eq!(m.signal_value("int"), Some(1));
+    assert_eq!(ack(&mut m), 0x1A);
+    let d: Vec<u8> = (0..5).map(|_| m.io_read("io", 0x90).unwrap()).collect();
+    assert!((1..=12).contains(&(d[0] >> 4)) && d[0] & 15 < 7, "month / weekday {:02X}", d[0]);
+    let bcd = |v: u8| (v >> 4) * 10 + (v & 15);
+    assert!(d[1..].iter().all(|v| v & 15 < 10), "BCD {:02X?}", d);
+    assert!((1..=31).contains(&bcd(d[1])) && bcd(d[2]) < 24 && bcd(d[3]) < 60 && bcd(d[4]) < 60, "{:02X?}", d);
+    // 31h before anything is stored: A6h, then the end mark
+    m.io_write("io", 0x90, 0x31);
+    m.run_for(MS);
+    assert_eq!(ack(&mut m), 0x18);
+    assert_eq!([m.io_read("io", 0x90), m.io_read("io", 0x90)], [Some(0xA6), Some(0xFF)]);
+    // 30h stores the bytes up to FFh; 31h gives them back
+    for v in [0x30, 0x12, 0x34, 0x56, 0xFF] {
+        m.io_write("io", 0x90, v);
+    }
+    m.run_for(MS);
+    assert_eq!(m.signal_value("int"), Some(0), "the stored bytes are not commands");
+    m.io_write("io", 0x90, 0x31);
+    m.run_for(MS);
+    assert_eq!(ack(&mut m), 0x18);
+    let back: Vec<u8> = (0..4).map(|_| m.io_read("io", 0x90).unwrap()).collect();
+    assert_eq!(back, [0x12, 0x34, 0x56, 0xFF]);
+}
+
+const DISK: &str = r#"
+[machine]
+name = "6601sr disk test"
+
+[[iospace]]
+name = "io"
+mask = 0xFF
+
+[[device]]
+name = "disk"
+type = "p66_disk"
+drives = 2
+dd = 1
+io = { space = "io", base = 0xDC, reg = 8, count = 2 }
+"#;
+
+/// A D88 image with one 256-byte sector (C = `c`, R = 1) at each given track entry.
+fn d88_at(media: u8, entries: &[(usize, u8)]) -> Vec<u8> {
+    let mut d = vec![0u8; 0x2B0];
+    d[0x1B] = media;
+    for &(e, c) in entries {
+        let off = d.len() as u32;
+        d[0x20 + e * 4..0x24 + e * 4].copy_from_slice(&off.to_le_bytes());
+        let mut h = [0u8; 16];
+        h[0] = c;
+        h[2] = 1;
+        h[3] = 1;
+        h[4] = 1;
+        h[0x0F] = 0x01;
+        d.extend_from_slice(&h);
+        d.extend(vec![0xE5; 256]);
+    }
+    let size = d.len() as u32;
+    d[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    d
+}
+
+fn fdc(m: &mut Machine, bytes: &[u8]) -> Vec<u8> {
+    for &b in bytes {
+        m.io_write("io", 0xDD, b);
+    }
+    m.run_for(MS);
+    let mut res = vec![];
+    while m.io_read("io", 0xDC).unwrap() & 0xD0 == 0xD0 {
+        res.push(m.io_read("io", 0xDD).unwrap());
+    }
+    res
+}
+
+/// SEEK drive 0 to `cyl`, then READ ID: the C found there, if any.
+fn id_at(m: &mut Machine, cyl: u8) -> Option<u8> {
+    fdc(m, &[0x0F, 0x00, cyl]);
+    m.run_for(20 * MS);
+    fdc(m, &[0x08]);
+    let r = fdc(m, &[0x4A, 0x00]);
+    (r.first().copied().unwrap_or(0xFF) & 0xC0 == 0).then(|| r[3])
+}
+
+#[test]
+fn pc6601sr_drive_is_80_tracks_and_double_steps_1d_disks() {
+    let mut fs = MemFs::default();
+    fs.files.insert("t.toml".into(), DISK.as_bytes().to_vec());
+    let mut m = emu_core::build("t.toml", &fs, &emu_modules::registry()).expect("builds");
+    m.reset();
+    // a 1DD disk: cylinder n is track entry 2n, up to cylinder 79
+    m.insert_media("fdd0", d88_at(0x10, &[(2, 1), (158, 79)]), "dd.d88").unwrap();
+    assert_eq!(id_at(&mut m, 1), Some(1));
+    assert_eq!(id_at(&mut m, 79), Some(79));
+    // a 1D disk (track t at entry 2t): found at cylinder 2t
+    m.insert_media("fdd0", d88_at(0x00, &[(0, 0), (2, 1)]), "1d.d88").unwrap();
+    assert_eq!(id_at(&mut m, 1), None, "odd cylinder: between 1D tracks");
+    assert_eq!(id_at(&mut m, 2), Some(1));
+    // the blank disk is 1DD, formatted to cylinder 79
+    m.media_command("fdd0", emu_core::MediaCmd::NewBlank).unwrap();
+    assert_eq!(id_at(&mut m, 79), Some(79));
+}

@@ -140,6 +140,21 @@ pub(crate) fn blank_basic() -> Disk {
     d
 }
 
+/// A blank disk for an 80-track (1DD) drive: 80 physically formatted tracks of 16
+/// sectors (media byte 10h, as PC6001VX marks 1DD disks), with the disk BASIC
+/// directory and allocation table of `blank_basic` on track 18, so BASIC that treats
+/// it as a 1D disk can use its first 40 tracks.
+pub(crate) fn blank_1dd_basic() -> Disk {
+    let mut d = blank_basic();
+    d.media = 0x10;
+    for t in TRACKS..TRACKS * 2 {
+        d.tracks[t * 2].sectors = (1..=SECTORS as u8)
+            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, data: vec![0xFF; 256] })
+            .collect();
+    }
+    d
+}
+
 impl Pc6031 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let n = bc.int("drives", 1).clamp(1, 4) as usize;
@@ -571,6 +586,7 @@ impl Device for Pc6031 {
         }
     }
     fn media_command(&mut self, slot: usize, cmd: MediaCmd, _ctx: &mut Ctx) -> Result<(), String> {
+        let sr = self.sr;
         let d = self.drives.get_mut(slot).ok_or("no such drive")?;
         match cmd {
             MediaCmd::SelectImage(i) => {
@@ -585,7 +601,8 @@ impl Device for Pc6031 {
                 }
             }
             MediaCmd::NewBlank => {
-                let mut x = blank_basic();
+                // the SR unit takes 1DD disks too: give it one it can use either way
+                let mut x = if sr { blank_1dd_basic() } else { blank_basic() };
                 x.dirty = true;
                 d.disks = vec![x];
                 d.cur = 0;

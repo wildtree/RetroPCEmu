@@ -17,6 +17,8 @@
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込み、PC-6031 ディスク (起動・SAVE/LOAD)、拡張 ROM カートリッジ (EXAS コンパイラ、GAME コンパイラ等)、戦士のカートリッジ (XeGrader 体験版) を確認 |
+| NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | SR のメモリ (8KB バンク)・画面 (SR モードと mkII 互換モード)・割り込み、OPN (YM2203)、サブ CPU の日付・TV 予約、PC-6031SR (1D/1DD)。互換 ROM (SYSTEMROM 0.5.3) で起動メニュー・モード 5 の N66 BASIC、PC-6031SR での SAVE/LOAD を確認。SR BASIC・SR の画面モードは実際のソフトでは未確認 |
+| NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブ (80 トラック) を内蔵した機種。互換 ROM で起動メニュー・モード 5、新規ディスク (1DD) での SAVE/LOAD を確認 |
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
 `emu-chips` に 1 ファイル足しています)。PC-8001・PC-8001mkII・PC-8801FH は同じディスクユニット
@@ -351,6 +353,8 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-6001 | BASICROM.60 (16KB), CGROM60.60 (4KB) (SUBCPU.60 は使わない) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 | PC-6601 | BASICROM.66, VOICEROM.66, KANJIROM.66, CGROM60.66, CGROM66.66 (40 桁表示用のフォント。無ければ CGROM60.66 で代用) (任意: f40.wav〜f44.wav) |
+| PC-6001mkIISR | SYSTEMROM1.64, SYSTEMROM2.64 (64KB ずつ。音声・漢字 ROM は SYSTEMROM2 の中), CGROM68.64 (16KB の文字フォント。無ければ同じフォルダの CGROM60.62 + CGROM60m.62 で代用: 互換モードの文字は正しく出るが、SR モードのテキストは正しくない) (任意: f40.wav〜f44.wav) |
+| PC-6601SR | SYSTEMROM1.68, SYSTEMROM2.68, CGROM68.68 (代用は PC-6001mkIISR と同じ) (任意: f40.wav〜f44.wav) |
 
 PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
 中のフォント (1000h から) を使います。PC-8801 では漢字 ROM (kanji1.rom) が必須、PC-8001 / PC-8001mkII では
@@ -745,11 +749,15 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 * PC-6601: 内蔵ドライブのモーター・ドライブ選択 (ポート D6h)、書き込み補償 (D8h) は何もしない。DMA は FDC が
   バイトを出すとすぐ転送する (実際の転送時間は再現していない)。外付けドライブ選択 (ポート B1h bit 2) では
   ポート D0h〜D3h が FFh になるだけで、PC-6031 はつながっていない。CPU は 4MHz (PC6001VX と同じ)
-* PC-6001mkIISR / PC-6601SR: 機種の定義はまだ無く、部品だけ (`p6sr_memory`、`p6sr_video`、`p6_sub` と
-  `pc6031` の `sr = 1`)。動作は PC6001VX の作りに合わせ、MAME と食い違うところ (ポート C1h の意味、テキストと
-  ビットマップの切り替えビット、タイマーの周期など) は PC6001VX に従っている。SR の ROM での確認はまだ。
-  未実装: SR の 8049 サブ CPU の違い (あれば)、80 桁モードの画素クロック、ビットマップの 204 ライン目以降の
-  表示位置の細部、テレビ・テロッパー、1DD のブランクディスク
+* PC-6001mkIISR / PC-6601SR (`pc6001mk2sr.toml`、`pc6601sr.toml`): 部品は `p6sr_memory`、`p6sr_video`、
+  `p6_sub` と `pc6031` の `sr = 1`、`p66_disk` の `dd = 1`。動作は PC6001VX の作りに合わせ、MAME と食い違うところ (ポート C1h の意味、テキストと
+  ビットマップの切り替えビット、タイマーの周期など) は PC6001VX に従っている。確認は互換 ROM (互換モードの
+  N66 BASIC が起動する) でだけで、実機の SYSTEMROM・SR BASIC・SR の画面モードを使うソフトではまだ。OPN は
+  PC6001VX と同じ 4MHz。戦士のカートリッジの「6000h〜7FFFh への書き込みをカートリッジにも渡す」動作は SR の定義ではまだしていない
+  サブ CPU の SR 専用コマンド (日付 32h はホストの現地時刻、TV 予約 30h/31h は保存と読み出しだけ)、
+  6601SR の 80 トラック (1DD) 内蔵ドライブ (`p66_disk` の `dd = 1`)、1DD の新規ディスクも部品にある。
+  未実装: 80 桁モードの画素クロック、ビットマップの 204 ライン目以降の表示位置の細部、テレビ・テロッパー
+  (TV 予約の内容でテレビを操作すること)
 * PC-6001: テキストは MC6847 の色 (暗い緑の地に明るい緑の文字、CSS で橙)。緑は PC6001VX の画面、橙は MAME の
   値に合わせたもので、実機の色合いとの照合はまだ。グラフィックモードの周辺色は画面先頭の属性で決めている (実機は表示中の属性)
 * メモリウェイト (machines/README.md「ウェイト」)。値は他のエミュレータの実装に合わせたもので、実機で測った

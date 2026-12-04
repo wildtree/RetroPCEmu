@@ -43,6 +43,12 @@ impl Disk {
         Disk { name: String::new(), write_protect: false, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false }
     }
 
+    /// A disk of 80 tracks per side kept at 2t (a 1DD disk: media byte 10h, as
+    /// PC6001VX writes it, or anything recorded past cylinder 41).
+    pub fn double_track(&self) -> bool {
+        self.media == 0x10 || self.tracks.iter().skip(84).any(|t| !t.sectors.is_empty())
+    }
+
     /// Parse every disk in a (possibly multi-disk) D88 file.
     pub fn parse_d88(data: &[u8]) -> Result<Vec<Disk>, String> {
         let mut disks = vec![];

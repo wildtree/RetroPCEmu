@@ -25,7 +25,13 @@
 //! Blank disks are formatted for disk BASIC (1D, 40 tracks x 16 sectors x 256 bytes,
 //! directory on track 18).
 //!
-//! params: drives (2), slot_prefix ("fdd"), sector_gap_us.
+//! PC-6601SR (param `dd` = 1): the drives are 80-track 1DD drives. A 1DD disk
+//! (D88 media byte 10h) has its tracks at cylinders 0-79; a 1D disk is seen as
+//! PC6001VX's 1DD drive sees it: cylinder n reads the image's track entry n, so the
+//! program double-steps to reach 1D track t (entry 2t). Blank disks are 1DD with the
+//! 1D disk BASIC directory on track 18.
+//!
+//! params: drives (2), slot_prefix ("fdd"), sector_gap_us, dd.
 
 use crate::upd765::Upd765;
 use emu_core::{BuildCtx, Ctx, Device, MediaCmd, MediaInfo, MediaStatus, StateIo};
@@ -44,7 +50,8 @@ impl P66Disk {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let mut fdc = Upd765::new(bc)?;
         fdc.check_density = false;
-        fdc.blank_disk = crate::pc6031::blank_basic;
+        fdc.dd = bc.int("dd", 0) != 0;
+        fdc.blank_disk = if fdc.dd { crate::pc6031::blank_1dd_basic } else { crate::pc6031::blank_basic };
         Ok(P66Disk { fdc, buf: [0; 0x400], length: 0, moved: 0, ext_drive: false, b2_out: false })
     }
 
