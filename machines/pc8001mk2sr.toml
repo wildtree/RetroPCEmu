@@ -1,0 +1,724 @@
+# NEC PC-8001mkIISR (1985)
+#
+#   Z80 4MHz, 64KB RAM, N-BASIC + N80-BASIC (32KB) and N80SR-BASIC (40KB) ROMs,
+#   48KB graphics VRAM (B/R/G planes at 8000h-BFFFh, selected by ports 5Ch-5Fh, or
+#   through the PC-8801 SR ALU), YM2203 (OPN), uPD3301 CRTC + 8257 DMA text,
+#   external PC-80S31 disk unit.
+#
+# The PC-8001mkII definition with the SR's parts added. Port meanings follow CSCP
+# (ePC-8001mkIISR) and MAME's pc8001 driver; where they differ (the graphics mode
+# bits, which MAME leaves unfinished), CSCP. Not checked against real ROMs: none was
+# at hand when this was written.
+#
+# ROMs (CSCP's names): N80_2.ROM (N-BASIC / N80-BASIC, 32KB), N80_3.ROM (N80SR-BASIC,
+# 40KB; or N80SR.ROM 32KB + 80SR_4TH.ROM 8KB), 80SRCG.ROM (character ROM with the
+# hiragana; or a font in KANJI80R.ROM / KANJI1.ROM at 1000h, and HIRAFONT.ROM),
+# disk.rom (PC-80S31).
+
+[machine]
+name = "PC-8001mkIISR"
+description = "NEC PC-8001mkIISR: Z80 4MHz, N80SR-BASIC, 3-plane graphics with ALU, OPN, PC-80S31 disk unit"
+rom_dir = "../ROM/PC-8001mk2SR"
+keyboard = "pc8001_keyboard.toml"   # on-screen keyboard
+
+[[module]]
+file = "parts/pc80s31.toml"
+prefix = "disk"
+connect = { host_io = "main_io" }
+
+# PCG (HAL Laboratory programmable character generator), machines/parts/pcg.toml
+[[module]]
+file = "parts/pcg.toml"
+prefix = "pcg"
+connect = { host_io = "main_io", cgrom = "cgrom", cgfont = "cgfont", model = "pcg_model" }
+
+[[switch]]
+name = "pcg_model"
+label = "PCG"
+label_ja = "PCG (ハル研究所)"
+group = "Expansion"
+default = 0
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PCG-8100", value = 1 },
+  { label = "PCG-8200", value = 2 },
+]
+
+[[switch]]
+name = "basic_mode"
+label = "BASIC mode"
+label_ja = "BASICモード"
+group = "Front panel"
+default = 2
+reset = true
+# V2 (N80SR) starts in the SR ROM with the SR graphics; V1 (N80) and N are the mkII
+# modes (CSCP: boot mode; ports 30h bits 0-1 and 31h bit 7 read it back)
+choices = [
+  { label = "N80SR-BASIC (V2)", value = 2 },
+  { label = "N80-BASIC (V1)", value = 1 },
+  { label = "N-BASIC", value = 0 },
+]
+
+[[switch]]
+name = "dsw1"
+label = "DSW1 (bits 1-7)"
+label_ja = "ディップスイッチ1"
+group = "DIP"
+default = 0xFE
+reset = true
+
+[[switch]]
+name = "dsw2"
+label = "DSW2"
+label_ja = "ディップスイッチ2"
+group = "DIP"
+default = 0xFF
+reset = true
+
+[[switch]]
+name = "tape_fast"
+label = "Fast tape loading"
+label_ja = "テープ高速読み込み"
+default = 1
+choices = [{ label = "Off (real time)", label_ja = "しない (実時間)", value = 0 }, { label = "On", label_ja = "する", value = 1 }]
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# Gamepad -> keyboard, for software without joystick support (menu 設定 > ゲームパッド).
+# Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Ten-key 2468 + Space"
+label_ja = "テンキー 2468 + スペース"
+up = "Numpad8"
+down = "Numpad2"
+left = "Numpad4"
+right = "Numpad6"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
+
+[[gamepad]]
+label = "Cursor keys + Space"
+label_ja = "カーソルキー + スペース"
+up = "ArrowUp"
+down = "ArrowDown"
+left = "ArrowLeft"
+right = "ArrowRight"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
+
+# PC-8001 games often steer with 5 / 1 2 3 on the ten-key, an upside-down T
+# (added last, so a saved choice of the ones above keeps its place)
+[[gamepad]]
+label = "Ten-key 1235 + Space"
+label_ja = "テンキー 1235 + スペース"
+up = "Numpad5"
+down = "Numpad2"
+left = "Numpad1"
+right = "Numpad3"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
+
+[clock.cpu]
+hz = 3993600          # 15.9744MHz / 4
+
+[clock.opn]
+hz = 3993600
+
+# ======================================================================= latches
+
+[[latch]]
+name = "port10"   # uPD1990 command (bits 0-2) and data in (bit 3), printer data
+[[latch]]
+name = "port30"   # bit0 80 columns, bit1 /COLOR, bit3 CMT motor, bits 4-5 serial mode
+[[latch]]
+name = "port31"   # bit0 N80 ROM at 6000h, bit1 RAM mode, bit2 V1: B&W / V2: 320 dots,
+reset = 0x01      # bit3 gfx on, bit4 V1: 320 dots / V2: colour, bits 5-7 background (B R G)
+[[latch]]
+name = "port32"   # read back (CSCP keeps it; nothing on the SR uses its bits)
+reset = 0x98
+# port 33h: bit1 SINTM (masks the OPN interrupt), bit2 PR1 (320x200: page 1 over
+# page 0), bit3 PR2 (graphics over text), bit4 HIRA (hiragana in place of katakana),
+# bit6 GVAM (8000h-BFFFh through the ALU), bit7 N80SR (the SR ROM at 0000h-7FFFh).
+# At power-on it is 80h in V2 mode and 0 otherwise; latches reset to a constant, so
+# this one keeps the value written XOR that difference (see the port33 signal).
+[[latch]]
+name = "port33w"
+[[latch]]
+name = "port34"   # ALU control 1
+[[latch]]
+name = "port35"   # ALU control 2: bits 0-2 compare planes, bits 4-5 GDM, bit7 GAM
+[[latch]]
+name = "port40"   # bit1 RTC STB, bit2 RTC CLK, bit5 beep
+[[latch]]
+name = "port53"   # bit0 hide text, bits 1-6 hide graphics planes / pages G0-G5
+[[latch]]
+name = "gvsel"    # GVRAM plane at 8000h-BFFFh: 5Ch B, 5Dh R, 5Eh G, 5Fh main RAM (3)
+reset = 3
+[[latch]]
+name = "port70"   # read back (software tells an SR from a mkII by it)
+[[latch]]
+name = "port71"   # bit0: 1 = the SR ROM's first 32KB, 0 = its 4th bank at 6000h-7FFFh
+reset = 0xFF
+[[latch]]
+name = "portE2"   # expansion RAM under the ROM (0000h-7FFFh): bit0 read it, bit4 write it
+
+[[latch]]
+name = "portE6"   # interrupt mask: bit0 CLOCK, bit1 VRTC, bit2 RXRDY
+
+# graphics palette (ports 54h-5Bh): bit0 B, bit1 R, bit2 G
+[[latch]]
+name = "pal0"
+[[latch]]
+name = "pal1"
+reset = 1
+[[latch]]
+name = "pal2"
+reset = 2
+[[latch]]
+name = "pal3"
+reset = 3
+[[latch]]
+name = "pal4"
+reset = 4
+[[latch]]
+name = "pal5"
+reset = 5
+[[latch]]
+name = "pal6"
+reset = 6
+[[latch]]
+name = "pal7"
+reset = 7
+
+[[signal]]
+name = "v2"       # SR mode (N80SR-BASIC)
+expr = "basic_mode == 2"
+
+[[signal]]
+name = "port33"
+expr = "port33w ^ (v2 ? 0x80 : 0)"
+
+[[signal]]
+name = "int_mask"   # priority_intc mask: bit n enables level n (level 4: OPN, port 33h bit 1)
+expr = "portE6[2] | (portE6[1] << 1) | (portE6[0] << 2) | 0x08 | ((port33[1] ? 0 : 1) << 4) | 0xE0"
+
+# what lies under the graphics (CSCP's colour 0 of the graphics palette): the
+# background colour of port 31h bits 5-7 in the attribute modes; in the SR colour
+# modes palette 0 while graphics show, else black; in the mkII 320x200 mode blue for
+# colour set 1 (port 31h bit 2)
+[[signal]]
+name = "backdrop"
+expr = """
+  v2
+  ? (port31[4]
+     ? ((port31[3] && (port31[2] ? (port53 & 6) != 6 : !port53[1]))
+        ? ((pal0[0] ? 0x0000FF : 0) | (pal0[1] ? 0xFF0000 : 0) | (pal0[2] ? 0x00FF00 : 0)) : 0)
+     : ((port31[5] ? 0x0000FF : 0) | (port31[6] ? 0xFF0000 : 0) | (port31[7] ? 0x00FF00 : 0)))
+  : (port31[4]
+     ? ((port31[3] && (port53 & 0x0E) != 0x0E && port31[2]) ? 0x0000FF : 0)
+     : (port31[2] ? 0 : ((port31[5] ? 0x0000FF : 0) | (port31[6] ? 0xFF0000 : 0) | (port31[7] ? 0x00FF00 : 0))))
+"""
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "rom"       # N-BASIC / N80-BASIC (V1, N): 0000-5FFF N-BASIC core, 6000-7FFF N80 extension
+size = 0x8000
+file = "N80_2.ROM"
+
+# N80SR-BASIC: 40KB, 0000-7FFF and a 4th bank (8000-9FFF here) that port 71h bit 0 = 0
+# puts at 6000h-7FFFh. One file (N80_3.ROM), or two (N80SR.ROM + 80SR_4TH.ROM).
+[[region]]
+name = "srrom_split"
+size = 0xA000
+fill = 0xFF
+optional = true
+files = [{ file = "N80SR.ROM" }, { file = "80SR_4TH.ROM", offset = 0x8000 }]
+
+[[region]]
+name = "srrom"
+size = 0xA000
+fill = 0xFF
+file = "N80_3.ROM"
+fallback = { region = "srrom_split" }
+
+[[region]]
+name = "gvram"     # B, R, G planes (16KB each; 320x200 page 1 at +2000h in each)
+size = 0xC000
+
+[[region]]
+name = "kanji1"    # kanji ROM (optional): the text font at 1000h when there is no 80SRCG.ROM
+size = 0x20000
+files = [{ file = "KANJI80R.ROM", alt = "KANJI1.ROM" }]
+optional = true
+
+[[region]]
+name = "srcg"      # SR character ROM: katakana font, then (from 800h) the hiragana one
+size = 0x1000
+file = "80SRCG.ROM"
+optional = true
+
+[[region]]
+name = "font"      # 8x8 text font (2KB): the first half of 80SRCG.ROM, or the copy in the kanji ROM
+size = 0x800
+file = "80SRCG.ROM"
+fallback = { region = "kanji1", offset = 0x1000 }
+
+[[region]]
+name = "hira"      # hiragana for codes A0h-DFh (port 33h bit 4): HIRAFONT.ROM, or 80SRCG.ROM from D00h
+size = 0x200
+file = "HIRAFONT.ROM"
+optional = true
+fallback = { region = "srcg", offset = 0xD00 }
+
+# character generator: the ROM font, and what the text screen reads (a PCG maps
+# its pattern RAM over the latter)
+[[space]]
+name = "cgrom"
+addr_bits = 11
+
+[[space]]
+name = "cgfont"
+addr_bits = 11
+
+[[map]]
+space = "cgrom"
+range = [0x000, 0x7FF]
+read = "font"
+
+[[map]]
+space = "cgrom"
+range = [0x500, 0x6FF]
+read = "hira"
+when = "port33[4]"
+comment = "hiragana (port 33h bit 4)"
+
+[[map]]
+space = "cgfont"
+range = [0x000, 0x7FF]
+read = "font"
+
+[[map]]
+space = "cgfont"
+range = [0x500, 0x6FF]
+read = "hira"
+when = "port33[4] && pcg_model == 0"
+comment = "hiragana (port 33h bit 4); with a PCG fitted it copies them from cgrom"
+
+[[space]]
+name = "main"
+
+[[iospace]]
+name = "main_io"
+
+# Waits as on the mkII (CSCP, memory wait on): one wait state on every memory read;
+# the text DMA holds the Z80 on each displayed line in V1 / N mode only (CSCP:
+# no bus request in V2 mode).
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+read = "ram"
+wait = 1
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+write = "ram"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x5FFF]
+read = "rom"
+when = "!port31[1]"
+wait = 1
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "rom"
+offset = 0x6000
+when = "!port31[1] && port31[0]"
+wait = 1
+comment = "N80-BASIC part of the ROM"
+
+# N-BASIC mode (port 31h bit 0 = 0): 6000h-7FFFh is RAM, as on the mkII
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "srrom"
+when = "!port31[1] && port33[7]"
+wait = 1
+comment = "N80SR-BASIC (port 33h bit 7)"
+
+[[map]]
+space = "main"
+range = [0x6000, 0x7FFF]
+read = "srrom"
+offset = 0x8000
+when = "!port31[1] && port33[7] && !port71[0]"
+wait = 1
+comment = "N80SR-BASIC 4th bank (port 71h bit 0 = 0)"
+
+[[map]]
+space = "main"
+range = [0x0000, 0x7FFF]
+read = "ram"
+when = "portE2[0]"
+wait = 1
+comment = "expansion RAM read (port E2h bit 0)"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+read = "gvram"
+offset = "gvsel * 0x4000"
+when = "!port33[6] && gvsel != 3"
+wait = 1
+comment = "GVRAM plane (5Ch-5Eh)"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+write = "gvram"
+offset = "gvsel * 0x4000"
+when = "!port33[6] && gvsel != 3"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+read = "@alu"
+when = "port33[6] && port35[7]"
+wait = 1
+comment = "GVRAM through the ALU (port 33h bit 6 GVAM, port 35h bit 7 GAM)"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xBFFF]
+write = "@alu"
+when = "port33[6] && port35[7]"
+
+# ======================================================================= glue I/O
+# The SR decodes its ports fully (no mirrors of 10h, 30h-3Fh, 40h-4Fh as on the mkII).
+
+[[io]]
+space = "main_io"
+port = 0x10
+write = "port10"
+
+[[io]]
+space = "main_io"
+port = 0x30
+write = "port30"
+read = "(dsw1 & 0xFC) | (basic_mode != 0 ? 1 : 0) | (v2 ? 0 : 2)"
+
+[[io]]
+space = "main_io"
+port = 0x31
+write = "port31"
+read = "(dsw2 & 0x7F) | (v2 ? 0 : 0x80)"
+
+[[io]]
+space = "main_io"
+port = 0x32
+latch = "port32"
+
+[[io]]
+space = "main_io"
+port = 0x33
+write = "port33w"
+value = "data ^ (v2 ? 0x80 : 0)"
+read = "port33"
+
+[[io]]
+space = "main_io"
+port = 0x34
+write = "port34"
+
+[[io]]
+space = "main_io"
+port = 0x35
+write = "port35"
+
+[[io]]
+space = "main_io"
+port = 0x40
+write = "port40"
+read = "(vrtc << 5) | (rtc_dout << 4) | (tape_carrier << 2)"
+
+[[io]]
+space = "main_io"
+port = 0x53
+write = "port53"
+
+[[io]]
+space = "main_io"
+port = [0x54, 0x5B]
+write = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+value = "data & 7"
+
+[[io]]
+space = "main_io"
+port = [0x5C, 0x5F]
+write = "gvsel"
+value = "port & 3"
+read = "port == 0x5C ? (gvsel == 3 ? 0 : (1 << gvsel)) | 0xF8 : 0xFF"
+
+[[io]]
+space = "main_io"
+port = 0x70
+latch = "port70"
+
+[[io]]
+space = "main_io"
+port = 0x71
+latch = "port71"
+
+[[io]]
+space = "main_io"
+port = 0xE2
+latch = "portE2"
+
+[[io]]
+space = "main_io"
+port = 0xE6
+write = "portE6"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "z80"
+clock = "cpu"
+space = "main"
+iospace = "main_io"
+int_ack = "intc"
+inputs = { int = "main_int" }
+
+[[device]]
+name = "intc"
+type = "priority_intc"
+io = { space = "main_io", base = 0xE4 }
+vector_base = 0x00          # vector = level * 2: RXRDY 00h, VRTC 02h, CLOCK 04h, SOUND 08h
+vector_step = 2
+inputs = { req0 = "usart_rxrdy", req1 = "vrtc", req2 = "rtc_tick", req4 = "opn_irq", mask = "int_mask" }
+outputs = { int = "main_int" }
+
+[[device]]
+name = "clock600"
+type = "periodic"
+hz = 600
+outputs = { out = "rtc_tick" }
+
+[[device]]
+name = "rtc"
+type = "upd1990"
+time_source = "host"        # "host": the PC's clock (local time zone); "emulated": runs with emulated time
+inputs = { cmd = "port10", din = "port10[3]", stb = "port40[1]", clk = "port40[2]" }
+outputs = { dout = "rtc_dout" }
+
+[[device]]
+name = "keyboard"           # same matrix as the PC-8801 (which inherited it)
+type = "matrix_keyboard"
+rows = 15
+keymap = "pc8001_keymap.toml"
+io = { space = "main_io", base = 0x00, count = 16, dir = "r" }
+
+# Kanji ROM: E8h/E9h take the address (low, high) and give the font bytes (E8h the
+# odd line, E9h the even line)
+[[device]]
+name = "kanji1rom"
+type = "kanji_rom"
+region = "kanji1"
+io = { space = "main_io", base = 0xE8 }
+
+[[device]]
+name = "usart"
+type = "i8251"
+io = { space = "main_io", base = 0x20 }
+inputs = { rxd = "tape_rxd" }
+outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd" }
+
+[[device]]
+name = "cmt"            # data recorder on the 8251 (CMT mode: port 30h bit5 = 0)
+type = "serial_tape"
+label = "Data recorder"
+# hold: the tape waits until the 8251 has taken the previous byte (no data lost
+# between blocks); fast: load at full speed (setting "tape_fast")
+inputs = { motor = "port30[3]", select = "!port30[5]", baud = "port30[4] ? 1200 : 600", txd = "usart_txd", hold = "usart_rxrdy || !usart_rxen", fast = "tape_fast" }
+outputs = { rxd = "tape_rxd", carrier = "tape_carrier" }
+
+[[device]]
+name = "beep"
+type = "beeper"
+freq = 2400
+volume = 0.5
+inputs = { enable = "port40[5]" }
+
+# YM2203 (OPN) at 44h/45h; its interrupt is level 4, masked by port 33h bit 1
+[[device]]
+name = "opn"
+type = "ym2203"
+clock = "opn"
+io = { space = "main_io", base = 0x44 }
+outputs = { irq = "opn_irq" }
+# joystick port on the SSG I/O ports (active low): A bits 0-3 = up/down/left/right,
+# B bits 0-1 = triggers 1/2
+inputs = { porta = "~joy & 0x0F | 0xF0", portb = "~(joy >> 4) & 0x03 | 0xFC" }
+volume = 1.0
+
+[[device]]
+name = "joystick"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }
+
+[[device]]
+name = "alu"
+type = "pc88_alu"
+gvram = "gvram"
+inputs = { ctrl1 = "port34", ctrl2 = "port35" }
+
+# ======================================================================= video
+
+[[device]]
+name = "crtc"
+type = "upd3301"
+io = { space = "main_io", base = 0x50 }
+cpu = "maincpu"      # text DMA holds the Z80 (see the note at the memory map)
+dmac = "dmac"
+inputs = { line_hz = 15980, lines = 262, vrtc_lines = 62, busreq_x100 = "v2 ? 0 : 595" }
+outputs = { vrtc = "vrtc", display = "crtc_display" }
+
+[[device]]
+name = "dmac"
+type = "i8257"
+io = { space = "main_io", base = 0x60 }
+
+[[device]]
+name = "rgb8"        # text colours (and the mkII modes' graphics) are fixed digital RGB
+type = "palette"
+entries = [0x000000, 0x0000FF, 0xFF0000, 0xFF00FF, 0x00FF00, 0x00FFFF, 0xFFFF00, 0xFFFFFF]
+
+[[device]]
+name = "gpal"        # SR graphics palette (ports 54h-5Bh: bit0 B, bit1 R, bit2 G)
+type = "palette"
+entries = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+color = "((v & 1) ? 0x0000FF : 0) | ((v & 2) ? 0xFF0000 : 0) | ((v & 4) ? 0x00FF00 : 0)"
+
+[[device]]
+name = "apal"        # attribute graphics: the SR palette in V2 mode, fixed colours in V1 / N
+type = "palette"
+entries = ["v2 ? pal0 : 0", "v2 ? pal1 : 1", "v2 ? pal2 : 2", "v2 ? pal3 : 3", "v2 ? pal4 : 4", "v2 ? pal5 : 5", "v2 ? pal6 : 6", "v2 ? pal7 : 7"]
+color = "((v & 1) ? 0x0000FF : 0) | ((v & 2) ? 0xFF0000 : 0) | ((v & 4) ? 0x00FF00 : 0)"
+
+[[device]]
+name = "text"
+type = "upd3301_text"
+crtc = "crtc"
+dmac = "dmac"
+text_space = "main"
+font_space = "cgfont"      # character ROM, or PCG pattern RAM
+palette = "rgb8"
+# attribute graphics (port 31h: graphics on, V1: not 320 dots nor B&W, V2: not colour)
+# are drawn here, each dot in the colour of the text attribute of its character cell:
+# 640x200 the B/R/G planes OR'ed (port 53h bits 1-3 hide them), V2 320x200 (port 31h
+# bit 2) the six planes of both pages OR'ed, dots doubled (port 53h bits 1-6)
+gfx_region = "gvram"
+gfx_planes = [0x0000, 0x4000, 0x8000]
+gfx_planes320 = [0x0000, 0x4000, 0x8000, 0x2000, 0x6000, 0xA000]
+gfx_palette = "apal"
+inputs = { cols80 = "port30[0]", text_on = "!port53[0]", gfx_on = "port31[3] && (v2 ? !port31[4] : (!port31[4] && !port31[2]))", gfx_mask = "~(port53 >> 1) & 0x3F", gfx320 = "v2 && port31[2]", gfx_over = "port33[3]" }
+
+# --- V1 / N (mkII) graphics: the three planes OR'ed (port 53h bits 1-3 hide them)
+
+[[device]]
+name = "gfx320"      # 320x200, 4 colours: 3 fixed + 1 chosen colour
+type = "bitplane"
+region = "gvram"
+width = 320
+height = 200
+stride = 80
+bpp = 2
+sources = [0x0000, 0x4000, 0x8000]
+palette = "rgb8"
+transparent = 0      # colour 0 (black, or blue for set 1) is the backdrop
+# colour set 0 (port 31h bit 2 = 0): black, red, green; set 1: blue, magenta, cyan;
+# pixel value 3 is the chosen colour in port 31h bits 7-5
+index = "i == 3 ? port31[7:5] : (i * 2) | port31[2]"
+inputs = { source_mask = "~(port53 >> 1) & 7" }
+
+[[device]]
+name = "gfx640"      # 640x200 B&W: dots in the colour of port 31h bits 7-5 on black
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+stride = 80
+planes = [0x0000, 0x4000, 0x8000]
+palette = "rgb8"
+transparent = 0
+index = "port31[7:5]"
+inputs = { plane_mask = "~(port53 >> 1) & 7" }
+
+# --- V2 (SR) colour graphics (port 31h bit 4), palette 54h-5Bh
+
+[[device]]
+name = "gfx_c640"    # 640x200, 8 colours from the B/R/G planes
+type = "bitplane"
+region = "gvram"
+width = 640
+height = 200
+stride = 80
+planes = [0x0000, 0x4000, 0x8000]
+palette = "gpal"
+transparent = 0
+
+[[device]]
+name = "gfx_p0"      # 320x200, 8 colours, page 0
+type = "bitplane"
+region = "gvram"
+width = 320
+height = 200
+stride = 40
+planes = [0x0000, 0x4000, 0x8000]
+palette = "gpal"
+transparent = 0
+
+[[device]]
+name = "gfx_p1"      # 320x200, 8 colours, page 1
+type = "bitplane"
+region = "gvram"
+width = 320
+height = 200
+stride = 40
+planes = [0x2000, 0x6000, 0xA000]
+palette = "gpal"
+transparent = 0
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+# no whole-screen blanking: a stopped CRTC hides only the text (software stops it
+# to show graphics alone); the text layer checks the CRTC itself.
+# Colour 0 of every graphics layer lets the backdrop through; the text goes under
+# the graphics when port 33h bit 3 (PR2) says so, and in 320x200 colour page 0 is
+# in front unless bit 2 (PR1) puts page 1 there.
+inputs = { vsync = "vrtc", background = "backdrop" }
+layers = [
+  { device = "text", enable = "port33[3]" },
+  { device = "gfx320", enable = "!v2 && port31[3] && port31[4]" },
+  { device = "gfx640", enable = "!v2 && port31[3] && !port31[4] && port31[2]" },
+  { device = "gfx_c640", enable = "v2 && port31[3] && port31[4] && !port31[2] && !port53[1]" },
+  { device = "gfx_p1", enable = "v2 && port31[3] && port31[4] && port31[2] && !port53[2] && !port33[2]" },
+  { device = "gfx_p0", enable = "v2 && port31[3] && port31[4] && port31[2] && !port53[1]" },
+  { device = "gfx_p1", enable = "v2 && port31[3] && port31[4] && port31[2] && !port53[2] && port33[2]" },
+  { device = "text", enable = "!port33[3]" },
+]

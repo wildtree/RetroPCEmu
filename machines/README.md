@@ -10,6 +10,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc8801fh.toml` | NEC PC-8801FH |
 | `pc8001.toml` | NEC PC-8001 (32KB + 6000h〜7FFFh RAM、PC-80S31、PCG-8100) |
 | `pc8001mk2.toml` | NEC PC-8001mkII |
+| `pc8001mk2sr.toml` | NEC PC-8001mkIISR (GVRAM 3 プレーンと ALU、パレット、SR の画面モード、OPN。ROM での確認はまだ) |
 | `mz700.toml` | Sharp MZ-700 |
 | `mz1500.toml` | Sharp MZ-1500 (PCG、SN76489 x2、クイックディスク、MZ-1E05 フロッピー (スイッチ)。キー配列は MZ-700 のもの) |
 | `pc6001.toml` | NEC PC-6001 (RAM 16KB / 32KB をスイッチで) |
@@ -377,9 +378,9 @@ layers = [                      # 奥から手前へ
 | `beeper` | ビープ音 | `freq`; in: `enable`, `direct` |
 | `screen` | 仮想ディスプレイ (レイヤー合成) | 上記参照 |
 | `palette` | 色表 | `entries`, `color` |
-| `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `palette`, `index`; in: `plane_mask` |
+| `bitplane` | ビットマップ (プレーン / パック) | `region`, `width`, `height`, `stride`, `planes` or `bpp`, `sources` (パックのとき: 各バイトをこれらのオフセットのバイトの OR にする。PC-8001mkIISR の mkII 互換 4 色モード), `palette`, `index`, `transparent`; in: `plane_mask`, `source_mask` (bit n = `sources` の n 番目を使う) |
 | `char_display` | キャラクタ画面。`font_planes` を書くとカラーの PCG (プレーン n が色番号の bit n、`transparent` の色番号 (0) は透明) | `cols`, `rows`, `font`, `chars`, `attrs`, `glyph`, `fg`, `bg`, `palette`, `font_planes`, `transparent` |
-| `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `gfx_region`, `gfx_planes`; in: `cols80`, `mono`, `text_on`, `gfx_on`, `gfx_mask` |
+| `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `gfx_region`, `gfx_planes`, `gfx_planes320` (320x200 版のプレーン: 1 ライン 40 バイト、ドットは横 2 倍。PC-8001mkIISR の 6 プレーンのアトリビュートグラフィック), `gfx_palette` (ドットの色をこのパレットから。無ければ `palette`); in: `cols80`, `mono`, `text_on`, `gfx_on`, `gfx_mask`, `gfx320` (`gfx_planes320` を使う), `gfx_over` (ドットを文字の上に) |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
 | `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |
 | `vram_snow` | 表示と競合したアクセスのノイズ (`[[map]]` の `hold` に指定し、screen のレイヤーにも置く。表示中のアクセスごとに、そのときのビーム位置に黒い線を描く。帰線中と水平帰線の部分は出ない) | `width` (640), `dots` (線の長さ、8); in: `on`, `vrtc`, `line_hz`, `rows` (表示ライン数), `visible_permille` (1 ラインのうち表示部分の割合、千分率) |

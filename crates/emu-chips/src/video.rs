@@ -467,9 +467,13 @@ enum PixFormat {
 ///
 /// params:  region, offset (0), width (pixels), height, stride (bytes per line),
 ///          planes = [offsets...] (planar) or bpp = n (packed), palette,
+///          sources = [offsets...] (packed only: each byte is the OR of the bytes at
+///          these offsets, as the PC-8001mkIISR shows the mkII's 4-colour mode from
+///          its three planes),
 ///          transparent (colour index drawn transparent, -1 = none),
 ///          index (expression of `i` mapping a raw pixel value to a palette index)
-/// inputs:  plane_mask (bit n enables plane n / pixel bit n)
+/// inputs:  plane_mask (bit n enables plane n / pixel bit n),
+///          source_mask (bit n enables source n)
 pub struct Bitplane {
     region: RegionId,
     offset: usize,
@@ -479,6 +483,8 @@ pub struct Bitplane {
     format: PixFormat,
     palette: DevId,
     plane_mask: SigId,
+    sources: Vec<usize>,
+    source_mask: SigId,
     transparent: i64,
     index: u32,
 }
@@ -506,6 +512,8 @@ impl Bitplane {
             format,
             palette: bc.device("palette")?.ok_or_else(|| format!("bitplane '{}': needs 'palette'", bc.name))?,
             plane_mask: bc.input("plane_mask", 0xFF),
+            sources: bc.int_list("sources").iter().map(|v| *v as usize).collect(),
+            source_mask: bc.input("source_mask", 0xFF),
             transparent: bc.int("transparent", -1),
             index: bc.expr_param("index", "i", &["i"]),
         })
@@ -532,7 +540,19 @@ impl Device for Bitplane {
             })
             .collect();
         let mem = ctx.w.mem.region(self.region);
-        let at = |o: usize| mem[(self.offset + o) % mem.len()];
+        let smask = ctx.signal(self.source_mask);
+        let at = |o: usize| {
+            if self.sources.is_empty() {
+                return mem[(self.offset + o) % mem.len()];
+            }
+            let mut b = 0;
+            for (n, s) in self.sources.iter().enumerate() {
+                if smask & (1 << n) != 0 {
+                    b |= mem[(self.offset + s + o) % mem.len()];
+                }
+            }
+            b
+        };
         let w = self.width;
         for y in 0..self.height {
             let row = &mut out.pixels[y * w..(y + 1) * w];
@@ -740,11 +760,16 @@ impl Device for CharDisplay {
 ///          a PCG), font_offset, palette (8 colours),
 ///          gfx_region + gfx_planes (optional: monochrome graphics coloured by the text
 ///          attributes, as the PC-8801 shows 640x200 B&W graphics: each dot takes the
-///          colour of the character cell it lies in)
+///          colour of the character cell it lies in),
+///          gfx_planes320 (optional: the planes of a 320x200 version, 40 bytes a line,
+///          each dot two wide — the PC-8001mkIISR's six-plane attribute graphics),
+///          gfx_palette (optional: the dots take the cell's colour number from this
+///          palette instead of `palette`)
 /// inputs:  cols80 (1 = 80 columns, 0 = 40 columns), text_on (default 1),
 ///          mono (1: every character in colour 7, whatever its attribute says —
 ///          the PC-8801's monochrome text screen, port 30h bit 1),
-///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n)
+///          gfx_on (draw the monochrome graphics), gfx_mask (planes shown, bit n = plane n),
+///          gfx320 (use gfx_planes320), gfx_over (dots over the characters, not under)
 pub struct Upd3301Text {
     crtc: DevId,
     dmac: DevId,
@@ -758,8 +783,12 @@ pub struct Upd3301Text {
     frame: u64,
     gfx_region: Option<RegionId>,
     gfx_planes: Vec<usize>,
+    gfx_planes320: Vec<usize>,
+    gfx_palette: Option<DevId>,
     gfx_on: SigId,
     gfx_mask: SigId,
+    gfx320: SigId,
+    gfx_over: SigId,
     text_on: SigId,
     mono: SigId,
 }
@@ -792,38 +821,60 @@ impl Upd3301Text {
             frame: 0,
             gfx_region: if bc.str("gfx_region").is_some() { Some(bc.region("gfx_region")?) } else { None },
             gfx_planes: bc.int_list("gfx_planes").iter().map(|v| *v as usize).collect(),
+            gfx_planes320: bc.int_list("gfx_planes320").iter().map(|v| *v as usize).collect(),
+            gfx_palette: bc.device("gfx_palette")?,
             gfx_on: bc.input("gfx_on", 0),
             gfx_mask: bc.input("gfx_mask", 7),
+            gfx320: bc.input("gfx320", 0),
+            gfx_over: bc.input("gfx_over", 0),
             text_on: bc.input("text_on", 1),
             mono: bc.input("mono", 0),
         })
     }
 
-    /// Monochrome graphics byte (8 dots) at row `y`, byte column `bx`: the OR of the
-    /// shown planes.
-    fn gfx_byte(&self, gv: &[u8], mask: u32, y: usize, bx: usize) -> u8 {
-        let mut v = 0;
-        for (i, p) in self.gfx_planes.iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                v |= gv.get(p + y * 80 + bx).copied().unwrap_or(0);
+    /// The monochrome graphics as 640x200 dots (1 = set): the OR of the shown planes,
+    /// 80 bytes a line, or in 320x200 (`gfx320`) 40 bytes a line with each dot doubled.
+    fn gfx_dots(&self, ctx: &Ctx) -> Vec<u8> {
+        let mut dots = vec![0u8; 640 * 200];
+        let Some(r) = self.gfx_region else { return dots };
+        let gv = ctx.w.mem.region(r);
+        let mask = ctx.signal(self.gfx_mask);
+        let wide = ctx.signal(self.gfx320) != 0 && !self.gfx_planes320.is_empty();
+        let (planes, bytes) = if wide { (&self.gfx_planes320, 40) } else { (&self.gfx_planes, 80) };
+        for y in 0..200 {
+            for bx in 0..bytes {
+                let mut b = 0;
+                for (i, p) in planes.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        b |= gv.get(p + y * bytes + bx).copied().unwrap_or(0);
+                    }
+                }
+                if b == 0 {
+                    continue;
+                }
+                for i in 0..8 {
+                    if b & (0x80 >> i) != 0 {
+                        if wide {
+                            dots[y * 640 + bx * 16 + i * 2] = 1;
+                            dots[y * 640 + bx * 16 + i * 2 + 1] = 1;
+                        } else {
+                            dots[y * 640 + bx * 8 + i] = 1;
+                        }
+                    }
+                }
             }
         }
-        v
+        dots
     }
 
     /// Graphics in white, for when the CRTC shows no text (no attribute colours).
     fn draw_plain_gfx(&self, ctx: &Ctx, out: &mut Layer) {
-        let Some(r) = self.gfx_region else { return };
-        let gv = ctx.w.mem.region(r);
-        let mask = ctx.signal(self.gfx_mask);
-        for y in 0..200 {
-            for bx in 0..80 {
-                let b = self.gfx_byte(gv, mask, y, bx);
-                for i in 0..8 {
-                    if b & (0x80 >> i) != 0 {
-                        out.pixels[y * 640 + bx * 8 + i] = OPAQUE | 0xFF_FFFF;
-                    }
-                }
+        if self.gfx_region.is_none() {
+            return;
+        }
+        for (px, &d) in out.pixels.iter_mut().zip(&self.gfx_dots(ctx)) {
+            if d != 0 {
+                *px = OPAQUE | 0xFF_FFFF;
             }
         }
     }
@@ -854,7 +905,9 @@ impl Device for Upd3301Text {
             }
         }
         let text_on = ctx.signal(self.text_on) != 0;
-        let gmask = ctx.signal(self.gfx_mask);
+        let gdots = if gfx_on { self.gfx_dots(ctx) } else { vec![] };
+        let gpal = self.gfx_palette.map(|p| fetch_palette(ctx, p));
+        let gfx_over = ctx.signal(self.gfx_over) != 0;
         let width = q("width").clamp(1, 80) as usize;
         let rows = q("rows").clamp(1, 64) as usize;
         let char_lines = q("char_lines").clamp(1, 32) as usize;
@@ -941,6 +994,10 @@ impl Device for Upd3301Text {
                 let at = line_attr[src_col];
                 let color = if mono { 7 } else { at.color & 7 };
                 let fg = OPAQUE | pal.get(color as usize).copied().unwrap_or(0xFF_FFFF);
+                let gfg = match &gpal {
+                    Some(p) => OPAQUE | p.get(color as usize).copied().unwrap_or(0xFF_FFFF),
+                    None => fg,
+                };
                 let mut rev = at.reverse ^ crtc_reverse;
                 if cursor_on && src_col == cx && row == cy && blink_on {
                     rev = !rev;
@@ -967,31 +1024,34 @@ impl Device for Upd3301Text {
                     if rev && text_on {
                         bits = !bits;
                     }
-                    // monochrome graphics under this cell, in the cell's colour
-                    if gfx_on {
-                        let gv = ctx.w.mem.region(self.gfx_region.unwrap());
-                        let x0 = col * colw;
-                        for bx in 0..colw / 8 {
-                            if x0 / 8 + bx >= 80 {
-                                break;
-                            }
-                            let g = self.gfx_byte(gv, gmask, y, x0 / 8 + bx);
-                            for i in 0..8 {
-                                if g & (0x80 >> i) != 0 {
-                                    out.pixels[y * 640 + x0 + bx * 8 + i] = fg;
-                                }
+                    // monochrome graphics in this cell, in the cell's colour: under the
+                    // characters, or over them (`gfx_over`)
+                    let x0 = col * colw;
+                    let draw_gfx = |out: &mut Layer| {
+                        if gdots.is_empty() {
+                            return;
+                        }
+                        for x in x0..(x0 + colw).min(640) {
+                            if gdots[y * 640 + x] != 0 {
+                                out.pixels[y * 640 + x] = gfg;
                             }
                         }
+                    };
+                    if !gfx_over {
+                        draw_gfx(out);
                     }
                     for bx in 0..8 {
                         if bits & (0x80 >> bx) != 0 {
                             for k in 0..colw / 8 {
-                                let x = col * colw + bx * (colw / 8) + k;
+                                let x = x0 + bx * (colw / 8) + k;
                                 if x < 640 {
                                     out.pixels[y * 640 + x] = fg;
                                 }
                             }
                         }
+                    }
+                    if gfx_over {
+                        draw_gfx(out);
                     }
                 }
             }

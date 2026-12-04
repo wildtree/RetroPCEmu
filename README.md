@@ -9,6 +9,7 @@
 | PC-8801FH-IPL | `machines/pc8801fh_ipl.toml` | PC-8801FH (V2) に内蔵の互換 ROM を載せたもの。NEC の ROM なしで、BASIC を使わないディスクのゲームを起動 (SHIBA JINTORI で確認) |
 | NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色)、640x200 (白黒モード: 選択色の点 / アトリビュートモード: 文字のアトリビュートの色の点と選択色の背景) を確認。漢字 ROM ボード (PC-8001mkII-01、I/O E8h〜EBh) 付き |
+| NEC PC-8001mkIISR | `machines/pc8001mk2sr.toml` | PC-8001mkII に SR の部品を足した定義: N80SR-BASIC の ROM 切り替え (33h bit 7、71h)、GVRAM 3 プレーン (5Ch〜5Fh) と ALU (34h/35h、33h bit 6)、パレット (54h〜5Bh)、SR の画面モード (640x200 8 色、320x200 8 色 2 ページと PR1、アトリビュートモード 640 / 320 ドット)、PR2 (グラフィックを文字の上に)、OPN (YM2203、割り込みは 33h bit 1 でマスク)、ひらがな (33h bit 4)。手元に ROM が無く (互換 ROM も無い)、実機の ROM・ソフトでは未確認。仮の ROM で各ポートと画面の動作だけテストしている |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
@@ -344,6 +345,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-8801FH | n88.rom, n88_0.rom〜n88_3.rom, n80.rom, kanji1.rom, kanji2.rom, disk.rom (任意: font.rom) |
 | PC-8001 | nbasic.rom (N-BASIC 24KB、ディスク起動には Ver 1.1 以降), font.rom または kanji1.rom, disk.rom |
 | PC-8001mkII | pc8001mk2.rom, font.rom または kanji1.rom, disk.rom |
+| PC-8001mkIISR | N80_2.ROM (N/N80-BASIC 32KB), N80_3.ROM (N80SR-BASIC 40KB。または N80SR.ROM 32KB + 80SR_4TH.ROM 8KB), 80SRCG.ROM (文字フォント 2KB + ひらがなフォント。無ければ KANJI80R.ROM / KANJI1.ROM の 1000h からのフォント、ひらがなは HIRAFONT.ROM), disk.rom (名前は CSCP に合わせた。実物での確認はまだ) |
 | PC-8801FH-IPL | なし (本体・ディスクユニットの ROM、文字フォント、漢字 ROM はすべて内蔵) |
 | MZ-700 | ipl.rom, font.rom |
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
@@ -742,6 +744,13 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   EAh/EBh の漢字 ROM 読み出し開始・終了 (いつでも読めるので無視)。6Fh の RS-232C ボーレートは
   レジスタとして読み書きできるだけで、シリアルの先には何もつながっていない
 * PCG-8200/8800 の下半分 (00h〜7Fh) 選択 (ポート 3) のビットの意味は推定
+* PC-8001mkIISR (`pc8001mk2sr.toml`): ROM が無いまま書いた定義で、実機の ROM・ソフトでは一度も動かしていない。
+  ポートの意味は CSCP (ePC-8001mkIISR) と MAME の pc8001 ドライバで突き合わせ、食い違うところ (MAME は SR の
+  画面モードが未完成で、2bpp の選択に 31h の別のビットを使っている) は CSCP に従った。V1 / V2 の別は CSCP と
+  同じく BASIC モードのスイッチで決め (30h bit 0-1、31h bit 7 で読める)、V2 では 33h が 80h で始まる。
+  ウェイトは mkII と同じ (CSCP の V2 モードのウェイトの違いは未実装。テキスト DMA のバス占有は V2 では無し)。
+  未実装: 33h / 35h への書き込みで GVRAM のプレーン選択が主 RAM に戻る動作 (CSCP が M88 から引いているもの)、
+  アトリビュートモードのグラフィックのリバース、2 台目の OPN (CSCP の PC-8801-11 相当、A4h)
 * SHIBA88 のゲームパッドのトリガーは、方向を入れている間だけ効く (ゲーム側のコードが方向の入力が
   無いと OPN ポート B のトリガーを読まずに戻るため。エミュレータは押されたトリガーを返している)
 * PC-6001mkII: TALK の文字列解析は VOICEROM.62 のプログラムがそのまま行い、uPD7752 の音声合成は cisc 氏の測定モデルに基づく近似。7752 内蔵の内部句 (`TALK "f40."` 〜 `"f44."`) は、PC6001V/PC6001VX と同じ録音ファイル f40.wav〜f44.wav が ROM フォルダにあれば再生し、無ければ無音。戦士のカートリッジ mkII の SCC 音源、RS-232C、プリンタは未対応。
