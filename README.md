@@ -14,6 +14,7 @@
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
+| Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -34,11 +35,12 @@ crates/
                 クロックドメイン, 音声ミキサ, 定義ファイルとモジュールの読み込み,
                 デバッガ (ブレークポイント・ステップ実行), 状態のスナップショット。GUI 非依存。
   emu-z80       Z80 CPU と逆アセンブラ
+  emu-m6809     MC6809 CPU と逆アセンブラ
   emu-chips     汎用チップ: i8255, i8253, i8251, i8257, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
                 YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, Z80 DMA, Z80 SIO, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
                 漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
-                テープ, PCG-8100/8200/8800, PC-6001 サブ CPU・画面,
+                テープ (.t77 も), PCG-8100/8200/8800, PC-6001 サブ CPU・画面, FM-7 のシステム・キーボード・VRAM,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
   emu-modules   全部品を登録したレジストリと、内蔵するマシン定義・互換 ROM (各フロントエンドが共有)
@@ -62,7 +64,7 @@ tools/z80dis.py ROM 調査用の簡易逆アセンブラ
 ### 他の機種への広げ方
 * CPU・チップが既存の部品だけで足りる機種 → TOML を書くだけ
 * 新しいチップが要る機種 → `emu-chips` などに 1 ファイル追加して登録
-  (例: 6809 や 8086 の CPU、PC-98 の GDC)。アドレス空間は 32 ビットまで扱えます。
+  (例: 8086 の CPU、PC-98 の GDC。6809 はこうして `emu-m6809` を足した)。アドレス空間は 32 ビットまで扱えます。
 
 ## ビルドと実行
 
@@ -351,6 +353,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
 | X1 | IPLROM.x1 (IPL, 4KB 以下)、FNT0808.X1 (8x8 フォント 2KB)、FNT1616.X1 (漢字 ROM、4AC00h バイト)、FNT0816.X1 (8x16 フォント 4KB)。フォント 3 つは無ければフリーフォントから作った内蔵のものを使う (`machines/roms/x1/FONTS.txt`) |
 | X1turbo | X1 と同じフォルダ (`ROM/X1`、またはデータ置き場の `X1turbo/ROM`)。IPLROM.X1T (turbo の IPL、32KB)、無ければ X1 の IPLROM.x1。フォントは X1 と同じ |
+| FM-7 | boot_bas.rom, boot_dos.rom (ブート ROM、512 バイトずつ), fbasic30.rom (F-BASIC V3.0、31744 バイト), subsys_c.rom (表示サブシステム、10240 バイト) (任意: KANJI.ROM、第 1 水準)。ファイル名は XM7 と同じで、XM7 の互換 ROM もそのまま使える |
 | MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
 | PC-6001 | BASICROM.60 (16KB), CGROM60.60 (4KB) (SUBCPU.60 は使わない) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
@@ -523,6 +526,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 | MZ-700 / MZ-1500 | `.mzt`, `.mzf`, `.m12` | MZ 形式のパルス列を生成して 8255 PC5 へ。モニタの `L` で読み込み。録音は PC1 に書かれるパルス幅を測って MZF に戻す |
 | PC-6001 / PC-6001mkII / PC-6601 | `.p6`, `.cas` | サブ CPU がバイト単位で渡す (600/1200bps)。`CLOAD` で読み込み、`CSAVE` で録音 |
 | X1 | `.tap` | サンプリングレート (4 バイト) とサンプルごとの 1 ビット (MSB から) の X1 用テープイメージ (「TAPE」ヘッダ付きも可)。サブ CPU のデッキ制御 (再生・停止・早送り・巻き戻し・APSS・録音) に従って 8255 ポート B bit 1 へ。録音はポート C bit 0 の波形を 48kHz で記録 |
+| FM-7 | `.t77` | XM7 のテープイメージ (レベルとその長さの組の並び)。FD00h bit 1 でモーターが回っている間 FD02h bit 7 へ。録音は FD00h bit 0 の波形を .t77 に戻す (テープの今の位置から上書き) |
 | MSX2 | `.cas` | 1200 ボーの FSK (1200Hz / 2400Hz) を作って PSG ポート A bit 7 へ。BIOS がそのまま読む。録音は PPI ポート C bit 5 の波形から `.cas` に戻す (1200 / 2400 ボーとも) |
 
 #### MZ-1500 のクイックディスク
@@ -626,6 +630,27 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 --backend x11|wayland          (Linux) 表示系の指定
 ```
 
+#### FM-7
+* **ブートモード**: 「設定 → ブートモード」で BASIC / DOS (変えるとリセット)。BASIC モードは F-BASIC ROM を
+  有効にして boot_bas.rom から、DOS モードは F-BASIC ROM を切って boot_dos.rom から起動します。XM7 の互換 ROM は
+  どちらもディスクの 1 セクタ目を読んで (BASIC: 0100h、DOS: 0300h へ) 実行するだけで、ディスクが無いと
+  「PLEASE INSERT DISKETTE!!」で待ちます。
+* **ディスク**: MB8877 にドライブ 4 台 (`fdd0`〜`fdd3`)。`.d77` / `.d88` (2D) が使えます。
+* **FM 音源カード**: 「設定 → FM音源カード (MB22459)」であり / なし (既定はあり、変えるとリセット)。YM2203 を
+  FD15h (コマンド)・FD16h (データ)・FD17h (割り込み、bit 3) で動かします。OPN の割り込みはメイン CPU の IRQ に
+  つながり、FD02h ではマスクされません (FD03h bit 3)。OPN の I/O ポート A にジョイスティックが 2 本つながり、
+  ポート B の上位 4 ビットで選びます (2 = 1 本目、5 = 2 本目)。ホストのゲームパッド 1 / 2 がそれぞれに当たります。
+  カードを「なし」にすると FD15h〜FD17h は FFh を返します。
+* **テープ**: `.t77` の再生と録音。互換 ROM には F-BASIC が無いので、`LOAD` / `SAVE` では確かめていません。
+* **互換 ROM の制限**: XM7 の互換サブシステム ROM は、行入力のコマンド (GET 04h、GETC 05h など) で入力を待たずに
+  すぐ戻ります。サブシステムで行入力をするソフト (たとえば独自 DOS のコマンドプロンプト) は、入力を受け取れず、共有 RAM に
+  残ったままの内容を入力として扱ってしまいます。実機のサブシステム ROM (subsys_c.rom) が要ります。
+* **キー**: 日本語 (JIS) 配列。GRAPH = Alt、カナ = カタカナ/ひらがなキー、CAP = CapsLock (カナと CAP は押すたびに
+  切り替え)、BREAK = Pause、PF1〜PF10 = F1〜F10、EL = End、CLS = PageUp、DUP = PageDown、HOME = Home、
+  INS / DEL = Insert / Delete。キーリピートは 700ms のあと 70ms ごとで、SHIFT+CTRL+0 で止め、SHIFT+CTRL+1 で
+  戻します (実機と同じ)。F12 はリセット。「設定 > キー入力 > 文字」ではホストの文字をそのまま送ります
+  (キーボードが文字コードを送る機種なので `[chars]` は要りません)。
+
 ### ヘッドレス実行 (テスト・調査用)
 ```
 emu machines/pc8801fh.toml --headless --seconds 10 --type "print 1+2\n" --png shot.png --wav out.wav
@@ -711,6 +736,10 @@ ROM がある機種は、起動して BASIC/モニタが出ること、実行中
 逆アセンブル、サブ CPU を持つマシンの複数 CPU を、専用の小さなマシン定義と PC-8801FH-IPL で確認し、
 デバッグウィンドウの操作もオフスクリーン描画で確認します。スナップショットは、全機種について
 「状態を保存していない部品がないこと」と「保存・読み込みで寸分違わず戻ること」を確認します。
+MC6809 は命令ごとの動作・サイクル数・割り込み (NMI / FIRQ / IRQ、CWAI、SYNC) をユニットテストで、
+FM-7 は ROM が無くても仮の ROM で各部品 (メモリマップと ROM の切り替え、共有 RAM とハンドシェイク、割り込み、
+VRAM のオフセット・マルチページ・パレット、PSG、FM 音源カード (レジスタ・ステータス・割り込み・ジョイスティック)、FDC まわり、漢字 ROM、BEEP、.t77 の再生と録音、キー入力) を、
+XM7 の互換 ROM があれば起動画面とディスクからの起動 (BASIC / DOS) を確認します。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
 ツールを、専用の小さなマシン定義の上で確認します。
 
@@ -862,6 +891,18 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   YM2413 は振る舞いを似せたモデルで、音色はよく使われる ROM のダンプの値。メガ ROM の方式は推定なので、
   外れるもの (SRAM 付きの ASCII、R-TYPE、ゲームマスター 2 など、ほかの方式) は動かない。
   PAL (50Hz) の機種は定義していない
+* FM-7 (`fm7.toml`): 手元に XM7 の互換 ROM (ディスク起動だけで F-BASIC を含まない) しかなく、実機の F-BASIC・
+  サブシステム ROM・市販ソフトでは動かしていない。I/O の意味は XM7 と MAME の fm7 ドライバで突き合わせた。
+  メインとサブは 10µs ごとに交互に動かし、ハンドシェイクのポート (FD05h、D404h、D40Ah) を触ったところで
+  相手に番を譲る。未実装: サブ CPU が VRAM を触っている間の表示の乱れ (D409h はフラグを持つだけ)、プリンタと
+  電波新聞社ジョイスティック (FD02h の下位 7 ビットは 7Fh 固定)、RS-232C、低速モード (FD00h bit 0 は常に 2MHz)、
+  FM-7 より後の機種の機能 (FM77 の MMR・400 ライン、FM77AV のアナログパレット・ALU・サブシステムの切り替えなど)。
+  D40Dh の INS LED はシグナル `ins_led` に出すだけで画面には表示しない。サブ側の D410h〜D7FFh は D400h〜D40Fh の
+  ミラー (D500h〜D7FFh がワーク RAM になるのは FM77AV から)。パレット (FD38h〜FD3Fh) は下位 4 ビットを持ち、
+  F0h と合わせて読み返す。FDC のドライブレジスタ (FD1Dh) は bit 7 (モーター) と bit 1〜0 (ドライブ) を読み返し、
+  bit 5〜2 は 1。FD00h〜FD3Fh のうち上に挙げていないポートは FFh を返す。
+  CTRL を押したときのキーコードは XM7・MAME と同じ (CTRL+- が 1Eh、CTRL+^ が 1Ch)。FM77AV の資料には
+  CTRL+^ が 1Eh、CTRL+¥ が 1Ch のものもあり、実機では未確認
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる
   (このとき `--backend x11` で動作)
 * Web (WASM) / Android フロントエンド

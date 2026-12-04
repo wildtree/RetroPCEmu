@@ -2,6 +2,10 @@
 //! three square-wave tones, noise, an envelope generator and two 8-bit I/O ports.
 //!
 //! regs:    0 = address (w), 1 = data (w), 2 = data (r)
+//!          with `bus_control = true`, the chip's BDIR/BC1 lines are driven by a
+//!          register instead (FM-7 FD0Dh/FD0Eh): 0 = function (w; bits 1-0:
+//!          0 inactive, 1 read the register into the data latch, 2 write the
+//!          latch to the register, 3 latch the address), 1 = data latch (r/w)
 //! inputs:  porta, portb (values read from a port set as input; register 7 bits 6/7 = 0)
 //! outputs: porta_out, portb_out (last values written to registers 0Eh / 0Fh)
 //! params:  volume; the clock domain is the chip clock (1.789772 MHz on the MSX)
@@ -31,6 +35,9 @@ pub struct Ay8910 {
     clock: ClockId,
     port_in: [SigId; 2],
     port_out: [SigId; 2],
+    /// BDIR/BC1 driven through a function register (see the module notes)
+    bus_control: bool,
+    latch: u8,
 }
 
 impl Ay8910 {
@@ -59,7 +66,29 @@ impl Ay8910 {
             clock,
             port_in: [bc.input("porta", 0xFF), bc.input("portb", 0xFF)],
             port_out: [bc.output("porta_out"), bc.output("portb_out")],
+            bus_control: bc.bool("bus_control", false),
+            latch: 0,
         })
+    }
+
+    /// The selected register, as a data read gives it.
+    fn read_data(&self, ctx: &Ctx) -> u8 {
+        match self.addr {
+            14 | 15 => {
+                let k = (self.addr - 14) as usize;
+                if self.regs[7] & (0x40 << k) == 0 { ctx.signal(self.port_in[k]) as u8 } else { self.regs[self.addr as usize] }
+            }
+            a if a < 16 => self.regs[a as usize],
+            _ => 0xFF,
+        }
+    }
+
+    fn write_data(&mut self, v: u8, ctx: &mut Ctx) {
+        if self.addr < 16 {
+            let now = ctx.now();
+            self.render(now, ctx);
+            self.write(self.addr as usize, v, ctx);
+        }
     }
 
     fn tone_period(&self, ch: usize) -> u32 {
@@ -166,29 +195,29 @@ impl Device for Ay8910 {
         self.addr = 0;
     }
     fn io_regs(&self) -> u32 {
-        3
+        if self.bus_control { 2 } else { 3 }
     }
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
-        if reg != 2 {
-            return 0xFF;
-        }
-        match self.addr {
-            14 | 15 => {
-                let k = (self.addr - 14) as usize;
-                if self.regs[7] & (0x40 << k) == 0 { ctx.signal(self.port_in[k]) as u8 } else { self.regs[self.addr as usize] }
-            }
-            a if a < 16 => self.regs[a as usize],
+        match (self.bus_control, reg) {
+            (true, 1) => self.latch,
+            (false, 2) => self.read_data(ctx),
             _ => 0xFF,
         }
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if self.bus_control {
+            match (reg, v & 3) {
+                (1, _) => self.latch = v,
+                (0, 1) => self.latch = self.read_data(ctx),
+                (0, 2) => self.write_data(self.latch, ctx),
+                (0, 3) => self.addr = self.latch,
+                _ => {}
+            }
+            return;
+        }
         match reg {
             0 => self.addr = v,
-            1 if self.addr < 16 => {
-                let now = ctx.now();
-                self.render(now, ctx);
-                self.write(self.addr as usize, v, ctx);
-            }
+            1 => self.write_data(v, ctx),
             _ => {}
         }
     }
@@ -218,5 +247,8 @@ impl Device for Ay8910 {
         s.f(&mut self.env_hold);
         s.f(&mut self.env_alt);
         s.f(&mut self.env_holding);
+        if self.bus_control {
+            s.f(&mut self.latch);
+        }
     }
 }

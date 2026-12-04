@@ -1,7 +1,15 @@
 //! Yamaha YM2203 (OPN): 3 FM channels + SSG (AY-3-8910 compatible) + 2 timers.
 //!
 //! regs:    0 = address (w) / status (r), 1 = data (w) / data read (r, SSG registers)
-//! inputs:  porta, portb (SSG I/O ports when configured as inputs)
+//!          with `bus_control = true` (the FM-7's FM sound card, FD15h/FD16h), a
+//!          function register drives the bus instead: 0 = function (w; bits 3-0:
+//!          0 inactive, 1 read the register into the data latch, 2 write the latch
+//!          to the register, 3 latch the address, 4 status read, 9 joystick read),
+//!          1 = data latch (w; in functions 2 and 3 writing it also writes the
+//!          register / latches the address) and read (the latch, the status in
+//!          function 4, port A in function 9 when register 0Eh is selected, else 0)
+//! inputs:  porta, portb (SSG I/O ports when configured as inputs),
+//!          enable (bus_control: 0 = the card is absent, reads FFh, writes ignored)
 //! outputs: porta_out, portb_out (last values written to registers 0Eh / 0Fh)
 //! outputs: irq
 //! params:  fm_volume (1.0), ssg_volume (1.0), volume (overall)
@@ -407,6 +415,11 @@ pub struct Ym2203 {
     ssg_acc: u32,
     fm_vol: f32,
     ssg_vol: f32,
+    /// BDIR/BC1 (and the joystick select) through a function register
+    bus_control: bool,
+    enable: SigId,
+    func: u8,
+    latch: u8,
 }
 
 const EV_TA: u32 = 0;
@@ -438,6 +451,10 @@ impl Ym2203 {
             ssg_acc: 0,
             fm_vol: bc.float("fm_volume", 1.0) as f32,
             ssg_vol: bc.float("ssg_volume", 1.0) as f32,
+            bus_control: bc.bool("bus_control", false),
+            enable: bc.input("enable", 1),
+            func: 0,
+            latch: 0,
         };
         s.ssg.lfsr = 1;
         Ok(s)
@@ -608,6 +625,35 @@ impl Ym2203 {
         }
     }
 
+    /// The selected register, as the data port reads it.
+    fn read_data(&self, ctx: &Ctx) -> u8 {
+        match self.addr {
+            0x0E | 0x0F => {
+                let k = (self.addr - 0x0E) as usize;
+                if self.ssg.regs[7] & (0x40 << k) == 0 { ctx.signal(self.port_in[k]) as u8 } else { self.ssg.regs[self.addr as usize] }
+            }
+            a if a < 0x10 => self.ssg.regs[a as usize],
+            0xFF => 0x00,
+            _ => 0xFF,
+        }
+    }
+
+    fn write_addr(&mut self, v: u8, ctx: &mut Ctx) {
+        self.addr = v;
+        // the prescaler registers act on the address alone
+        if (0x2D..=0x2F).contains(&v) {
+            let now = ctx.now();
+            self.render(now, ctx);
+            self.write_reg(v, 0, ctx);
+        }
+    }
+
+    fn write_data(&mut self, v: u8, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
+        self.write_reg(self.addr, v, ctx);
+    }
+
     fn set_prescaler(&mut self, p: u32, ctx: &mut Ctx) {
         if self.prescaler != p {
             self.prescaler = p;
@@ -636,6 +682,8 @@ impl Device for Ym2203 {
         self.status = 0;
         self.mode = 0;
         self.regs[0x27] = 0;
+        self.func = 0;
+        self.latch = 0;
         ctx.cancel(self.id, EV_TA);
         ctx.cancel(self.id, EV_TB);
         self.update_irq(ctx);
@@ -644,31 +692,50 @@ impl Device for Ym2203 {
         2
     }
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        if self.bus_control {
+            if reg == 0 || ctx.signal(self.enable) == 0 {
+                return 0xFF;
+            }
+            return match self.func {
+                4 => self.status & 3,
+                9 if self.addr == 0x0E => ctx.signal(self.port_in[0]) as u8,
+                9 => 0x00,
+                _ => self.latch,
+            };
+        }
         if reg == 0 {
             return self.status & 3;
         }
-        match self.addr {
-            0x0E | 0x0F => {
-                let k = (self.addr - 0x0E) as usize;
-                if self.ssg.regs[7] & (0x40 << k) == 0 { ctx.signal(self.port_in[k]) as u8 } else { self.ssg.regs[self.addr as usize] }
-            }
-            a if a < 0x10 => self.ssg.regs[a as usize],
-            0xFF => 0x00,
-            _ => 0xFF,
-        }
+        self.read_data(ctx)
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
-        if reg == 0 {
-            self.addr = v;
-            if (0x2D..=0x2F).contains(&v) {
-                let now = ctx.now();
-                self.render(now, ctx);
-                self.write_reg(v, 0, ctx);
+        if self.bus_control {
+            if ctx.signal(self.enable) == 0 {
+                return;
             }
+            if reg == 0 {
+                self.func = v & 0x0F;
+                match self.func {
+                    1 => self.latch = self.read_data(ctx),
+                    2 => self.write_data(self.latch, ctx),
+                    3 => self.write_addr(self.latch, ctx),
+                    _ => {}
+                }
+            } else {
+                // the function stays on the bus: a new byte goes straight through
+                self.latch = v;
+                match self.func {
+                    2 => self.write_data(v, ctx),
+                    3 => self.write_addr(v, ctx),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if reg == 0 {
+            self.write_addr(v, ctx);
         } else {
-            let now = ctx.now();
-            self.render(now, ctx);
-            self.write_reg(self.addr, v, ctx);
+            self.write_data(v, ctx);
         }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
@@ -727,6 +794,10 @@ impl Device for Ym2203 {
         s.f(&mut self.status);
         s.f(&mut self.ssg);
         s.f(&mut self.ssg_acc);
+        if self.bus_control {
+            s.f(&mut self.func);
+            s.f(&mut self.latch);
+        }
     }
 }
 

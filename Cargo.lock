@@ -742,6 +742,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu-m6809"
+version = "0.9.18"
+dependencies = [
+ "emu-core",
+]
+
+[[package]]
 name = "emu-mcp"
 version = "0.9.18"
 dependencies = [
@@ -758,6 +765,7 @@ dependencies = [
  "emu-asm",
  "emu-chips",
  "emu-core",
+ "emu-m6809",
  "emu-pc88",
  "emu-z80",
  "toml 0.8.23",

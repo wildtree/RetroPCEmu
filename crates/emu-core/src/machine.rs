@@ -582,11 +582,13 @@ impl Machine {
         let Some(sp) = self.w.spaces.get(c.space() as usize) else { return vec![] };
         let mem = &self.w.mem;
         let w = c.stack_width().max(1);
+        let be = c.big_endian();
         (0..count as u32)
             .map(|k| {
                 let a = c.sp().wrapping_add(k * w) & mask;
                 let mut v = 0u32;
-                for b in (0..w).rev() {
+                for i in 0..w {
+                    let b = if be { i } else { w - 1 - i };
                     v = (v << 8) | sp.peek(mem, (a + b) & mask) as u32;
                 }
                 (a, v)

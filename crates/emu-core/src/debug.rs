@@ -126,6 +126,10 @@ pub trait CpuDebug {
     fn stack_width(&self) -> u32 {
         2
     }
+    /// Words are stored high byte first (6809), for the stack view.
+    fn big_endian(&self) -> bool {
+        false
+    }
 }
 
 /// What a breakpoint watches.

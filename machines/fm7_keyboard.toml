@@ -1,0 +1,51 @@
+# FM-7 on-screen keyboard (touch screens; toolbar ⌨ キー).
+# Each key sends a host key (W3C code) that fm7_keymap.toml turns into the FM-7's
+# key; see machines/README.md "画面キーボード".
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "BREAK", key = "Pause", w = 1.25 },
+   { label = "PF1", key = "F1", gap = 0.25 }, { label = "PF2", key = "F2" }, { label = "PF3", key = "F3" }, { label = "PF4", key = "F4" },
+   { label = "PF5", key = "F5" }, { label = "PF6", key = "F6" }, { label = "PF7", key = "F7" }, { label = "PF8", key = "F8" },
+   { label = "PF9", key = "F9" }, { label = "PF10", key = "F10" },
+   { label = "INS", key = "Insert", gap = 0.5 }, { label = "DEL", key = "Delete" }],
+  [{ label = "ESC", key = "Escape" },
+   { label = "1", shift = "!", key = "Digit1" }, { label = "2", shift = "\"", key = "Digit2" }, { label = "3", shift = "#", key = "Digit3" },
+   { label = "4", shift = "$", key = "Digit4" }, { label = "5", shift = "%", key = "Digit5" }, { label = "6", shift = "&", key = "Digit6" },
+   { label = "7", shift = "'", key = "Digit7" }, { label = "8", shift = "(", key = "Digit8" }, { label = "9", shift = ")", key = "Digit9" },
+   "0", { label = "-", shift = "=", key = "Minus" }, { label = "^", shift = "~", key = "Equal" }, { label = "¥", shift = "|", key = "IntlYen" },
+   { label = "BS", key = "Backspace" }],
+  [{ label = "TAB", key = "Tab", w = 1.5 }, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+   { label = "@", shift = "`", key = "BracketLeft" }, { label = "[", shift = "{", key = "BracketRight" },
+   { label = "RETURN", key = "Enter", w = 1.5 }],
+  [{ label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.75 }, "A", "S", "D", "F", "G", "H", "J", "K", "L",
+   { label = ";", shift = "+", key = "Semicolon" }, { label = ":", shift = "*", key = "Quote" }, { label = "]", shift = "}", key = "Backslash" },
+   { label = "RET", key = "Enter", w = 1.25 }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 2.25 }, "Z", "X", "C", "V", "B", "N", "M",
+   { label = ",", shift = "<", key = "Comma" }, { label = ".", shift = ">", key = "Period" }, { label = "/", shift = "?", key = "Slash" },
+   { label = "_", key = "IntlRo" },
+   { label = "SHIFT", key = "ShiftRight", mode = "sticky", w = 1.75 }],
+  [{ label = "CAP", key = "CapsLock", w = 1.25 }, { label = "GRAPH", key = "AltLeft", mode = "sticky", w = 1.5 },
+   { label = "", key = "Space", w = 5 },
+   { label = "カナ", label_en = "KANA", key = "KanaMode", w = 1.25 },
+   { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "テンキー", label_en = "10-key", goto = "ten", w = 1.25 },
+   { label = "🎮", label_en = "PAD", goto = "pad" }],
+]
+
+[[page]]
+name = "ten"
+rows = [
+  [{ label = "EL", key = "End" }, { label = "CLS", key = "PageUp" }, { label = "DUP", key = "PageDown" },
+   { label = "*", key = "NumpadMultiply", gap = 0.5 }, { label = "/", key = "NumpadDivide" }, { label = "+", key = "NumpadAdd" }, { label = "-", key = "NumpadSubtract" }],
+  [{ label = "INS", key = "Insert" }, { label = "DEL", key = "Delete" }, { label = "HOME", key = "Home" },
+   { label = "7", key = "Numpad7", gap = 0.5 }, { label = "8", key = "Numpad8" }, { label = "9", key = "Numpad9" }, { label = "=", key = "NumpadEqual" }],
+  [{ label = "↑", key = "ArrowUp", gap = 1 },
+   { label = "4", key = "Numpad4", gap = 1.5 }, { label = "5", key = "Numpad5" }, { label = "6", key = "Numpad6" }, { label = ",", key = "NumpadComma" }],
+  [{ label = "←", key = "ArrowLeft" }, { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" },
+   { label = "1", key = "Numpad1", gap = 0.5 }, { label = "2", key = "Numpad2" }, { label = "3", key = "Numpad3" }, { label = "RET", key = "NumpadEnter" }],
+  [{ label = "SHIFT", key = "ShiftLeft", mode = "sticky", w = 1.5 }, { label = "CTRL", key = "ControlLeft", mode = "sticky", w = 1.5 },
+   { label = "0", key = "Numpad0", gap = 0.5 }, { label = ".", key = "NumpadDecimal" },
+   { label = "ABC", goto = "main", w = 1.5, gap = 0.5 }],
+]

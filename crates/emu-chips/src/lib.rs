@@ -4,6 +4,8 @@
 pub mod ay8910;
 pub mod crtc;
 pub mod d88;
+pub mod fm7;
+pub mod fm7_keys;
 pub mod i8253;
 pub mod i8255;
 pub mod mb8877;
@@ -22,6 +24,7 @@ pub mod p6cart;
 pub mod p66disk;
 pub mod p6sr;
 pub mod tape;
+pub mod t77;
 pub mod upd765;
 pub mod v99x8;
 pub mod video;
@@ -50,6 +53,9 @@ pub fn register(reg: &mut Registry) {
     reg.add("z80dma", "Zilog Z80 DMA (transfer / search, byte / continuous / burst, IM2 vectors)", |bc| Ok(Box::new(z80dma::Z80Dma::new(bc)?)));
     reg.add("z80sio", "Zilog Z80 SIO (two channels: registers, status, modem lines, IM2 vectors; nothing on the lines)", |bc| Ok(Box::new(z80sio::Z80Sio::new(bc)?)));
     reg.add("z80_daisy", "Z80 IM2 interrupt daisy chain (passes the acknowledge to the first requesting device)", |bc| Ok(Box::new(z80ctc::Z80Daisy::new(bc)?)));
+    reg.add("fm7_sys", "Fujitsu FM-7 main / sub system logic (FD00h-FD0Fh, D400h-D40Fh, interrupts, timer, handshake)", |bc| Ok(Box::new(fm7::Fm7Sys::new(bc)?)));
+    reg.add("fm7_keyboard", "Fujitsu FM-7 keyboard (host keys to FM-7 character codes, repeat)", |bc| Ok(Box::new(fm7::Fm7Keyboard::new(bc)?)));
+    reg.add("fm7_video", "Fujitsu FM-7 640x200 3-plane VRAM with scroll offset and multipage", |bc| Ok(Box::new(fm7::Fm7Video::new(bc)?)));
     reg.add("x1_sub", "Sharp X1 sub CPU (keyboard, cassette deck, clock), protocol level", |bc| Ok(Box::new(x1::X1Sub::new(bc)?)));
     reg.add("x1_video", "Sharp X1 screen: HD46505 CRTC, text / PCG / graphics, palette, priority (turbo: kanji VRAM, 400 lines, two pages; Z: analog palette)", |bc| Ok(Box::new(x1::X1Video::new(bc)?)));
     reg.add("x1_kanji", "Sharp X1 kanji ROM interface (0E80h-0E82h)", |bc| Ok(Box::new(x1::X1Kanji::new(bc)?)));
@@ -81,6 +87,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("char_display", "Character-cell text layer (VRAM + attributes + font)", |bc| Ok(Box::new(video::CharDisplay::new(bc)?)));
     reg.add("upd3301_text", "uPD3301 text layer (rows with attribute pairs via DMA)", |bc| Ok(Box::new(video::Upd3301Text::new(bc)?)));
     reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
+    reg.add("t77_tape", "Cassette deck for XM7 .t77 images (Fujitsu FM-7 series)", |bc| Ok(Box::new(t77::T77Tape::new(bc)?)));
     reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));
     reg.add("blank_wait", "Memory the CPU may only access during horizontal blanking (WAIT until then)", |bc| Ok(Box::new(video::BlankWait::new(bc)?)));
     reg.add("vram_snow", "Black dashes where CPU accesses collide with the display fetch (PC-8801 V1S high-speed drawing)", |bc| Ok(Box::new(video::VramSnow::new(bc)?)));

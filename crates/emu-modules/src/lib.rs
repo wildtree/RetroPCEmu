@@ -6,6 +6,7 @@ pub use emu_core;
 pub fn registry() -> emu_core::Registry {
     let mut r = emu_core::Registry::new();
     emu_z80::register(&mut r);
+    emu_m6809::register(&mut r);
     emu_chips::register(&mut r);
     emu_pc88::register(&mut r);
     r

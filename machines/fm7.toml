@@ -1,0 +1,413 @@
+# Fujitsu FM-7
+#
+# Two MC6809s. The main CPU (1.794MHz) has 64KB of RAM, the F-BASIC V3.0 ROM over
+# 8000h-FBFFh (FD0Fh: read = on, write = off), the boot ROM at FE00h-FFDFh (BASIC or
+# DOS, by the boot-mode switch) and its I/O at FD00h-FDFFh: keyboard, interrupts,
+# timer, BEEP, cassette (.t77), AY-3-8910 PSG (FD0Dh/FD0Eh), MB8877 FDC (FD18h-FD1Fh, 2D
+# disks, .d88), kanji ROM (FD20h-FD23h), multipage (FD37h) and the palette
+# (FD38h-FD3Fh). The optional FM sound card (MB22459: a YM2203 at FD15h-FD17h, with
+# two joystick ports on its I/O ports) is a switch, on by default.
+#
+# The sub CPU (2MHz) runs the display: 48KB of VRAM (three planes B / R / G of 640x200)
+# at 0000h-BFFFh, console RAM, work RAM, 128 bytes of RAM shared with the main CPU
+# (D380h-D3FFh; the main CPU sees it at FC80h-FCFFh only while it has halted the sub
+# CPU through FD05h), its I/O at D400h-D40Fh and its ROM at D800h-FFFFh.
+#
+# ROM files (in <data dir>/FM-7/ROM): boot_bas.rom, boot_dos.rom (512 bytes each),
+# fbasic30.rom (31744 bytes), subsys_c.rom (10240 bytes), KANJI.ROM (optional).
+# The names are XM7's; compatible replacement ROMs with those names work too.
+
+[machine]
+name = "FM-7"
+description = "Fujitsu FM-7: MC6809 x2 (main / display), 640x200 8 colours, PSG, 2D floppy"
+rom_dir = "../ROM/FM7"
+keyboard = "fm7_keyboard.toml"   # on-screen keyboard
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+# The main / sub handshake needs the two CPUs close together in time.
+[scheduler]
+quantum_us = 10
+
+# ======================================================================= clocks
+
+[clock.main]
+hz = 1794000
+
+[clock.sub]
+hz = 2000000
+
+[clock.psg]
+hz = 1228800
+
+# ======================================================================= switches
+
+[[switch]]
+name = "dos"
+label = "Boot mode"
+label_ja = "ブートモード"
+default = 0
+reset = true
+choices = [
+  { label = "BASIC", label_ja = "BASIC", value = 0 },
+  { label = "DOS", label_ja = "DOS", value = 1 },
+]
+
+[[switch]]
+name = "fmcard"
+label = "FM sound card (MB22459)"
+label_ja = "FM音源カード (MB22459)"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0x10000
+
+[[region]]
+name = "fbasic"
+size = 0x7C00
+fill = 0xFF
+files = [{ file = "fbasic30.rom", offset = 0 }]
+
+[[region]]
+name = "boot"
+size = 0x400
+fill = 0xFF
+files = [{ file = "boot_bas.rom", offset = 0 }, { file = "boot_dos.rom", offset = 0x200 }]
+
+[[region]]
+name = "shared"       # 128 bytes used
+size = 0x100
+
+[[region]]
+name = "subram"       # C000h-D37Fh: console RAM and work RAM
+size = 0x1400
+
+[[region]]
+name = "subrom"
+size = 0x2800
+fill = 0xFF
+files = [{ file = "subsys_c.rom", offset = 0 }]
+
+[[region]]
+name = "vram"
+size = 0xC000
+
+[[region]]
+name = "kanji"
+size = 0x20000
+fill = 0xFF
+optional = true
+files = [{ file = "KANJI.ROM", offset = 0 }]
+
+# ---- main CPU
+
+[[space]]
+name = "main"
+page_bits = 1         # FFE0h-FFFDh is RAM between the boot ROM and its reset vector
+
+[[iospace]]
+name = "main_io"
+mask = 0xFFFF
+
+[[map]]
+space = "main"
+range = [0x0000, 0xFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x8000, 0xFBFF]
+read = "fbasic"       # writes still reach the RAM underneath
+when = "basic_rom"
+
+[[map]]
+space = "main"
+range = [0xFC80, 0xFCFF]
+rw = "none"
+
+[[map]]
+space = "main"
+range = [0xFC80, 0xFCFF]
+rw = "shared"
+when = "sub_halt"
+
+[[map]]
+space = "main"
+range = [0xFD00, 0xFDFF]
+rw = "io:main_io"
+offset = 0xFD00
+
+[[map]]
+space = "main"
+range = [0xFE00, 0xFFDF]
+read = "boot"
+write = "none"
+offset = "dos ? 0x200 : 0"
+
+[[map]]
+space = "main"
+range = [0xFFFE, 0xFFFF]
+read = "boot"
+write = "none"
+offset = "dos ? 0x3FE : 0x1FE"
+
+# ---- sub CPU
+
+[[space]]
+name = "sub"
+page_bits = 4
+
+[[iospace]]
+name = "sub_io"
+mask = 0x0F           # D400h-D40Fh, repeated up to D7FFh
+
+[[map]]
+space = "sub"
+range = [0x0000, 0xBFFF]
+rw = "@video"
+
+[[map]]
+space = "sub"
+range = [0xC000, 0xD37F]
+rw = "subram"
+
+[[map]]
+space = "sub"
+range = [0xD380, 0xD3FF]
+rw = "shared"
+
+[[map]]
+space = "sub"
+range = [0xD400, 0xD7FF]
+rw = "io:sub_io"
+
+[[map]]
+space = "sub"
+range = [0xD800, 0xFFFF]
+read = "subrom"
+write = "none"
+
+# ======================================================================= I/O glue
+
+[[latch]]
+name = "fd1c"         # FDC head (bit 0)
+
+[[latch]]
+name = "fd1d"         # FDC drive (bits 1-0) and motor (bit 7)
+
+[[latch]]
+name = "multipage"    # FD37h: bits 2-0 VRAM planes the sub CPU cannot touch, 6-4 planes not shown
+
+[[latch]]
+name = "pal0"
+reset = 8
+[[latch]]
+name = "pal1"
+reset = 9
+[[latch]]
+name = "pal2"
+reset = 10
+[[latch]]
+name = "pal3"
+reset = 11
+[[latch]]
+name = "pal4"
+reset = 12
+[[latch]]
+name = "pal5"
+reset = 13
+[[latch]]
+name = "pal6"
+reset = 14
+[[latch]]
+name = "pal7"
+reset = 15
+
+# FD17h: bit 3 low while the FM card's OPN requests an interrupt
+[[io]]
+space = "main_io"
+port = 0xFD17
+read = "(fmcard && opn_irq) ? 0xF7 : 0xFF"
+
+[[io]]
+space = "main_io"
+port = 0xFD1C
+write = "fd1c"
+read = "fd1c[0] | 0xFE"
+
+[[io]]
+space = "main_io"
+port = 0xFD1D
+write = "fd1d"
+read = "(fd1d & 0x83) | 0x3C"   # bits 5-2 read 1, bit 6 (drive disable, absent on the FM-7) 0
+
+[[io]]
+space = "main_io"
+port = 0xFD1E
+read = "0xFF"
+
+[[io]]
+space = "main_io"
+port = 0xFD1F
+read = "(fdc_drq << 7) | (fdc_irq << 6) | 0x3F"
+
+[[io]]
+space = "main_io"
+port = 0xFD37
+write = "multipage"
+
+[[io]]
+space = "main_io"
+port = [0xFD38, 0xFD3F]
+write = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+value = "data & 0x0F"           # 4 bits are kept (bit 3 is not shown) and read back under F0h
+read = "0xF0 | ((port & 7) == 0 ? pal0 : (port & 7) == 1 ? pal1 : (port & 7) == 2 ? pal2 : (port & 7) == 3 ? pal3 : (port & 7) == 4 ? pal4 : (port & 7) == 5 ? pal5 : (port & 7) == 6 ? pal6 : pal7)"
+
+# ======================================================================= devices
+
+[[device]]
+name = "maincpu"
+type = "m6809"
+clock = "main"
+space = "main"
+inputs = { irq = "main_irq", firq = "main_firq" }
+
+[[device]]
+name = "subcpu"
+type = "m6809"
+clock = "sub"
+space = "sub"
+inputs = { irq = "sub_irq", firq = "sub_firq", nmi = "sub_nmi", halt = "sub_halt" }
+
+[[device]]
+name = "sys"
+type = "fm7_sys"
+io = [{ space = "main_io", base = 0xFD00, count = 6 },
+      { space = "main_io", base = 0xFD0F, reg = 6, count = 1 },
+      { space = "sub_io", base = 0x00, reg = 16, count = 11 },
+      { space = "sub_io", base = 0x0D, reg = 29, count = 1 }]
+inputs = { key_code = "key_code", key_stb = "key_stb", brk = "key_brk", mfd = "fdc_irq", ext_irq = "fmcard && opn_irq", cmt_in = "cmt_in", dos = "dos" }
+outputs = { main_irq = "main_irq", main_firq = "main_firq", sub_irq = "sub_irq", sub_firq = "sub_firq", sub_halt = "sub_halt", basic_rom = "basic_rom", crt_on = "crt_on", beep = "beep_on", cmt_out = "cmt_out", cmt_motor = "cmt_motor", ins_led = "ins_led" }
+
+[[device]]
+name = "keyboard"
+type = "fm7_keyboard"
+keymap = "fm7_keymap.toml"
+outputs = { code = "key_code", stb = "key_stb", brk = "key_brk" }
+
+[[device]]
+name = "cmt"
+type = "t77_tape"
+inputs = { motor = "cmt_motor", wdata = "cmt_out" }
+outputs = { rdata = "cmt_in" }
+
+# the sub CPU's NMI: every 20ms
+[[device]]
+name = "subnmi"
+type = "periodic"
+hz = 100
+mode = "toggle"
+outputs = { out = "sub_nmi" }
+
+[[device]]
+name = "psg"
+type = "ay8910"
+clock = "psg"
+bus_control = true
+io = { space = "main_io", base = 0xFD0D, count = 2 }
+volume = 1.0
+
+# The FM sound card (MB22459). FD15h is the OPN's command register (0 inactive, 1 read
+# data, 2 write data, 3 latch address, 4 read status, 9 read joystick), FD16h its data
+# latch. Port A reads a joystick, chosen by port B bits 7-4 (2 = port 1, 5 = port 2);
+# bits 7-6 read 1.
+[[device]]
+name = "opn"
+type = "ym2203"
+clock = "psg"
+bus_control = true
+io = { space = "main_io", base = 0xFD15, count = 2 }
+inputs = { enable = "fmcard", porta = "(opn_pb & 0xF0) == 0x20 ? ((~joy0 & 0x3F) | 0xC0) : (opn_pb & 0xF0) == 0x50 ? ((~joy1 & 0x3F) | 0xC0) : 0xFF" }
+outputs = { irq = "opn_irq", portb_out = "opn_pb" }
+
+[[device]]
+name = "joy0"
+type = "joystick"
+pad = 0
+outputs = { state = "joy0" }
+
+[[device]]
+name = "joy1"
+type = "joystick"
+pad = 1
+outputs = { state = "joy1" }
+
+[[device]]
+name = "beep"
+type = "beeper"
+freq = 1200
+volume = 0.5
+inputs = { enable = "beep_on" }
+
+[[device]]
+name = "fdc"
+type = "mb8877"
+drives = 4
+slot_prefix = "fdd"
+motor_off_ms = 1200
+io = { space = "main_io", base = 0xFD18, count = 4 }
+inputs = { drive = "fd1d[1:0]", side = "fd1c[0]", motor = "fd1d[7]" }
+outputs = { drq = "fdc_drq", intrq = "fdc_irq" }
+
+# FD20h address bits 15-8, FD21h bits 7-0; FD22h the left byte, FD23h the right
+[[device]]
+name = "kanjirom"
+type = "kanji_rom"
+region = "kanji"
+io = [{ space = "main_io", base = 0xFD20, reg = 1, dir = "w", count = 1 },
+      { space = "main_io", base = 0xFD21, reg = 0, dir = "w", count = 1 },
+      { space = "main_io", base = 0xFD22, reg = 1, dir = "r", count = 1 },
+      { space = "main_io", base = 0xFD23, reg = 0, dir = "r", count = 1 }]
+
+# ======================================================================= video
+
+[[device]]
+name = "palette"
+type = "palette"
+entries = ["pal0", "pal1", "pal2", "pal3", "pal4", "pal5", "pal6", "pal7"]
+color = "((v & 1) ? 0x0000FF : 0) | ((v & 2) ? 0xFF0000 : 0) | ((v & 4) ? 0x00FF00 : 0)"
+
+[[device]]
+name = "video"
+type = "fm7_video"
+vram = "vram"
+palette = "palette"
+io = { space = "sub_io", base = 0x0E, count = 2 }
+inputs = { access_mask = "multipage[2:0]", display_mask = "multipage[6:4]" }
+
+[[device]]
+name = "timing"
+type = "video_timing"
+hblank = 0.2
+inputs = { line_hz = 15750, lines = 262, vblank_lines = 62 }
+outputs = { vblank = "vblank", hblank = "hblank" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+blank = "!crt_on"
+inputs = { vsync = "vblank" }
+layers = [{ device = "video" }]

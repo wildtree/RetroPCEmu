@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 emu-core = { path = "../emu-core" }
 emu-z80 = { path = "../emu-z80" }
+emu-m6809 = { path = "../emu-m6809" }
 emu-chips = { path = "../emu-chips" }
 emu-pc88 = { path = "../emu-pc88" }
 toml = "0.8"

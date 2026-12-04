@@ -328,6 +328,7 @@ layers = [                      # 奥から手前へ
 | type | 内容 | 主なパラメータ / ピン |
 |---|---|---|
 | `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi`, `m1_wait` (式で M1 ウェイト。指定すると `m1_wait` 値より優先) |
+| `m6809` | MC6809 CPU (I/O 空間は無く、周辺はメモリマップに置く) | `space`, 調査用 `trace`/`trace_len`; in: `irq`, `firq` (レベル), `nmi` (立ち上がりで受け付ける。プログラムが S を設定するまでは無視), `halt` (0 でない間、命令の切れ目で止まる) |
 | `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync`, `idle` (入力に設定されている間の出力の値。既定 0xFF、0 ならプルダウン) |
 | `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
 | `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
@@ -354,7 +355,7 @@ layers = [                      # 奥から手前へ
 | `x1_emm` | X1turbo の EMM。レジスタ 0〜2 (0D00h〜0D02h) にアドレス (下位・中位・上位)、3 (0D03h) で読み書きするとアドレスが 1 進む | `size` (バイト。既定 1MB) |
 | `z80dma` | Z80 DMA (転送・サーチ・サーチ転送、バイト / 連続 / バースト、オートリスタート、割り込みのベクタ (status affects vector))。レジスタ 0 がポート。1 バイトごとに CPU を止める (メモリ 3、I/O 4 クロック。タイミングバイトで変更)。ブロック長 n で n+1 バイト | `space`, `iospace`, `cpu`, `clock`; in: `rdy` (端子のレベル。有効なレベルは WR5 bit 3); out: `int` |
 | `z80sio` | Z80 SIO (2 チャンネル。レジスタ、ステータス、モデム線、割り込みのベクタ)。レジスタ 0 A データ, 1 A 制御, 2 B データ, 3 B 制御。送信はすぐ終わり、受信は無い | in: `cts_a`, `dcd_a`, `cts_b`, `dcd_b` (1 = 有効、既定 1); out: `int`, `rts_a`, `dtr_a`, `rts_b`, `dtr_b` |
-| `ay8910` | AY-3-8910 / YM2149 (矩形波 3ch + ノイズ + エンベロープ、I/O ポート 2 つ)。レジスタ 0 アドレス, 1 データ書き込み, 2 データ読み出し | in: `porta`, `portb` (入力に設定したポートで読める値); out: `porta_out`, `portb_out`; クロックは部品の `clock` |
+| `ay8910` | AY-3-8910 / YM2149 (矩形波 3ch + ノイズ + エンベロープ、I/O ポート 2 つ)。レジスタ 0 アドレス, 1 データ書き込み, 2 データ読み出し。`bus_control = true` では BDIR/BC1 をレジスタで動かす (FM-7 の FD0Dh/FD0Eh): レジスタ 0 が機能 (bit 1-0: 0 何もしない、1 レジスタをデータラッチへ読む、2 ラッチをレジスタへ書く、3 ラッチをアドレスに)、1 がデータラッチ | `bus_control`; in: `porta`, `portb` (入力に設定したポートで読める値); out: `porta_out`, `portb_out`; クロックは部品の `clock` |
 | `ym2413` | YM2413 OPLL (FM 9ch / 6ch + リズム 5 音、内蔵音色 15 + ユーザー音色)。レジスタ 0 アドレス, 1 データ | クロックは部品の `clock` (3.58MHz) |
 | `tms9918a`, `v9938`, `v9958` | VDP (MSX / MSX2 / MSX2+)。レジスタ 0 VRAM データ, 1 ステータス / 制御, 2 パレット, 3 間接レジスタ (V99x8)。全画面モード、スプライト (モード 1・2)、V99x8 のコマンド、V9958 の YJK と横スクロール。レイヤーは 544x240 | `vram_kb`; out: `int`, `vsync` (screen の `vsync` へ); クロックはマスタークロック (21.477MHz) |
 | `rp5c01` | RP5C01 時計 + RAM (4 ビット x 13 x 2 ブロック)。レジスタ 0 番号, 1 データ | `utc_offset_hours` |
@@ -364,7 +365,7 @@ layers = [                      # 奥から手前へ
 | `msx_tape` | MSX のカセット (.cas を 1200 ボーの FSK にする。録音は波形から .cas に戻す) | in: `motor`, `wdata`; out: `rdata` |
 | `rom_ports` | I/O レジスタを含む ROM のページ (ディスク ROM の末尾の FDC など)。`ports` の範囲はオフセットをポート番号として `iospace` へ、それ以外は `region` を読む | `region`, `offset`, `iospace`, `ports = [最初, 最後]` |
 | `ym2608` | OPNA (FM 6ch + SSG + リズム + ADPCM)。レジスタ 0 アドレス / ステータス 0, 1 データ, 2 拡張アドレス / ステータス 1, 3 拡張データ。内部で 2 分周 (8MHz で YM2203 の 4MHz と同じ速さ) | `ram` (ADPCM 用リージョン), `rhythm` (8KB のリズム ROM のリージョン、任意), `rhythm_wav` (ROM の代わりの WAV 6 つ: BD SD TOP HH TOM RIM), `fm_volume`, `ssg_volume`, `rhythm_volume`, `adpcm_volume`; in: `porta`, `portb`, `connected` (0 = 取り付けていない); out: `irq`, `porta_out`, `portb_out` |
-| `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍) | `fm_volume`, `ssg_volume`; in: `porta`, `portb`; out: `irq`, `porta_out`, `portb_out` |
+| `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍)。`bus_control = true` では FM-7 の FM 音源カード (MB22459) のつなぎ方: レジスタ 0 (FD15h) がコマンド (0 何もしない、1 レジスタをデータラッチへ読む、2 ラッチをレジスタへ書く、3 ラッチをアドレスに、4 ステータスを読む、9 ポート A (ジョイスティック) を読む)、1 (FD16h) がデータラッチ。入力 `enable` が 0 の間 (カードなし) は読むと FFh、書いても無視 | `fm_volume`, `ssg_volume`, `bus_control`; in: `porta`, `portb`, `enable`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |
 | `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`; out: `cols` |
@@ -374,6 +375,10 @@ layers = [                      # 奥から手前へ
 | `p6_video` | PC-6001mkII の画面 (互換モードと mkII モード。PC-6001 では `c1 = 2` で互換モード固定) | `ram`, `font`, `vdg` (1: PC-6001 の MC6847 の色。テキストは暗い緑の地に明るい緑、グラフィックでは周辺も緑 / バフ); in: `base`, `c0`, `c1` |
 | `p6sr_memory` | PC-6001mkIISR / PC-6601SR のメモリコントローラ。0000h〜FFFFh をひとつの `@名前` の規則で渡す。SR モードではポート 60h〜67h (読み出し) / 68h〜6Fh (書き込み) で 8KB ごとにバンク (値の上位 4 ビット: 0 内部 RAM、2 外部 RAM、Bh/Ch 拡張 ROM、Dh CG ROM、Eh SYSTEMROM2、Fh SYSTEMROM1)、ビットマップモードで値 0 の窓はグラフィック VRAM (4 ビット/画素)。互換モードでは F0h/F1h/F2h (mkII と同じ値の意味) と CG ROM の窓 (F8h)。レジスタ 0-15 が 60h〜6Fh、16 が C2h、17 が C3h | `sysrom1`, `sysrom2`, `cgrom`, `ram`, `exram` (任意), `cart` (任意: `p6_cartridge` の装置名); in: `sr`, `f0`, `f1`, `f2`, `f3`, `f8`, `cg_on`, `cg_sel`, `bitmap`, `gvram_y`, `gvram_page` |
 | `p6sr_video` | PC-6001mkIISR / PC-6601SR の画面 (640x240)。SR モード: テキスト 40/80 桁 x 20/25 行 (2 バイト/文字)、ビットマップ 320x200/204 16 色・640x200/204 4 色 (SR の VRAM 配置、スクロール)。互換モードは `p6_video` を横 2 倍で。レジスタ 0-3 が色レジスタ 40h〜43h | `ram`, `font` (16KB の CG ROM); in: `sr`, `c0`, `c1`, `c8`, `c9`, `scroll_x`, `scroll_y`, と `p6_video` の入力 |
+| `fm7_sys` | FM-7 のメインとサブのグルーロジック。レジスタ 0〜5 が FD00h〜FD05h (キー、カセット、IRQ マスクと要因、BREAK / ATTENTION、サブ CPU の HALT / CANCEL / BUSY)、6 が FD0Fh (読むと F-BASIC ROM、書くと RAM)、16〜26 が D400h〜D40Ah (キー、CANCEL の応答、BEEP、ATTENTION、表示・VRAM アクセス・BUSY のフラグ)、29 が D40Dh (読むと INS LED 点灯、書くと消灯)。2.0345ms のタイマー、BEEP 205ms | `timer_us`; in: `key_code`, `key_stb` (変わるたびに新しいキー), `brk`, `mfd` (FDC の割り込み), `ext_irq`, `cmt_in`, `dos` (1: リセットで F-BASIC ROM を切る); out: `main_irq`, `main_firq`, `sub_irq`, `sub_firq`, `sub_halt`, `basic_rom`, `crt_on`, `vram_access`, `beep`, `cmt_out`, `cmt_motor`, `busy`, `ins_led` |
+| `fm7_keyboard` | FM-7 のキーボード (キー番号を SHIFT / CTRL / GRAPH / CAP / カナ で文字コードにする。リピート、BREAK)。キーマップは `[keys]` に ホストのキー名 = FM-7 のキー番号 (fm7_keymap.toml) | `keymap`, `repeat_ms` (700), `repeat_every_ms` (70); out: `code` (9 ビット), `stb`, `brk` |
+| `fm7_video` | FM-7 の VRAM (48KB: B / R / G の 3 プレーン) と 640x200 の画面。サブ CPU の 0000h〜BFFFh に `rw = "@名前"` で置く。レジスタ 0 が D40Eh、1 が D40Fh (オフセット。CPU と表示の両方がずれる) | `vram`, `palette`; in: `access_mask` (bit n: プレーン n を CPU から触れない。FD37h bit 2-0), `display_mask` (bit n: プレーン n を表示しない。FD37h bit 6-4) |
+| `t77_tape` | XM7 の .t77 のカセットデッキ (レベルと長さの組。単位は 16 メインクロック)。録音はテープの今の位置から上書き | `unit_ns` (8918.6), `label`; in: `motor`, `wdata`; out: `rdata` |
 | `kanji_rom` | 漢字 ROM | `region` |
 | `beeper` | ビープ音 | `freq`; in: `enable`, `direct` |
 | `screen` | 仮想ディスプレイ (レイヤー合成) | 上記参照 |
