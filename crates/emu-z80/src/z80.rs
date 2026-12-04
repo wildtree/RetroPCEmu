@@ -18,6 +18,11 @@ pub trait Z80Bus {
     fn reti(&mut self) {}
     fn int_line(&self) -> bool;
     fn nmi_line(&self) -> bool;
+    /// BUSREQ: while it is set the processor stops between instructions and keeps
+    /// its state (another processor has the bus).
+    fn busreq_line(&self) -> bool {
+        false
+    }
     /// Stop executing once `cycles >= limit()`; re-read every instruction.
     fn limit(&self) -> u64;
     /// Extra wait states accumulated by memory accesses since the last call.
@@ -503,6 +508,12 @@ impl Z80 {
             let limit = bus.limit();
             if self.cycles >= limit {
                 break;
+            }
+            if bus.busreq_line() {
+                // nothing happens until the line changes, which only an event
+                // between slices can do
+                self.cycles = limit;
+                continue;
             }
             let nmi = bus.nmi_line();
             if nmi && !self.nmi_prev {

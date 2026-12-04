@@ -14,6 +14,8 @@
 //! trace_freeze_pc = -1    # with trace: stop recording at the first fetch from this
 //! trace_freeze_after = 0  #   address after this many seconds (keeps the path into a crash)
 //! inputs = { int = "main_int", nmi = 0 }
+//! # inputs.busreq (optional): while it is non-zero the Z80 stops between instructions
+//! # and keeps its state, as when another processor holds the bus
 //! ```
 
 pub mod dis;
@@ -35,6 +37,7 @@ pub struct Z80Device {
     io: IoId,
     int: SigId,
     nmi: SigId,
+    busreq: SigId,
     ack: Option<DevId>,
     int_vector: u8,
     reset_pc: u16,
@@ -57,6 +60,7 @@ impl Z80Device {
             io: bc.iospace("iospace")?,
             int: bc.input("int", 0),
             nmi: bc.input("nmi", 0),
+            busreq: bc.input("busreq", 0),
             ack: bc.device("int_ack")?,
             int_vector: bc.int("int_vector", 0xFF) as u8,
             reset_pc: bc.int("reset_pc", 0) as u16,
@@ -76,6 +80,7 @@ struct Bus<'x, 'a> {
     io: IoId,
     int: SigId,
     nmi: SigId,
+    busreq: SigId,
     ack: Option<DevId>,
     int_vector: u8,
 }
@@ -116,6 +121,10 @@ impl Z80Bus for Bus<'_, '_> {
     #[inline]
     fn nmi_line(&self) -> bool {
         self.ctx.signal(self.nmi) != 0
+    }
+    #[inline]
+    fn busreq_line(&self) -> bool {
+        self.ctx.signal(self.busreq) != 0
     }
     #[inline]
     fn limit(&self) -> u64 {
@@ -164,7 +173,7 @@ impl Device for Z80Device {
         // the debugger needs to see every instruction before it runs; without it
         // (and without a PC trace) the core runs its own loop at full speed
         let dbg = ctx.dbg_active();
-        let mut bus = Bus { ctx, space: self.space, io: self.io, int: self.int, nmi: self.nmi, ack: self.ack, int_vector: self.int_vector };
+        let mut bus = Bus { ctx, space: self.space, io: self.io, int: self.int, nmi: self.nmi, busreq: self.busreq, ack: self.ack, int_vector: self.int_vector };
         if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {

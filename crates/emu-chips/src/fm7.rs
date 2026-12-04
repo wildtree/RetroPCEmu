@@ -29,7 +29,7 @@ use std::collections::HashMap;
 /// | 2 | FD02h | bit 7: cassette in, bits 6-0 high (no printer) | IRQ mask (bit 0 key, 2 timer, 4 FDC) |
 /// | 3 | FD03h | IRQ causes, active low (bit 0 key, 2 timer, 3 FDC / other); reading clears the timer | bit 0 speaker, bit 6 BEEP 205ms, bit 7 BEEP on |
 /// | 4 | FD04h | bit 0: 0 = ATTENTION (cleared by the read), bit 1: 0 = BREAK, bit 7: BUSY | - |
-/// | 5 | FD05h | bit 7: sub CPU BUSY (or halted) | bit 7: HALT the sub CPU, bit 6: CANCEL interrupt |
+/// | 5 | FD05h | bit 7: sub CPU BUSY (or halted) | bit 7: HALT the sub CPU, bit 6: CANCEL interrupt, bit 0: run the Z80 card (with `z80card`) |
 /// | 6 | FD0Fh | F-BASIC ROM on | F-BASIC ROM off (RAM) |
 /// | 16 | D400h | bit 7: key code bit 8 | - |
 /// | 17 | D401h | key code bits 7-0 (clears the key interrupt) | - |
@@ -43,9 +43,11 @@ use std::collections::HashMap;
 ///
 /// inputs:  key_code, key_stb (each change: a new key), brk (BREAK held),
 ///          mfd (FDC interrupt request), ext_irq (other IRQ sources, FD03h bit 3),
-///          cmt_in (cassette read level), dos (1: DOS boot mode: F-BASIC ROM off at reset)
+///          cmt_in (cassette read level), dos (1: DOS boot mode: F-BASIC ROM off at reset),
+///          z80card (1: a Z80 card is fitted, so FD05h bit 0 switches CPUs)
 /// outputs: main_irq, main_firq, sub_irq, sub_firq, sub_halt, basic_rom, crt_on,
-///          vram_access, beep (the tone is on), cmt_out, cmt_motor, busy, ins_led
+///          vram_access, beep (the tone is on), cmt_out, cmt_motor, busy, ins_led,
+///          z80 (1: the Z80 runs and the main 6809 is halted; off at reset)
 pub struct Fm7Sys {
     id: DevId,
     key_code: SigId,
@@ -54,6 +56,7 @@ pub struct Fm7Sys {
     ext_irq: SigId,
     cmt_in: SigId,
     dos: SigId,
+    z80card: SigId,
     o_main_irq: SigId,
     o_main_firq: SigId,
     o_sub_irq: SigId,
@@ -67,6 +70,7 @@ pub struct Fm7Sys {
     o_cmt_motor: SigId,
     o_busy: SigId,
     o_ins_led: SigId,
+    o_z80: SigId,
     timer_period: Time,
     key_flag: bool,
     mask: u8,
@@ -82,6 +86,7 @@ pub struct Fm7Sys {
     vram_access: bool,
     cmt: u8,
     ins_led: bool,
+    z80: bool,
 }
 
 const EV_TIMER: u32 = 0;
@@ -99,6 +104,7 @@ impl Fm7Sys {
             ext_irq: bc.input_listen("ext_irq", 0, 3),
             cmt_in: bc.input("cmt_in", 0),
             dos: bc.input("dos", 0),
+            z80card: bc.input("z80card", 0),
             o_main_irq: bc.output("main_irq"),
             o_main_firq: bc.output("main_firq"),
             o_sub_irq: bc.output("sub_irq"),
@@ -112,6 +118,7 @@ impl Fm7Sys {
             o_cmt_motor: bc.output("cmt_motor"),
             o_busy: bc.output("busy"),
             o_ins_led: bc.output("ins_led"),
+            o_z80: bc.output("z80"),
             // the 4.9152MHz clock divided down: 2.0345ms
             timer_period: (bc.float("timer_us", 2034.5) * 1e6) as Time,
             key_flag: false,
@@ -128,6 +135,7 @@ impl Fm7Sys {
             vram_access: false,
             cmt: 0,
             ins_led: false,
+            z80: false,
         })
     }
 
@@ -152,6 +160,7 @@ impl Fm7Sys {
         ctx.set_signal(self.o_cmt_motor, (self.cmt >> 1 & 1) as u32);
         ctx.set_signal(self.o_busy, self.busy as u32);
         ctx.set_signal(self.o_ins_led, self.ins_led as u32);
+        ctx.set_signal(self.o_z80, self.z80 as u32);
     }
 
     fn key_hi(&self, ctx: &Ctx) -> u8 {
@@ -180,6 +189,7 @@ impl Device for Fm7Sys {
         self.beep = false;
         self.halt = false;
         self.ins_led = false;
+        self.z80 = false;
         self.cancel = false;
         self.attn = false;
         self.busy = true;
@@ -303,8 +313,10 @@ impl Device for Fm7Sys {
                 if v & 0x40 != 0 {
                     self.cancel = true;
                 }
+                // bit 0: the 6809 halts and the Z80 runs, or the other way round
+                self.z80 = v & 0x01 != 0 && ctx.signal(self.z80card) != 0;
                 self.update(ctx);
-                // the sub CPU catches up to this moment before going on
+                // the sub CPU (and the other main CPU) catch up to this moment before going on
                 ctx.yield_now();
                 return;
             }
@@ -349,6 +361,7 @@ impl Device for Fm7Sys {
             "key_flag" => self.key_flag as i64,
             "timer_flag" => self.timer_flag as i64,
             "ins_led" => self.ins_led as i64,
+            "z80" => self.z80 as i64,
             _ => return None,
         })
     }
@@ -375,6 +388,7 @@ impl Device for Fm7Sys {
         s.f(&mut self.vram_access);
         s.f(&mut self.cmt);
         s.f(&mut self.ins_led);
+        s.f(&mut self.z80);
     }
 }
 

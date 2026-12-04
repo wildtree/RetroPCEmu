@@ -4,8 +4,8 @@
 //! stops it. Checks against XM7 / MAME: the memory map and ROM switches, the shared
 //! RAM and the main / sub handshake (FD05h, D40Ah, ATTENTION, CANCEL), the keyboard
 //! and timer interrupts, the VRAM offset, multipage and palette, the PSG behind
-//! FD0Dh / FD0Eh, the FM sound card (FD15h-FD17h), the FDC glue, the kanji ROM, BEEP
-//! and the .t77 cassette.
+//! FD0Dh / FD0Eh, the FM sound card (FD15h-FD17h), the Z80 card (FD05h bit 0), the FDC
+//! glue, the kanji ROM, BEEP and the .t77 cassette.
 
 use emu_modules::emu_core::{self, key_code, Machine, MediaCmd, MemFs, MS};
 use std::path::{Path, PathBuf};
@@ -506,4 +506,74 @@ fn fm_card_switched_off() {
         assert_eq!(inp(&mut m, port), 0xFF, "{:04X}h", port);
     }
     assert_eq!(sig(&m, "main_irq"), 0);
+}
+
+fn z80_pc(m: &Machine) -> i64 {
+    let id = m.device_id("z80cpu").unwrap();
+    m.devs[id as usize].borrow().query("pc").unwrap()
+}
+
+/// The Z80 counts 2000h up to 10h, reads an I/O port and the F-BASIC ROM, then gives
+/// the bus back through FD05h.
+const Z80_PROG: &[u8] = &[
+    0x21, 0x00, 0x20, // 0000: LD HL,2000h
+    0x34, //             0003: INC (HL)
+    0x7E, //             0004: LD A,(HL)
+    0xFE, 0x10, //       0005: CP 10h
+    0x20, 0xFA, //       0007: JR NZ,0003h
+    0xDB, 0x00, //       0009: IN A,(00h)
+    0x32, 0x01, 0x20, // 000B: LD (2001h),A
+    0x3A, 0x00, 0x80, // 000E: LD A,(8000h)
+    0x32, 0x02, 0x20, // 0011: LD (2002h),A
+    0xAF, //             0014: XOR A
+    0x32, 0x05, 0xFD, // 0015: LD (FD05h),A
+    0x18, 0xFE, //       0018: JR $
+];
+
+fn z80_machine(card: u32) -> Machine {
+    let mut m = machine();
+    m.set_switch("z80card", card).unwrap();
+    m.reset();
+    m.run_for(MS);
+    for (i, &b) in Z80_PROG.iter().enumerate() {
+        m.mem_write("main", i as u32, b).unwrap();
+    }
+    m
+}
+
+#[test]
+fn z80_card_takes_over_and_gives_back_the_bus() {
+    let mut m = z80_machine(1);
+    assert_eq!(sig(&m, "z80_run"), 0, "the 6809 runs after reset");
+    m.run_for(MS);
+    assert_eq!(m.peek("main", 0x2000), Some(0x00), "the Z80 waits for FD05h");
+    assert_eq!(z80_pc(&m), 0);
+
+    out(&mut m, 0xFD05, 0x01);
+    assert_eq!(sig(&m, "z80_run"), 1);
+    m.run_for(MS);
+    assert_eq!(m.peek("main", 0x2000), Some(0x10));
+    assert_eq!(m.peek("main", 0x2001), Some(0xFF), "no I/O ports on the card");
+    assert_eq!(m.peek("main", 0x2002), Some(0x33), "the same memory map as the 6809");
+    assert_eq!(sig(&m, "z80_run"), 0, "the Z80 wrote 0 to FD05h");
+    assert_eq!(z80_pc(&m), 0x18, "it stops after that instruction");
+
+    // selected again, it goes on from where it stopped (no reset)
+    out(&mut m, 0xFD05, 0x01);
+    m.run_for(MS);
+    assert_eq!(m.peek("main", 0x2000), Some(0x10));
+    assert_eq!(z80_pc(&m), 0x18);
+    assert_eq!(sig(&m, "z80_run"), 1);
+    m.reset();
+    assert_eq!(sig(&m, "z80_run"), 0, "reset gives the bus to the 6809");
+}
+
+#[test]
+fn z80_card_absent() {
+    let mut m = z80_machine(0);
+    out(&mut m, 0xFD05, 0x01);
+    assert_eq!(sig(&m, "z80_run"), 0);
+    m.run_for(MS);
+    assert_eq!(m.peek("main", 0x2000), Some(0x00));
+    assert_eq!(z80_pc(&m), 0);
 }

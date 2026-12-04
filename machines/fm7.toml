@@ -6,7 +6,10 @@
 # timer, BEEP, cassette (.t77), AY-3-8910 PSG (FD0Dh/FD0Eh), MB8877 FDC (FD18h-FD1Fh, 2D
 # disks, .d88), kanji ROM (FD20h-FD23h), multipage (FD37h) and the palette
 # (FD38h-FD3Fh). The optional FM sound card (MB22459: a YM2203 at FD15h-FD17h, with
-# two joystick ports on its I/O ports) is a switch, on by default.
+# two joystick ports on its I/O ports) is a switch, on by default. So is the Z80 card
+# (MB28021, off by default): writing FD05h bit 0 = 1 halts the 6809 and lets a 4MHz Z80
+# run on the same memory map (the I/O at FD00h-FDFFh included); writing 0 there (from
+# either CPU) gives the bus back to the 6809. The Z80 keeps its state in between.
 #
 # The sub CPU (2MHz) runs the display: 48KB of VRAM (three planes B / R / G of 640x200)
 # at 0000h-BFFFh, console RAM, work RAM, 128 bytes of RAM shared with the main CPU
@@ -42,6 +45,9 @@ hz = 2000000
 [clock.psg]
 hz = 1228800
 
+[clock.z80]
+hz = 4000000
+
 # ======================================================================= switches
 
 [[switch]]
@@ -60,6 +66,17 @@ name = "fmcard"
 label = "FM sound card (MB22459)"
 label_ja = "FM音源カード (MB22459)"
 default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
+name = "z80card"
+label = "Z80 card (MB28021)"
+label_ja = "Z80カード (MB28021)"
+default = 0
 reset = true
 choices = [
   { label = "Off", label_ja = "なし", value = 0 },
@@ -118,6 +135,10 @@ page_bits = 1         # FFE0h-FFFDh is RAM between the boot ROM and its reset ve
 [[iospace]]
 name = "main_io"
 mask = 0xFFFF
+
+[[iospace]]
+name = "z80_io"       # the Z80 card wires no I/O ports: IN reads FFh
+mask = 0xFF
 
 [[map]]
 space = "main"
@@ -280,7 +301,17 @@ name = "maincpu"
 type = "m6809"
 clock = "main"
 space = "main"
-inputs = { irq = "main_irq", firq = "main_firq" }
+inputs = { irq = "main_irq", firq = "main_firq", halt = "z80_run" }
+
+# The Z80 card: it shares the main CPU's memory map and runs only while FD05h bit 0 is
+# 1. Its interrupt lines are not wired (CP/M-80 leaves all I/O to the 6809).
+[[device]]
+name = "z80cpu"
+type = "z80"
+clock = "z80"
+space = "main"
+iospace = "z80_io"
+inputs = { busreq = "!z80_run" }
 
 [[device]]
 name = "subcpu"
@@ -296,8 +327,8 @@ io = [{ space = "main_io", base = 0xFD00, count = 6 },
       { space = "main_io", base = 0xFD0F, reg = 6, count = 1 },
       { space = "sub_io", base = 0x00, reg = 16, count = 11 },
       { space = "sub_io", base = 0x0D, reg = 29, count = 1 }]
-inputs = { key_code = "key_code", key_stb = "key_stb", brk = "key_brk", mfd = "fdc_irq", ext_irq = "fmcard && opn_irq", cmt_in = "cmt_in", dos = "dos" }
-outputs = { main_irq = "main_irq", main_firq = "main_firq", sub_irq = "sub_irq", sub_firq = "sub_firq", sub_halt = "sub_halt", basic_rom = "basic_rom", crt_on = "crt_on", beep = "beep_on", cmt_out = "cmt_out", cmt_motor = "cmt_motor", ins_led = "ins_led" }
+inputs = { key_code = "key_code", key_stb = "key_stb", brk = "key_brk", mfd = "fdc_irq", ext_irq = "fmcard && opn_irq", cmt_in = "cmt_in", dos = "dos", z80card = "z80card" }
+outputs = { main_irq = "main_irq", main_firq = "main_firq", sub_irq = "sub_irq", sub_firq = "sub_firq", sub_halt = "sub_halt", basic_rom = "basic_rom", crt_on = "crt_on", beep = "beep_on", cmt_out = "cmt_out", cmt_motor = "cmt_motor", ins_led = "ins_led", z80 = "z80_run" }
 
 [[device]]
 name = "keyboard"

@@ -14,7 +14,7 @@
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
-| Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
+| Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、Z80 カード MB28021 (FD05h bit 0 で切り替え)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -641,10 +641,17 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   つながり、FD02h ではマスクされません (FD03h bit 3)。OPN の I/O ポート A にジョイスティックが 2 本つながり、
   ポート B の上位 4 ビットで選びます (2 = 1 本目、5 = 2 本目)。ホストのゲームパッド 1 / 2 がそれぞれに当たります。
   カードを「なし」にすると FD15h〜FD17h は FFh を返します。
+* **Z80 カード**: 「設定 → Z80カード (MB28021)」であり / なし (既定はなし、変えるとリセット)。FD05h の bit 0 に 1 を
+  書くとメインの 6809 が止まり、4MHz の Z80 が同じメモリマップ (FD00h〜FDFFh の I/O も含む) で動きます。0 を書くと
+  (6809 からでも Z80 からでも) 6809 に戻ります。Z80 は選ばれるたびにリセットされず、止まったところから続けます。
+  リセットのあとは 6809 から始まり、Z80 は 0000h から始まります。Z80 の I/O ポートと割り込みはつないでいません
+  (IN は FFh)。富士通の CP/M-80 では I/O をすべて 6809 側で行うので、これで足りるはずですが、CP/M-80 では確かめていません。
 * **テープ**: `.t77` の再生と録音。互換 ROM には F-BASIC が無いので、`LOAD` / `SAVE` では確かめていません。
 * **互換 ROM の制限**: XM7 の互換サブシステム ROM は、行入力のコマンド (GET 04h、GETC 05h など) で入力を待たずに
   すぐ戻ります。サブシステムで行入力をするソフト (たとえば独自 DOS のコマンドプロンプト) は、入力を受け取れず、共有 RAM に
-  残ったままの内容を入力として扱ってしまいます。実機のサブシステム ROM (subsys_c.rom) が要ります。
+  残ったままの内容を入力として扱ってしまいます。また、YAMAUCHI コマンド (3Fh) でサブシステム ROM の中のルーチンを
+  番地指定で呼ぶソフト (たとえば S-OS SWORD の Z80 カード版) は、互換 ROM ではその番地に何もないのでサブ CPU が暴走し、
+  BUSY が解けないままメイン側が止まります。どちらも実機のサブシステム ROM (subsys_c.rom) が要ります。
 * **キー**: 日本語 (JIS) 配列。GRAPH = Alt、カナ = カタカナ/ひらがなキー、CAP = CapsLock (カナと CAP は押すたびに
   切り替え)、BREAK = Pause、PF1〜PF10 = F1〜F10、EL = End、CLS = PageUp、DUP = PageDown、HOME = Home、
   INS / DEL = Insert / Delete。キーリピートは 700ms のあと 70ms ごとで、SHIFT+CTRL+0 で止め、SHIFT+CTRL+1 で
@@ -738,7 +745,7 @@ ROM がある機種は、起動して BASIC/モニタが出ること、実行中
 「状態を保存していない部品がないこと」と「保存・読み込みで寸分違わず戻ること」を確認します。
 MC6809 は命令ごとの動作・サイクル数・割り込み (NMI / FIRQ / IRQ、CWAI、SYNC) をユニットテストで、
 FM-7 は ROM が無くても仮の ROM で各部品 (メモリマップと ROM の切り替え、共有 RAM とハンドシェイク、割り込み、
-VRAM のオフセット・マルチページ・パレット、PSG、FM 音源カード (レジスタ・ステータス・割り込み・ジョイスティック)、FDC まわり、漢字 ROM、BEEP、.t77 の再生と録音、キー入力) を、
+VRAM のオフセット・マルチページ・パレット、PSG、FM 音源カード (レジスタ・ステータス・割り込み・ジョイスティック)、Z80 カード (切り替えと再開)、FDC まわり、漢字 ROM、BEEP、.t77 の再生と録音、キー入力) を、
 XM7 の互換 ROM があれば起動画面とディスクからの起動 (BASIC / DOS) を確認します。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
 ツールを、専用の小さなマシン定義の上で確認します。
@@ -897,6 +904,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   相手に番を譲る。未実装: サブ CPU が VRAM を触っている間の表示の乱れ (D409h はフラグを持つだけ)、プリンタと
   電波新聞社ジョイスティック (FD02h の下位 7 ビットは 7Fh 固定)、RS-232C、低速モード (FD00h bit 0 は常に 2MHz)、
   FM-7 より後の機種の機能 (FM77 の MMR・400 ライン、FM77AV のアナログパレット・ALU・サブシステムの切り替えなど)。
+  Z80 カードは XM7・MAME に無いので、Common Source Code Project for FM-7 の動き (FD05h bit 0、4MHz、メモリマップは
+  6809 と同じ、選び直しても再開) に合わせた。Z80 の割り込み (そちらでは DIP スイッチで IRQ / FIRQ / NMI をつなげる) は未実装。
   D40Dh の INS LED はシグナル `ins_led` に出すだけで画面には表示しない。サブ側の D410h〜D7FFh は D400h〜D40Fh の
   ミラー (D500h〜D7FFh がワーク RAM になるのは FM77AV から)。パレット (FD38h〜FD3Fh) は下位 4 ビットを持ち、
   F0h と合わせて読み返す。FDC のドライブレジスタ (FD1Dh) は bit 7 (モーター) と bit 1〜0 (ドライブ) を読み返し、
