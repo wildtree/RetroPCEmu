@@ -180,7 +180,7 @@ ask:    ldu #LBUF
         rts
 mver:   fcc "DISK VERSION"
         fcb 0Dh, 0
-mdrv:   fcc "How many disk drives      ?"
+mdrv:   fcc "How many disk drives     ?"
         fcb 0
 mfil:   fcc "How many disk files(0-15)?"
         fcb 0

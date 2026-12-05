@@ -765,7 +765,7 @@ fn disk_basic_with(drives: &str, files: &str) -> Machine {
     m.reset();
     m.run_for(4 * SEC);
     let t = text(&m);
-    assert!(t.starts_with("DISK VERSION\nHow many disk drives      ?"), "no question: {}", t);
+    assert!(t.starts_with("DISK VERSION\nHow many disk drives     ?"), "no question: {}", t);
     run_basic(&mut m, &format!("{}\n", drives), 1);
     let t = text(&m);
     assert!(t.contains("How many disk files(0-15)?"), "no question: {}", t);
@@ -788,7 +788,7 @@ fn the_disk_basic_asks_how_many_drives_and_files() {
     let full = bytes_free(&text(&disk_basic()));
     let mut m = disk_basic_with("1", "1");
     let t = text(&m);
-    assert!(t.contains("How many disk drives      ?1\nHow many disk files(0-15)?1\n"), "{}", t);
+    assert!(t.contains("How many disk drives     ?1\nHow many disk files(0-15)?1\n"), "{}", t);
     // 3 drives' FAT buffers (258 bytes) and 2 files' blocks (272 bytes) less
     assert_eq!(bytes_free(&t), full + 3 * 258 + 2 * 272, "{}", t);
     let t = run_basic(&mut m, "cls\nfiles \"1:\"\nopen \"o\",#2,\"X\"\nopen \"o\",#1,\"X\":print #1,1:close\nfiles\n", 4);
@@ -800,7 +800,7 @@ fn the_disk_basic_asks_how_many_drives_and_files() {
     m.reset();
     m.run_for(4 * SEC);
     let t = run_basic(&mut m, "5\n2\n16\n0\n", 2);
-    assert!(t.contains("?5\nHow many disk drives      ?2\nHow many disk files(0-15)?16\nHow many disk files(0-15)?0\n"), "{}", t);
+    assert!(t.contains("?5\nHow many disk drives     ?2\nHow many disk files(0-15)?16\nHow many disk files(0-15)?0\n"), "{}", t);
     assert!(t.contains("Ready"), "{}", t);
 }
 
