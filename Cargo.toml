@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.9.21"
+version = "0.9.22"
 rust-version = "1.85"
 
 [profile.release]
