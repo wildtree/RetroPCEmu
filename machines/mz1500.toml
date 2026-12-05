@@ -260,8 +260,10 @@ volume = 0.6
 inputs = { gate0 = "e008[0]", clk2 = "pit_out1" }
 outputs = { out1 = "pit_out1", out2 = "pit_out2" }
 
-# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick,
-# bit 7 = 0 during the horizontal blanking
+# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick
+# (JA1, JA2, JB1, JB2: none connected, so they read 1, as in MZ700WIN; games such
+# as WESTERN GUN take a line that stays 1 as no joystick), bit 7 = 0 during the
+# horizontal blanking
 [[latch]]
 name = "e008"
 
@@ -269,7 +271,7 @@ name = "e008"
 space = "mmio"
 port = 0x08
 write = "e008"
-read = "tempo | (hblank ? 0 : 0x80)"
+read = "tempo | 0x1E | (hblank ? 0 : 0x80)"
 
 [[device]]
 name = "tempo_osc"

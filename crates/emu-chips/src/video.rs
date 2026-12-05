@@ -601,7 +601,8 @@ impl Device for Bitplane {
 
 /// Character-cell display (text VRAM + optional attribute VRAM + font ROM).
 ///
-/// params:  cols, rows, cell_w (8), cell_h (8), font (region), font_offset (0),
+/// params:  cols, rows, cell_w (8), cell_h (8), font (region) or font_space (address
+///          space, so that [[map]] rules can swap glyphs, e.g. for a PCG), font_offset (0),
 ///          font_stride (bytes per glyph, = cell_h), lsb_left (false),
 ///          chars (region), chars_offset (0), row_stride (= cols),
 ///          attrs (region, optional), attrs_offset (0), attr_row_stride (= row_stride),
@@ -616,7 +617,8 @@ pub struct CharDisplay {
     rows: usize,
     cw: usize,
     ch: usize,
-    font: RegionId,
+    font: Option<RegionId>,
+    font_space: Option<SpaceId>,
     font_off: usize,
     font_stride: usize,
     lsb_left: bool,
@@ -641,6 +643,20 @@ pub struct CharDisplay {
 const CELL_VARS: &[&str] = &["code", "attr", "col", "row", "frame"];
 
 impl CharDisplay {
+    /// A byte of the font: from the region (wrapping at its end) or the font space.
+    fn font_byte(&self, ctx: &Ctx, a: usize) -> u8 {
+        match (self.font_space, self.font) {
+            (Some(sp), _) => ctx.peek(sp, a as u32),
+            (None, Some(r)) => {
+                let font = ctx.w.mem.region(r);
+                font[a % font.len()]
+            }
+            (None, None) => 0,
+        }
+    }
+}
+
+impl CharDisplay {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let cols = bc.int("cols", 40) as usize;
         let ch = bc.int("cell_h", 8) as usize;
@@ -650,7 +666,8 @@ impl CharDisplay {
             rows: bc.int("rows", 25) as usize,
             cw: bc.int("cell_w", 8) as usize,
             ch,
-            font: bc.region("font")?,
+            font: if bc.str("font_space").is_some() { None } else { Some(bc.region("font")?) },
+            font_space: if bc.str("font_space").is_some() { Some(bc.space("font_space")?) } else { None },
             font_off: bc.int("font_offset", 0) as usize,
             font_stride: bc.int("font_stride", ch as i64) as usize,
             lsb_left: bc.bool("lsb_left", false),
@@ -696,13 +713,12 @@ impl Device for CharDisplay {
                 let glyph = ctx.eval(self.e_glyph, &v) as usize;
                 if !self.planes.is_empty() {
                     let hidden = ctx.eval(self.e_hidden, &v) != 0;
-                    let font = ctx.w.mem.region(self.font);
                     for l in 0..self.ch {
                         let y = row * self.ch + l;
                         let mut bits = [0u8; 8];
                         if !hidden && l < self.font_stride {
                             for (n, off) in self.planes.iter().enumerate().take(8) {
-                                bits[n] = font[(off + self.font_off + glyph * self.font_stride + l) % font.len()];
+                                bits[n] = self.font_byte(ctx, off + self.font_off + glyph * self.font_stride + l);
                             }
                         }
                         for b in 0..self.cw.min(8) {
@@ -719,12 +735,11 @@ impl Device for CharDisplay {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 let hidden = ctx.eval(self.e_hidden, &v) != 0;
-                let font = ctx.w.mem.region(self.font);
                 for l in 0..self.ch {
                     let bits = if hidden || l >= self.font_stride {
                         0
                     } else {
-                        font[(self.font_off + glyph * self.font_stride + l) % font.len()]
+                        self.font_byte(ctx, self.font_off + glyph * self.font_stride + l)
                     };
                     let y = row * self.ch + l;
                     for b in 0..self.cw.min(8) {

@@ -10,7 +10,7 @@
 | NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
 | NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色)、640x200 (白黒モード: 選択色の点 / アトリビュートモード: 文字のアトリビュートの色の点と選択色の背景) を確認。漢字 ROM ボード (PC-8001mkII-01、I/O E8h〜EBh) 付き |
 | NEC PC-8001mkIISR | `machines/pc8001mk2sr.toml` | PC-8001mkII に SR の部品を足した定義: N80SR-BASIC の ROM 切り替え (33h bit 7、71h)、GVRAM 3 プレーン (5Ch〜5Fh) と ALU (34h/35h、33h bit 6)、パレット (54h〜5Bh)、SR の画面モード (640x200 8 色、320x200 8 色 2 ページと PR1、アトリビュートモード 640 / 320 ドット)、PR2 (グラフィックを文字の上に)、OPN (YM2203、割り込みは 33h bit 1 でマスク)、ひらがな (33h bit 4)。手元に ROM が無く (互換 ROM も無い)、実機の ROM・ソフトでは未確認。仮の ROM で各ポートと画面の動作だけテストしている |
-| Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認 |
+| Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認。PCG-700 (スイッチ) を WESTERN SHOWDOWN (テープ) のタイトル・ゲーム画面で確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
@@ -502,6 +502,11 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   何もない扱いです。
 * **PCG**: 「設定 > PCG」で PCG-8100 / PCG-8800 (PC-8001mkII では PCG-8200) を取り付けます (PC-8001 は PCG-8100 付きが既定)。
   文字パターンの書き換えと 3 和音の発音に対応。
+* **PCG-700** (MZ-700): 「設定 > PCG」で HAL 研究所の PCG-700 を取り付けます (既定はなし)。E010h (データ)、
+  E011h (アドレス下位)、E012h (bits 2-0 アドレス上位、bit 3 SSW = 1 で ROM 表示、bit 4 WE、bit 5 CG ROM から
+  コピー) で、両方の文字セット (アトリビュート bit 7) のコード 80h〜FFh、計 256 文字を書き換えます。WE が 1 の
+  あいだは E010h〜E012h への書き込みのたびに書き込まれ、E000h〜FFFFh を DRAM にしているときも反応します
+  (DRAM にも書かれる)。電源投入時の中身は CG ROM の写しで、リセットでは消えず、リセット後は SSW = 1 (ROM 表示)。
 * **サウンドボード II** (PC-8801FH / PC-8801FH-IPL): 「設定 > サウンドボード II」で PC-8801-23 (YM2608 OPNA、
   ADPCM 用 RAM 256KB) を取り付けます。ポートは A8h (アドレス/ステータス)、A9h (データ)、ACh・ADh (FM 4〜6 と
   ADPCM 側) で、OPNA の 2 組目のレジスタは 1 組目の隣ではありません。間の AAh がボードの割り込みマスクで、
@@ -780,6 +785,12 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   EAh/EBh の漢字 ROM 読み出し開始・終了 (いつでも読めるので無視)。6Fh の RS-232C ボーレートは
   レジスタとして読み書きできるだけで、シリアルの先には何もつながっていない
 * PCG-8200/8800 の下半分 (00h〜7Fh) 選択 (ポート 3) のビットの意味は推定
+* PCG-700: ポートの意味は youkan 氏の MZ-700 I/O マップ (<http://www.maroon.dti.ne.jp/youkan/mz700/mziomap.html>)、
+  CSCP (eMZ-700)、MZ700WIN で突き合わせた (MAME には無い)。確認は ROM 無しのテストと、実機のモニタ 1Z-009A から
+  J コマンドで動かした自作プログラム、WESTERN SHOWDOWN (データ → アドレス → WE 1→0 で 400h バイトを書く
+  ふつうの使い方) で、ほかのソフトでは未確認。リセット後の SSW (CSCP と同じく
+  ROM 表示にした)、電源投入時の RAM の中身、E5h でロックしているときの E010h〜E012h への書き込み (無視している)、
+  WE が 1 のまま E010h・E011h を書いたときの動き (そのアドレスに書く。資料の「WE を 1 のままにしない」からの推定) は未確認
 * PC-8001mkIISR (`pc8001mk2sr.toml`): ROM が無いまま書いた定義で、実機の ROM・ソフトでは一度も動かしていない。
   ポートの意味は CSCP (ePC-8001mkIISR) と MAME の pc8001 ドライバで突き合わせ、食い違うところ (MAME は SR の
   画面モードが未完成で、2bpp の選択に 31h の別のビットを使っている) は CSCP に従った。V1 / V2 の別は CSCP と
@@ -819,7 +830,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
     押したキーは取りこぼされる (実機でも同様と思われる)。V1H/V2 の TVRAM での M1 ウェイトは未対応
   * PC-8001 / PC-8001mkII: CSCP のモデル (メモリ読み出し +1、テキスト DMA)。BASIC のループで約 4 割遅くなる
   * MZ-700 / MZ-1500: CSCP のモデル。表示中に VRAM (MZ-1500 は PCG も) を触ると次の水平帰線まで WAIT。
-    E008h bit7 で帰線を読める
+    E008h bit7 で帰線を読める。E008h bits 1-4 (ジョイスティック) は何もつないでいない 1 を返す
+    (MZ700WIN と同じ。0 だと WESTERN SHOWDOWN がジョイスティックありと見て止まる)。ジョイスティックは未対応
 * ラスタ単位の描画、RS-232C・プリンタ、OPNA
 * YM2608: リズム音源の音量・ADPCM の補間は他のエミュレータに合わせた近似。ADPCM の A/D 変換 (録音) と
   D/A 直接出力 (レジスタ 0Eh)、メモリの x1 ビット構成の細かい違いは未対応。サウンドボード II の割り込みは

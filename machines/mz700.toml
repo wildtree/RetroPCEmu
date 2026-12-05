@@ -16,6 +16,18 @@ keyboard = "mz700_keyboard.toml"   # on-screen keyboard
 key = "F12"
 action = "reset"
 
+# PCG-700 (HAL Laboratory programmable character generator), at E010h-E012h
+[[switch]]
+name = "pcg_model"
+label = "PCG"
+label_ja = "PCG (ハル研究所)"
+group = "Expansion"
+default = 0
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "PCG-700", value = 1 },
+]
+
 # Gamepad -> keyboard (menu 設定 > ゲームパッド). Buttons: A, B, X, Y, L, R, Select, Start.
 [[gamepad]]
 label = "Cursor keys + Space"
@@ -54,6 +66,17 @@ size = 0x1000
 name = "font"        # 512 glyphs x 8 bytes (two character sets)
 size = 0x1000
 file = "font.rom"
+
+# character generator: what the text screen reads (8 bytes a glyph, attribute bit 7
+# selects 800h-FFFh). The PCG-700 maps its pattern RAM over codes 80h-FFh of both sets.
+[[space]]
+name = "cgfont"
+addr_bits = 12
+
+[[map]]
+space = "cgfont"
+range = [0x000, 0xFFF]
+read = "font"
 
 [[space]]
 name = "main"
@@ -146,7 +169,7 @@ space = "main"
 range = [0xE000, 0xE0FF]
 rw = "io:mmio"
 when = "!bank[2] && !bank[3]"
-comment = "8255 at E000, 8253 at E004, misc at E008"
+comment = "8255 at E000, 8253 at E004, misc at E008, PCG-700 at E010"
 
 # ======================================================================= devices
 
@@ -192,8 +215,10 @@ volume = 0.6
 inputs = { gate0 = "e008[0]", clk2 = "pit_out1" }
 outputs = { out1 = "pit_out1", out2 = "pit_out2" }
 
-# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick,
-# bit 7 = 0 during the horizontal blanking
+# E008h: write bit0 = sound gate; read bit0 = TEMPO (NE556), bits 1-4 joystick
+# (JA1, JA2, JB1, JB2: none connected, so they read 1, as in MZ700WIN; games such
+# as WESTERN GUN take a line that stays 1 as no joystick), bit 7 = 0 during the
+# horizontal blanking
 [[latch]]
 name = "e008"
 
@@ -201,7 +226,68 @@ name = "e008"
 space = "mmio"
 port = 0x08
 write = "e008"
-read = "tempo | (hblank ? 0 : 0x80)"
+read = "tempo | 0x1E | (hblank ? 0 : 0x80)"
+
+# ----------------------------------------------------------------------- PCG-700
+#
+# E010h pattern data, E011h address bits 7-0, E012h control: bits 2-0 address bits 10-8
+# (bit 2 = the character set, as attribute bit 7), bit 3 (SSW) = 1 shows the ROM, bit 4 WE
+# (toggled 0 -> 1 -> 0 to store), bit 5 COPY the pattern from the ROM. 2KB of RAM for codes
+# 80h-FFh of both sets. While WE is 1 every write to E010h-E012h stores the pattern. The board sees these
+# addresses even while E000h-FFFFh is DRAM (the write then reaches both).
+# (youkan's MZ-700 I/O map, Takeda's eMZ-700 and MZ700WIN; MAME does not have it.)
+
+[[region]]
+name = "pcg_ram"     # 000h-3FFh codes 80h-FFh of set 0, 400h-7FFh those of set 1
+size = 0x800
+
+[[space]]
+name = "pcg_cg"      # the ROM patterns at the PCG's addresses (its copy source)
+addr_bits = 11
+
+[[map]]
+space = "pcg_cg"
+range = [0x000, 0x3FF]
+read = "font"
+offset = 0x400
+
+[[map]]
+space = "pcg_cg"
+range = [0x400, 0x7FF]
+read = "font"
+offset = 0xC00
+
+[[device]]
+name = "pcg"
+type = "pcg8100"
+variant = "pcg700"
+font = "pcg_ram"
+cg_space = "pcg_cg"
+io = { space = "mmio", base = 0x10, count = 3, dir = "w" }
+ram = "ram"
+ram_base = 0xE000
+reg_offset = 0x10
+outputs = { ctrl = "pcg_ctrl" }
+
+[[map]]
+space = "main"
+range = [0xE000, 0xE0FF]
+write = "@pcg"
+when = "pcg_model != 0 && bank[2] && !bank[3]"
+comment = "DRAM, with the PCG-700 also taking the writes to E010h-E012h (the handler writes the RAM)"
+
+[[map]]
+space = "cgfont"
+range = [0x400, 0x7FF]
+read = "pcg_ram"
+when = "pcg_model != 0 && !pcg_ctrl[3]"
+
+[[map]]
+space = "cgfont"
+range = [0xC00, 0xFFF]
+read = "pcg_ram"
+offset = 0x400
+when = "pcg_model != 0 && !pcg_ctrl[3]"
 
 [[device]]
 name = "tempo_osc"
@@ -243,7 +329,7 @@ name = "text"
 type = "char_display"
 cols = 40
 rows = 25
-font = "font"
+font_space = "cgfont"   # character ROM, or PCG-700 pattern RAM
 chars = "vram"
 attrs = "vram"
 attrs_offset = 0x800
