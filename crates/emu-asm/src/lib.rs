@@ -1,11 +1,21 @@
-//! A small two-pass Z80 assembler, enough for the replacement ROMs kept as
-//! source under `machines/roms/` (assembled when the program is built).
+//! A small assembler for the Z80 and the MC6809, enough for the replacement ROMs
+//! kept as source under `machines/roms/` (assembled when the program is built).
 //!
 //! Syntax:
-//! * one statement per line: `[label:] [mnemonic operands] [; comment]`
-//! * `name equ expr` (or `name: equ expr`), `org expr`, `db`/`defb`/`defm`
-//!   (numbers and "strings"), `dw`/`defw`, `ds`/`defs count[, fill]`,
-//!   `assert expr[, "message"]`, `end`
+//! * one statement per line: `[label:] [mnemonic operands] [; comment]`; a line
+//!   starting with `*` is a comment too
+//! * `name equ expr` (or `name: equ expr`), `org expr`, `db`/`defb`/`defm`/`fcb`/`fcc`
+//!   (numbers and "strings"), `dw`/`defw`/`fdb`, `ds`/`defs`/`rmb count[, fill]`,
+//!   `assert expr[, "message"]`, `include "file"`, `end`; `if expr` / `else` /
+//!   `endif` (nestable) assemble only one side
+//! * `cpu 6809` (or `cpu z80`, the default) picks the instruction set; words are
+//!   stored big-endian for the 6809. `setdp page` lets 6809 addresses in that page
+//!   use the direct mode (`<addr` forces it, `>addr` forces extended).
+//! * `pool lo, hi` declares free space, and `org auto` starts a block that is put in
+//!   the first gap of the pools big enough for it, after the fixed (`org addr`)
+//!   blocks; blocks may come in any order but must not overlap. Gaps read FFh.
+//! * `output lo, hi` keeps only the code in lo-hi in the output (the last one
+//!   counts), so a source can include another for its labels without its code
 //! * numbers: `123`, `0x7F`, `7Fh`, `$7F`, `%1010`, `0b1010`, `'A'`; `$` alone is
 //!   the address of the current statement
 //! * expressions: `+ - * / % & | ^ << >> ~ == != < > <= >=`, unary `-`, parentheses, `low(x)`,
@@ -13,43 +23,101 @@
 //! * a label starting with `.` is local to the last ordinary label
 //!   (`.loop` after `read:` is `read.loop`)
 //!
-//! The documented Z80 instruction set is supported, including the IX/IY forms.
+//! The documented Z80 instruction set is supported, including the IX/IY forms, and
+//! the whole MC6809 instruction set in Motorola syntax (see `m6809.rs`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
+
+mod m6809;
 
 /// The output of [`assemble`].
 pub struct Assembled {
-    /// address of the first byte (the first `org`, or 0)
+    /// address of the first byte (the lowest one written)
     pub origin: u16,
     pub bytes: Vec<u8>,
     pub symbols: HashMap<String, i64>,
 }
 
-/// Assemble `src`; errors name the line.
+/// Assemble `src`; errors name the line. `include` is not available.
 pub fn assemble(src: &str) -> Result<Assembled, String> {
+    assemble_with(src, &|name: &str| Err(format!("cannot include \"{}\" here", name)))
+}
+
+/// Assemble `src`, reading the files named by `include` statements with `include`.
+pub fn assemble_with(src: &str, include: &dyn Fn(&str) -> Result<String, String>) -> Result<Assembled, String> {
     let mut a = Asm { pass: 1, ..Default::default() };
-    a.run(src)?;
-    let sizes = a.pc_trace.clone();
+    a.run(src, include)?;
+    // operand forms again, now that every symbol has a (rough) value: code only
+    // shrinks from here, so the distances they were chosen by only shrink too
     a.pass = 2;
-    a.run(src)?;
-    if a.pc_trace != sizes {
+    a.run(src, include)?;
+    let sizes = a.sizes.clone();
+    a.place()?;
+    a.pass = 3;
+    a.run(src, include)?;
+    a.pass = 4;
+    a.run(src, include)?;
+    if a.sizes != sizes {
         return Err("a statement changed size between passes".into());
     }
-    Ok(Assembled { origin: a.origin.unwrap_or(0), bytes: a.out, symbols: a.symbols })
+    let (origin, bytes) = a.link()?;
+    Ok(Assembled { origin, bytes, symbols: a.symbols })
 }
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Cpu {
+    #[default]
+    Z80,
+    M6809,
+}
+
+struct Block {
+    start: i64,
+    bytes: Vec<u8>,
+    auto: bool,
+}
+
+/// Where `org auto` blocks sit in passes 1 and 2, before they are placed: far above 64KB, so
+/// no address in them looks like a direct page or a short offset.
+const PROVISIONAL: i64 = 0x100000;
 
 #[derive(Default)]
 struct Asm {
+    /// 1: symbols, 2: operand forms and sizes, 3: symbols at their final places,
+    /// 4: output and checks
     pass: u8,
     pc: i64,
-    origin: Option<u16>,
-    out: Vec<u8>,
+    blocks: Vec<Block>,
+    /// the block being written (None: open one at `pc` on the next byte)
+    cur: Option<usize>,
+    /// `org auto` blocks seen in this pass
+    autos: usize,
+    /// the address of each `org auto` block (worked out after pass 1)
+    placed: Vec<i64>,
+    pools: Vec<(i64, i64)>,
+    /// `output lo, hi`: only the blocks in this range are output
+    output: Option<(i64, i64)>,
     symbols: HashMap<String, i64>,
     scope: String,
-    /// address of every statement (checked to be equal in both passes)
-    pc_trace: Vec<i64>,
+    /// bytes each statement made (checked to be equal in passes 2 and 4)
+    sizes: Vec<i64>,
+    /// the statement being assembled
+    stmt: usize,
+    /// the operand form chosen in pass 2 for each statement (6809 direct / extended,
+    /// offset sizes), kept in later passes so nothing moves
+    forms: HashMap<usize, u8>,
+    /// set when an expression used a symbol not defined yet (pass 1)
+    unresolved: Cell<bool>,
+    /// `setdp`: the page addresses may use the direct mode in
+    dp: Option<i64>,
+    cpu: Cpu,
     /// `end` seen
     done: bool,
+    /// include nesting
+    depth: usize,
+    /// open `if`s: (this side is assembled, the enclosing ones are)
+    conds: Vec<(bool, bool)>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,31 +149,176 @@ fn err<T>(msg: impl Into<String>) -> Result<T, String> {
 }
 
 impl Asm {
-    fn run(&mut self, src: &str) -> Result<(), String> {
+    fn run(&mut self, src: &str, include: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String> {
         self.pc = 0;
-        self.out.clear();
-        self.pc_trace.clear();
+        self.blocks.clear();
+        self.cur = None;
+        self.autos = 0;
+        self.pools.clear();
+        self.sizes.clear();
+        self.stmt = 0;
         self.scope.clear();
-        self.origin = None;
+        self.dp = None;
+        self.cpu = Cpu::Z80;
+        self.conds.clear();
+        self.lines(src, include)?;
+        self.done = false;
+        if !self.conds.is_empty() {
+            return err("if without endif");
+        }
+        Ok(())
+    }
+
+    fn lines(&mut self, src: &str, include: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String> {
         for (n, line) in src.lines().enumerate() {
-            if let Err(e) = self.line(line) {
-                return Err(format!("line {}: {}\n    {}", n + 1, e, line.trim()));
+            let on = self.conds.last().is_none_or(|c| c.0 && c.1);
+            let r = match (self.conditional(line), include_name(line)) {
+                (Some(r), _) => r,
+                _ if !on => Ok(()),
+                (None, Some(name)) => self.include(&name, include),
+                (None, None) => self.line(line),
+            };
+            if let Err(e) = r {
+                // an error from an included file already names its line
+                return Err(if e.starts_with('"') { e } else { format!("line {}: {}\n    {}", n + 1, e, line.trim()) });
             }
             if self.done {
                 break;
             }
         }
-        self.done = false;
         Ok(())
+    }
+
+    fn include(&mut self, name: &str, include: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String> {
+        if self.depth > 8 {
+            return err("includes nested too deeply");
+        }
+        let text = include(name)?;
+        self.depth += 1;
+        let r = self.lines(&text, include);
+        self.depth -= 1;
+        r.map_err(|e| if e.starts_with('"') { e } else { format!("\"{}\" {}", name, e) })
+    }
+
+    /// `if` / `else` / `endif`: None for any other line.
+    fn conditional(&mut self, line: &str) -> Option<Result<(), String>> {
+        let t = strip_comment(line).trim();
+        let (w, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        let outer = self.conds.last().is_none_or(|c| c.0 && c.1);
+        Some(match w.to_ascii_lowercase().as_str() {
+            "if" => {
+                let v = if outer { self.expr(rest) } else { Ok(0) };
+                v.map(|v| self.conds.push((v != 0, outer)))
+            }
+            "else" => match self.conds.last_mut() {
+                Some(c) => {
+                    c.0 = !c.0;
+                    Ok(())
+                }
+                None => err("else without if"),
+            },
+            "endif" => match self.conds.pop() {
+                Some(_) => Ok(()),
+                None => err("endif without if"),
+            },
+            _ => return None,
+        })
+    }
+
+    fn is_final(&self) -> bool {
+        self.pass == 4
+    }
+
+    /// The operand form for this statement: `want` in passes 1 and 2 (the biggest
+    /// form, `max`, when an expression in it is not resolved yet), then the same.
+    fn form(&mut self, want: u8, max: u8) -> u8 {
+        if self.pass <= 2 {
+            let f = if self.unresolved.get() { max } else { want };
+            self.forms.insert(self.stmt, f);
+            f
+        } else {
+            self.forms.get(&self.stmt).copied().unwrap_or(max)
+        }
+    }
+
+    /// Put the `org auto` blocks of pass 2 into the pools.
+    fn place(&mut self) -> Result<(), String> {
+        let mut used: Vec<(i64, i64)> = self.blocks.iter().filter(|b| !b.auto && !b.bytes.is_empty()).map(|b| (b.start, b.start + b.bytes.len() as i64)).collect();
+        self.placed.clear();
+        for b in self.blocks.iter().filter(|b| b.auto) {
+            let len = b.bytes.len() as i64;
+            let mut at = None;
+            'pools: for &(lo, hi) in &self.pools {
+                let mut a = lo;
+                loop {
+                    if a + len > hi + 1 {
+                        break;
+                    }
+                    match used.iter().filter(|(s, e)| *s < a + len && *e > a).map(|(_, e)| *e).max() {
+                        Some(e) => a = e,
+                        None => {
+                            at = Some(a);
+                            break 'pools;
+                        }
+                    }
+                }
+            }
+            let Some(a) = at else {
+                return err(format!("no room in the pools for an org auto block of {} bytes", len));
+            };
+            if len > 0 {
+                used.push((a, a + len));
+            }
+            self.placed.push(a);
+        }
+        Ok(())
+    }
+
+    /// The blocks as one image, gaps filled with FFh.
+    fn link(&self) -> Result<(u16, Vec<u8>), String> {
+        let mut bl: Vec<&Block> = self.blocks.iter().filter(|b| !b.bytes.is_empty()).collect();
+        if let Some((lo, hi)) = self.output {
+            for b in &bl {
+                let e = b.start + b.bytes.len() as i64;
+                if b.start < lo && e > lo || b.start <= hi && e > hi + 1 {
+                    return err(format!("code at {:04X}h-{:X}h crosses the output range {:04X}h-{:04X}h", b.start, e - 1, lo, hi));
+                }
+            }
+            bl.retain(|b| b.start >= lo && b.start <= hi);
+        }
+        bl.sort_by_key(|b| b.start);
+        let Some(first) = bl.first() else { return Ok((0, vec![])) };
+        let origin = first.start;
+        let mut out: Vec<u8> = vec![];
+        let mut end = origin;
+        for b in bl {
+            let e = b.start + b.bytes.len() as i64;
+            if b.start < 0 || e > 0x10000 {
+                return err(format!("code at {:04X}h-{:X}h is outside 0000h-FFFFh", b.start, e - 1));
+            }
+            if b.start < end {
+                return err(format!("code at {:04X}h overlaps the code before it (up to {:04X}h)", b.start, end - 1));
+            }
+            out.resize((b.start - origin) as usize, 0xFF);
+            out.extend_from_slice(&b.bytes);
+            end = e;
+        }
+        Ok((origin as u16, out))
+    }
+
+    fn open_block(&mut self, auto: bool) {
+        self.blocks.push(Block { start: self.pc, bytes: vec![], auto });
+        self.cur = Some(self.blocks.len() - 1);
     }
 
     fn line(&mut self, line: &str) -> Result<(), String> {
         let line = strip_comment(line);
         let mut rest = line.trim();
-        if rest.is_empty() {
+        if rest.is_empty() || rest.starts_with('*') {
             return Ok(());
         }
-        self.pc_trace.push(self.pc);
+        self.stmt = self.sizes.len();
+        self.sizes.push(0);
         // label
         let mut label = None;
         if let Some(i) = rest.find(':') {
@@ -158,7 +371,7 @@ impl Asm {
             if self.symbols.insert(name.to_string(), v).is_some() {
                 return err(format!("'{}' defined twice", name));
             }
-        } else if is_label && self.symbols.get(name) != Some(&v) {
+        } else if self.is_final() && is_label && self.symbols.get(name) != Some(&v) {
             return err(format!("label '{}' moved between passes", name));
         } else {
             self.symbols.insert(name.to_string(), v);
@@ -167,38 +380,65 @@ impl Asm {
     }
 
     fn emit(&mut self, b: &[u8]) {
-        if self.origin.is_none() {
-            self.origin = Some(self.pc as u16);
+        if self.cur.is_none() {
+            self.open_block(false);
         }
-        self.out.extend_from_slice(b);
+        let i = self.cur.unwrap();
+        self.blocks[i].bytes.extend_from_slice(b);
         self.pc += b.len() as i64;
+        self.sizes[self.stmt] += b.len() as i64;
     }
 
     fn statement(&mut self, w: &str, args: &str) -> Result<(), String> {
         let ops = split_args(args);
         match w {
+            "org" if args.eq_ignore_ascii_case("auto") => {
+                self.pc = if self.pass <= 2 { PROVISIONAL + self.autos as i64 * 0x10000 } else { self.placed[self.autos] };
+                self.autos += 1;
+                self.open_block(true);
+                Ok(())
+            }
             "org" => {
-                let v = self.expr(args)?;
-                match self.origin {
-                    None => {
-                        self.pc = v;
-                    }
-                    Some(o) => {
-                        let at = o as i64 + self.out.len() as i64;
-                        if v < at {
-                            return err("org goes backwards");
-                        }
-                        let fill = vec![0xFF; (v - at) as usize];
-                        self.emit(&fill);
-                    }
+                self.pc = self.expr(args)?;
+                self.cur = None;
+                Ok(())
+            }
+            "output" => {
+                if ops.len() != 2 {
+                    return err("output needs lo, hi");
                 }
+                let lo = self.expr(&ops[0])?;
+                let hi = self.expr(&ops[1])?;
+                self.output = Some((lo, hi));
+                Ok(())
+            }
+            "pool" => {
+                if ops.len() != 2 {
+                    return err("pool needs lo, hi");
+                }
+                let lo = self.expr(&ops[0])?;
+                let hi = self.expr(&ops[1])?;
+                self.pools.push((lo, hi));
+                Ok(())
+            }
+            "cpu" => {
+                self.cpu = match args.to_ascii_lowercase().as_str() {
+                    "z80" => Cpu::Z80,
+                    "6809" | "m6809" | "mc6809" => Cpu::M6809,
+                    _ => return err(format!("unknown cpu '{}'", args)),
+                };
+                Ok(())
+            }
+            "setdp" => {
+                let v = self.expr(args)?;
+                self.dp = if v < 0 { None } else { Some(v & 0xFF) };
                 Ok(())
             }
             "end" => {
                 self.done = true;
                 Ok(())
             }
-            "db" | "defb" | "defm" => {
+            "db" | "defb" | "defm" | "fcb" | "fcc" => {
                 let mut b = vec![];
                 for o in &ops {
                     if let Some(s) = string_lit(o) {
@@ -210,18 +450,22 @@ impl Asm {
                 self.emit(&b);
                 Ok(())
             }
-            "dw" | "defw" => {
+            "dw" | "defw" | "fdb" => {
                 let mut b = vec![];
                 for o in &ops {
                     let v = self.word(o)?;
-                    b.extend_from_slice(&v.to_le_bytes());
+                    if self.cpu == Cpu::M6809 {
+                        b.extend_from_slice(&v.to_be_bytes());
+                    } else {
+                        b.extend_from_slice(&v.to_le_bytes());
+                    }
                 }
                 self.emit(&b);
                 Ok(())
             }
-            "ds" | "defs" => {
+            "ds" | "defs" | "rmb" => {
                 let n = self.expr(ops.first().ok_or("ds needs a count")?)?;
-                if self.pass == 2 && n < 0 {
+                if self.is_final() && n < 0 {
                     return err("negative ds");
                 }
                 let fill = match ops.get(1) {
@@ -233,10 +477,15 @@ impl Asm {
             }
             "assert" => {
                 let v = self.expr(ops.first().ok_or("assert needs a condition")?)?;
-                if self.pass == 2 && v == 0 {
+                if self.is_final() && v == 0 {
                     let msg = ops.get(1).and_then(|m| string_lit(m)).unwrap_or_else(|| "assertion failed".into());
                     return err(msg);
                 }
+                Ok(())
+            }
+            _ if self.cpu == Cpu::M6809 => {
+                let b = m6809::encode(self, w, args)?;
+                self.emit(&b);
                 Ok(())
             }
             _ => {
@@ -253,7 +502,7 @@ impl Asm {
 
     fn byte(&mut self, s: &str) -> Result<u8, String> {
         let v = self.expr(s)?;
-        if self.pass == 2 && !(-128..=255).contains(&v) {
+        if self.is_final() && !(-128..=255).contains(&v) {
             return err(format!("{} does not fit in a byte", v));
         }
         Ok(v as u8)
@@ -261,7 +510,7 @@ impl Asm {
 
     fn word(&mut self, s: &str) -> Result<u16, String> {
         let v = self.expr(s)?;
-        if self.pass == 2 && !(-32768..=65535).contains(&v) {
+        if self.is_final() && !(-32768..=65535).contains(&v) {
             return err(format!("{} does not fit in a word", v));
         }
         Ok(v as u16)
@@ -314,7 +563,7 @@ impl Asm {
                     let rest = inner.trim()[2..].trim();
                     if rest.starts_with('+') || rest.starts_with('-') {
                         let d = self.expr(&format!("0{}", rest))?;
-                        if self.pass == 2 && !(-128..=127).contains(&d) {
+                        if self.is_final() && !(-128..=127).contains(&d) {
                             return err(format!("index offset {} out of range", d));
                         }
                         return Ok(Op::Idx(pfx, d));
@@ -328,7 +577,7 @@ impl Asm {
 
     fn rel(&self, target: i64, len: i64) -> Result<u8, String> {
         let d = target - (self.pc + len);
-        if self.pass == 2 && !(-128..=127).contains(&d) {
+        if self.is_final() && !(-128..=127).contains(&d) {
             return err(format!("relative jump out of range ({})", d));
         }
         Ok(d as u8)
@@ -495,11 +744,21 @@ impl Asm {
     }
 
     fn chk8(&self, n: i64) -> Result<u8, String> {
-        if self.pass == 2 && !(-128..=255).contains(&n) {
+        if self.is_final() && !(-128..=255).contains(&n) {
             return err(format!("{} does not fit in a byte", n));
         }
         Ok(n as u8)
     }
+}
+
+/// `include "file"`: the file's name.
+fn include_name(line: &str) -> Option<String> {
+    let t = strip_comment(line).trim();
+    let (w, rest) = t.split_once(char::is_whitespace)?;
+    if !w.eq_ignore_ascii_case("include") {
+        return None;
+    }
+    string_lit(rest)
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -633,6 +892,12 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
                 continue;
             }
             return err(format!("bad character literal in '{}'", s));
+        }
+        // "c" in an expression: one character, as 'c' ("r"|80h)
+        if ch == '"' && i + 2 < c.len() && c[i + 2] == '"' {
+            out.push(Tok::Num(c[i + 1] as i64));
+            i += 3;
+            continue;
         }
         if ch == '$' {
             let j = i + 1;
@@ -772,7 +1037,7 @@ impl Parser<'_> {
                 "-" => lhs - rhs,
                 "*" => lhs * rhs,
                 "/" | "%" if rhs == 0 => {
-                    if self.asm.pass == 1 {
+                    if !self.asm.is_final() {
                         0
                     } else {
                         return err("division by zero");
@@ -810,7 +1075,10 @@ impl Parser<'_> {
                 let key = if name.starts_with('.') { format!("{}{}", self.asm.scope, name) } else { name.clone() };
                 match self.asm.symbols.get(&key) {
                     Some(v) => Ok(*v),
-                    None if self.asm.pass == 1 => Ok(0),
+                    None if self.asm.pass == 1 => {
+                        self.asm.unresolved.set(true);
+                        Ok(0)
+                    }
                     None => err(format!("undefined symbol '{}'", key)),
                 }
             }
@@ -931,7 +1199,34 @@ mod tests {
     }
 
     #[test]
+    fn conditional_assembly() {
+        let src = "
+        a equ 1
+            if a
+            db 1
+            if a == 2
+            db 2
+            else
+            db 3
+            endif
+            else
+            db 4
+            endif
+        ";
+        assert_eq!(bytes(src), vec![1, 3]);
+        assert!(assemble(" if 1
+ nop").is_err());
+    }
+
+    #[test]
     fn org_pads_with_ff() {
         assert_eq!(bytes("org 10h\n nop\n org 13h\n nop"), vec![0x00, 0xFF, 0xFF, 0x00]);
+    }
+
+    #[test]
+    fn output_keeps_one_range() {
+        let a = assemble("org 10h\nx: nop\n org 2000h\n output 2000h, 20FFh\n dw x\n").unwrap();
+        assert_eq!((a.origin, a.bytes.clone()), (0x2000, vec![0x10, 0x00]));
+        assert!(assemble("org 1FFFh\n output 2000h, 20FFh\n dw 0\n").is_err());
     }
 }

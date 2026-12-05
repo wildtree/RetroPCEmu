@@ -1,0 +1,24 @@
+# Fujitsu FM-7 with the emulator's own replacement ROMs, built in
+#
+#   The hardware of fm7.toml, with ROMs written for this emulator from Fujitsu's
+#   published documents (no data from Fujitsu's ROMs), in machines/roms/fm7:
+#     boot_bas.rom, boot_dos.rom   the boot ROMs (boot.inc)
+#     subsys_c.rom                 the display sub system (console, graphics, keys,
+#                                  timer; its 8x8 font is made from Misaki Gothic,
+#                                  see roms/fm7/FONTS.txt)
+#     fbasic30.rom                 F-BASIC V3.0 compatible (fbasic30.asm and fb_*.inc);
+#                                  its disk BASIC (fbdisk.asm, boot sector fbboot.asm)
+#                                  is read from a system disk, made by
+#                                  `cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77`
+#     KANJI.ROM                    the kanji ROM card, from Shinonome 16x16
+#   A ROM of the same name in <data dir>/FM-7-COMPAT/ROM replaces a built-in one.
+#   `cargo run -p emu-modules --bin fm7_roms -- FOLDER` writes the built-in ones as
+#   ROM files (the FM-7's names: they work in <data dir>/FM-7/ROM too).
+#   See README.md (FM-7-COMPAT) for what works.
+
+include = ["fm7.toml"]
+
+[machine]
+name = "FM-7-COMPAT"
+description = "Fujitsu FM-7 with built-in replacement ROMs (boot, sub system, kanji, F-BASIC compatible)"
+rom_dir = "roms/fm7"

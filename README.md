@@ -15,6 +15,7 @@
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
 | Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、Z80 カード MB28021 (FD05h bit 0 で切り替え)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
+| FM-7-COMPAT | `machines/fm7_compat.toml` | FM-7 と同じハードウェアに内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・漢字 ROM) を載せたもの。富士通の ROM なしでディスクの起動プログラムが動き、OS-0 の起動画面とプロンプトが出ることを確認。互換の F-BASIC (ROM モード) でプログラムの入力・実行、グラフィック、音、カセットへの SAVE / LOAD ができ、`fm7_sysdisk` で作るシステムディスクから起動するとディスク BASIC が使える |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
 | NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
@@ -354,6 +355,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | X1 | IPLROM.x1 (IPL, 4KB 以下)、FNT0808.X1 (8x8 フォント 2KB)、FNT1616.X1 (漢字 ROM、4AC00h バイト)、FNT0816.X1 (8x16 フォント 4KB)。フォント 3 つは無ければフリーフォントから作った内蔵のものを使う (`machines/roms/x1/FONTS.txt`) |
 | X1turbo | X1 と同じフォルダ (`ROM/X1`、またはデータ置き場の `X1turbo/ROM`)。IPLROM.X1T (turbo の IPL、32KB)、無ければ X1 の IPLROM.x1。フォントは X1 と同じ |
 | FM-7 | boot_bas.rom, boot_dos.rom (ブート ROM、512 バイトずつ), fbasic30.rom (F-BASIC V3.0、31744 バイト), subsys_c.rom (表示サブシステム、10240 バイト) (任意: KANJI.ROM、第 1 水準)。ファイル名は XM7 と同じで、XM7 の互換 ROM もそのまま使える |
+| FM-7-COMPAT | なし (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・文字フォント・漢字 ROM は内蔵)。データ置き場の `FM-7-COMPAT/ROM` に FM-7 と同じ名前の ROM を置くと、内蔵のものの代わりにそれを使う |
 | MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
 | PC-6001 | BASICROM.60 (16KB), CGROM60.60 (4KB) (SUBCPU.60 は使わない) |
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
@@ -385,6 +387,93 @@ PC-8801FH と同じハードウェアを V2 モード固定で動かし、本体
   起動プログラムが本体 ROM のディスク読み込みルーチンを呼ぶゲームや、ディスクユニットに送ったコードから
   元のディスク ROM の内部ルーチンを呼ぶゲームも多く、それらも動きません (手元の 12 本ではすべてこの
   どちらか)。ディスクユニットのコマンドとハードウェアだけで読み込むソフト向けです。
+
+### FM-7-COMPAT (互換 ROM)
+FM-7 (`fm7.toml`) と同じハードウェアを、このエミュレータ独自の ROM (富士通の公開資料 (FM-7 のシステム仕様書、
+F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコードは含みません) で動かします。ソースは
+`machines/roms/fm7/` にあり (MC6809)、ビルド時に `emu-asm` でアセンブルして内蔵します。
+* ブート ROM (`boot_bas.asm`・`boot_dos.asm`、共通部分は `boot.inc`): BASIC モードはドライブ 0 のトラック 0
+  セクタ 1 を 0100h に読んで実行し (5 回まで再試行)、ディスクが無い・読めないときは F-BASIC のコールドスタート
+  (848Bh) へ、BREAK を押しながらならホットスタート (8684h) へ進みます。DOS モードは F-BASIC ROM を切り、同じ
+  セクタを 0300h に読んで実行します。ディスクが無ければ読めるまで試し続けます。起動プログラムが呼ぶディスクの
+  ルーチン (FE02h リストア、FE05h・FE08h セクタの読み書き。X に BIOS と同じ形の RCB、A に BIOS のエラー番号) も
+  あります。
+* 表示サブシステム ROM (`subsys_c.asm`): メインとのハンドシェイク (HALT / BUSY / READY の要求 / エラーコード) と、
+  資料にある次のコマンド。ほかの番号はエラー 46h を返します。ソフトが呼ぶことのある固定番地 (E3C3h など) には
+  RTS を置いています。
+  * コンソール: INIT 01h (40/80 桁、20/25 行)、ERASE 02h・ERASE2 0Dh、PUT 03h (制御コードとエスケープ順序、
+    色・反転・保護・フィールドの属性、スクロール、ページモード)、GET 04h・GETC 05h (画面エディタでの行入力:
+    挿入・削除・行削除・DUP・TAB・単語とフィールドの移動、PF キーの文字列)、文字ブロック 06h〜09h、
+    バッファアドレス 0Ah、TAB 0Bh、コンソール制御 0Ch、CONT 64h
+  * グラフィック: LINE 15h (線・箱・塗りつぶし)、CHAIN 16h、POINT 17h、PAINT 18h、SYMBOL 19h、色の変更 1Ah、
+    ドットブロック 1Bh〜1Eh、グラフィックカーソル 1Fh、CHARACTER LINE 20h
+  * キー・タイマーほか: INKEY 29h、PF キーの定義と読み出し 2Ah・2Bh、PF キー割り込みの指定 2Ch、時計とタイマー
+    3Dh・3Eh (アラーム・ダウンカウンタで ATTENTION)、TEST 3Fh (メモリ転送・ジャンプ・呼び出し)、7Fh (共有 RAM の
+    マシン語を実行)
+
+  XM7 の互換サブシステム ROM と違い、GET / GETC は実際に入力を待ちます。
+* 文字フォント (8x8) は美咲ゴシックから作ったものです (`tools/make_fm7_roms.py`、出典は
+  `machines/roms/fm7/FONTS.txt`)。字形は富士通のものとは違います。
+* F-BASIC 互換 ROM (`fbasic30.asm` と `fb_*.inc`): F-BASIC V3.0 を、文法書と解析マニュアルの記述から書いた
+  インタプリタです。ディスク BASIC は実機と同じくシステムディスクから RAM に読み込まれて加わります (下記)。中間コード (予約語のトークン値) と数値の形式
+  (整数・単精度・倍精度) は本物の F-BASIC と同じにしてあり、資料にある作業領域とルーチンの番地も同じです。
+  * 起動すると「Fake-BASIC Version 3.0」(F-BASIC の偽物なので)、次の行に「Copyright (c) 2026 WILDTREE/CLAUDE」、
+    空きバイト数、Ready が出て、画面エディタで直接命令とプログラムを入力できます。
+    AUTO・LIST・RUN・NEW・CONT・DELETE・RENUM・EDIT、TRON / TROFF
+  * 変数と配列 (整数・単精度・倍精度・文字列)、演算子と関数、IF〜THEN〜ELSE・FOR〜NEXT・WHILE〜WEND・
+    GOSUB・ON〜GOTO/GOSUB、DATA / READ、DEF FN、INPUT・LINE INPUT、PRINT USING、ON ERROR / RESUME、
+    PEEK / POKE・EXEC・DEF USR / USR、TIME$ / DATE$、INKEY$
+  * 画面とグラフィック (表示サブシステム経由): CLS・LOCATE・COLOR・WIDTH・CONSOLE・KEY、PSET・PRESET・LINE・
+    CONNECT・PAINT・SYMBOL・CIRCLE・POINT
+  * 音: BEEP・SOUND・PLAY (PSG)
+  * カセット: SAVE・LOAD (バイナリとアスキー)・MERGE・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
+    OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
+  * BIOS (JSR [FBFAh]・F17Dh・00DEh): 資料にある要求番号 (カセット、ディスク、キー入力、画面出力、
+    サブシステム、漢字など)
+  * 簡略にしているもの: カセットのファイルは同時に 1 つ、プリンタは無し、CIRCLE の
+    円弧と塗りつぶしは無視、PRINT USING の ^^^^ は簡略、パレットや画面ページの切り替えなど一部の命令は
+    何もしません。カセットの記録形式は資料に無いのでこの ROM 独自の推定で、本物の F-BASIC で録ったテープ
+    とは互換を確かめていません (この ROM で SAVE したものはこの ROM で LOAD できます)。
+* ディスク BASIC (`fbdisk.asm`、起動セクタは `fbboot.asm`): 実機と同じく、システムディスクから起動すると
+  起動セクタがディスク BASIC を RAM (6F00h〜7FFFh) に読み込み、F-BASIC が DISK モードで立ち上がります。
+  起動すると「DISK VERSION」と出て、ドライブの数 (How many disk drives、1〜4、RETURN だけなら 4) と
+  ファイルの数 (How many disk files(0-15)、RETURN だけなら 3) を聞き、ドライブごとの FAT の領域とファイルごとの
+  バッファ (と LOAD / SAVE 用の 1 つ) をディスク BASIC の下に取ってから「Fake-BASIC Version 3.0 (Disk)」を
+  出します (そのぶん Bytes Free が減ります。RETURN だけのときの値は実機と同じではありません)。システムディスクは次のコマンドで作ります (ファイル名は自由)。
+  ```
+  cargo run --release -p emu-modules --bin fm7_sysdisk -- FAKEBASIC.d77
+  ```
+  これを FM-7-COMPAT のドライブ 0 に入れてリセットします。ディスクは F-BASIC の形式 (2D、FAT はシリンダ 1、
+  クラスタ 152 個) で、本物の F-BASIC で作ったディスクのファイルも読み書きできるはずです (確かめたのは
+  ディレクトリと FAT の形まで)。
+  * 既定の装置は `0:`。装置名 `0:`〜 (答えたドライブの数まで) と `CAS0:` を付けられます
+  * FILES・SAVE・LOAD・RUN・MERGE・SAVEM・LOADM・KILL・NAME〜AS、DSKINI (未フォーマットのディスクは物理
+    フォーマットもする)、DSKF
+  * ファイル番号 1〜 (答えたファイルの数まで。カセットも同じ) で OPEN "I"・"O"・"A"・"R" (と FOR INPUT / OUTPUT / APPEND AS)、PRINT #・INPUT #・
+    LINE INPUT #・INPUT$・EOF・LOF・LOC、ランダムファイルの FIELD・LSET・RSET・GET・PUT、MKI$・MKS$・MKD$・
+    CVI・CVS・CVD、セクタを直接読み書きする DSKI$・DSKO$ (FIELD #0 の領域で)
+  * 簡略にしているもの: DSKI$ の値は空文字列
+    (読んだデータは FIELD #0 の変数で見ます)。KILL の確認 (Are you sure) は直接モードのときだけです。
+  * 起動セクタは F-BASIC ROM がこの互換 ROM (同じビルド) であることを確かめ、違えば ROM モードで起動します。
+    ROM を作り直したときはシステムディスクも作り直してください。
+* 漢字 ROM (`KANJI.ROM`、128KB) は東雲フォントの 16x16 から作ったもので、JIS 第 1 水準と非漢字を、システム仕様書の
+  漢字 ROM コード表の並び (JIS コードとは違う 12 ビットの文字番号) で持ちます (`tools/make_fm7_roms.py`)。
+* データ置き場の `FM-7-COMPAT/ROM` に同じ名前の ROM (boot_bas.rom・boot_dos.rom・subsys_c.rom・fbasic30.rom・
+  KANJI.ROM) を置くと、内蔵のものの代わりにそれを使います。
+* 内蔵の ROM は、次のコマンドで ROM ファイルとしてフォルダに書き出せます (フォルダが無ければ作ります)。
+  ```
+  cargo run --release -p emu-modules --bin fm7_roms -- FOLDER
+  ```
+  ファイル名は FM-7 と同じ (boot_bas.rom・boot_dos.rom・fbasic30.rom・subsys_c.rom・KANJI.ROM) なので、
+  データ置き場の `FM-7/ROM` に置けば FM-7 (`fm7.toml`) でも使えます。
+* 確かめたこと: OS-0 (ディスク) の起動画面とコマンドプロンプトが、XM7 の互換 ROM のときと同じに出ること。
+  S-OS SWORD (Z80 カード版。「設定 → Z80カード」を「あり」にする) が起動し、DIR、Fuzzy BASIC の読み込みと
+  実行 (PRINT、プログラムの入力、LIST、RUN) ができること。
+  メイン側に XM7 の互換 ROM (ブート ROM と F-BASIC の場所の BIOS) を使い、サブシステムだけをこの ROM にすると、
+  手元のディスクのゲーム 3 本が XM7 のサブシステム ROM のときと同じタイトル画面になること。全部を内蔵の ROM に
+  したときのこの 3 本はまだ試していません。
+  F-BASIC では、計算・文字列・制御文・配列・PRINT USING・グラフィック・音・カセットへの SAVE / LOAD と
+  データファイルの読み書きを確かめています。
 
 ### フリーフォントから作るフォント ROM
 `tools/make_font_roms.py` は、フリーのビットマップフォントから NEC の ROM と同じ配置の font.rom (8x8 の
@@ -752,6 +841,12 @@ MC6809 は命令ごとの動作・サイクル数・割り込み (NMI / FIRQ / I
 FM-7 は ROM が無くても仮の ROM で各部品 (メモリマップと ROM の切り替え、共有 RAM とハンドシェイク、割り込み、
 VRAM のオフセット・マルチページ・パレット、PSG、FM 音源カード (レジスタ・ステータス・割り込み・ジョイスティック)、Z80 カード (切り替えと再開)、FDC まわり、漢字 ROM、BEEP、.t77 の再生と録音、キー入力) を、
 XM7 の互換 ROM があれば起動画面とディスクからの起動 (BASIC / DOS) を確認します。
+FM-7-COMPAT は内蔵の ROM だけで、起動 (BASIC / DOS、テスト用のブートセクタ、ブート ROM のディスクルーチン) と、メイン側から共有 RAM 経由で
+表示サブシステムのコマンドを送った結果 (画面の文字・画素と返り値) を確かめ、漢字 ROM がコード表の並びで読めることと、
+F-BASIC の起動・PRINT・USR とカセットへの SAVE / LOAD・データファイル、システムディスクからのディスク BASIC
+の起動、ディスクへの SAVE / LOAD・FILES・NAME・KILL、シーケンシャルとランダムのファイル、DSKINI による
+フォーマット、DSKI$ / DSKO$ も確認します
+(`crates/emu-modules/tests/fm7_compat.rs`)。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
 ツールを、専用の小さなマシン定義の上で確認します。
 
@@ -910,6 +1005,12 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   YM2413 は振る舞いを似せたモデルで、音色はよく使われる ROM のダンプの値。メガ ROM の方式は推定なので、
   外れるもの (SRAM 付きの ASCII、R-TYPE、ゲームマスター 2 など、ほかの方式) は動かない。
   PAL (50Hz) の機種は定義していない
+* FM-7-COMPAT (`fm7_compat.toml`): カセットのファイルは同時に 1 つ、
+  プリンタ無し、CIRCLE の円弧・塗りつぶし無し。ディスク BASIC は本物の F-BASIC で作ったディスクとの
+  読み書きを確かめていない。カセットの記録形式は独自の推定で、本物の F-BASIC の
+  テープとの互換は未確認。表示サブシステム ROM は資料から
+  書いたもので、実機のサブシステム ROM と画面を突き合わせてはいない (細かい動き、カーソルの形、文字の字形は違う)。
+  FM-7 にないコマンド (FM77AV の拡張など) はエラー 46h。
 * FM-7 (`fm7.toml`): 手元に XM7 の互換 ROM (ディスク起動だけで F-BASIC を含まない) しかなく、実機の F-BASIC・
   サブシステム ROM・市販ソフトでは動かしていない。I/O の意味は XM7 と MAME の fm7 ドライバで突き合わせた。
   メインとサブは 10µs ごとに交互に動かし、ハンドシェイクのポート (FD05h、D404h、D40Ah) を触ったところで

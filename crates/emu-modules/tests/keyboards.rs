@@ -8,11 +8,37 @@ fn table(path: &str) -> toml::Table {
     toml::from_str(text).unwrap_or_else(|e| panic!("{}: {}", path, e))
 }
 
+/// The definition with its `include`s taken in, as the loader does: arrays are
+/// joined, tables merged, and the including file's own values win.
+fn definition(path: &str) -> toml::Table {
+    let mut own = table(path);
+    let mut out = toml::Table::new();
+    if let Some(inc) = own.remove("include") {
+        for f in inc.as_array().unwrap() {
+            merge(&mut out, definition(f.as_str().unwrap()));
+        }
+    }
+    merge(&mut out, own);
+    out
+}
+
+fn merge(into: &mut toml::Table, from: toml::Table) {
+    for (k, v) in from {
+        match (into.get_mut(&k), v) {
+            (Some(toml::Value::Table(a)), toml::Value::Table(b)) => merge(a, b),
+            (Some(toml::Value::Array(a)), toml::Value::Array(b)) => a.extend(b),
+            (_, v) => {
+                into.insert(k, v);
+            }
+        }
+    }
+}
+
 #[test]
 fn every_key_is_in_the_keymap() {
     let mut checked = 0;
     for (file, name) in builtin_machines() {
-        let def = table(file);
+        let def = definition(file);
         let Some(kbd) = def["machine"].get("keyboard").and_then(|v| v.as_str()) else {
             panic!("{} ({}) has no on-screen keyboard", file, name)
         };

@@ -1,8 +1,9 @@
 //! Embeds every file under machines/ (definitions, keymaps, parts) into the library,
 //! so a frontend binary carries the stock machines with it and needs nothing from
-//! the source tree at run time. Z80 sources there (`*.asm`, the emulator's own
-//! replacement ROMs) are assembled and embedded as `*.rom` beside them; ROM images
-//! kept there (`*.rom`, `*.X1`: the font ROMs built from free fonts) are embedded as they are.
+//! the source tree at run time. Z80 and MC6809 sources there (`*.asm`, the emulator's
+//! own replacement ROMs, with the `*.inc` files they include) are assembled and
+//! embedded as `*.rom` beside them; ROM images
+//! kept there (`*.rom` / `*.ROM`, `*.X1`: the font ROMs built from free fonts) are embedded as they are.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
         let r = if rel.is_empty() { name.clone() } else { format!("{}/{}", rel, name) };
         if p.is_dir() {
             walk(&p, &r, out);
-        } else if p.extension().is_some_and(|x| x == "toml" || x == "asm" || x == "rom" || x.eq_ignore_ascii_case("x1")) {
+        } else if p.extension().is_some_and(|x| x == "toml" || x == "asm" || x.eq_ignore_ascii_case("rom") || x.eq_ignore_ascii_case("x1")) {
             out.push((r, p));
         }
     }
@@ -33,7 +34,10 @@ fn main() {
         let (rel, p) = match rel.strip_suffix(".asm") {
             Some(stem) => {
                 let text = std::fs::read_to_string(p).unwrap();
-                let rom = emu_asm::assemble(&text).unwrap_or_else(|e| panic!("{}: {}", p.display(), e));
+                // `include "x.inc"` reads x.inc beside the source
+                let dir = p.parent().unwrap().to_path_buf();
+                let include = |name: &str| std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{}: {}", name, e));
+                let rom = emu_asm::assemble_with(&text, &include).unwrap_or_else(|e| panic!("{}: {}", p.display(), e));
                 let dst = out_dir.join(format!("{}.rom", stem.replace('/', "_")));
                 std::fs::write(&dst, &rom.bytes).unwrap();
                 (format!("{}.rom", stem), dst)

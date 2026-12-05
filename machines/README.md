@@ -20,6 +20,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc6601sr.toml` | NEC PC-6601SR (PC-6001mkIISR + 内蔵 3.5 インチ 1DD ドライブ) |
 | `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
+| `fm7_compat.toml` | Fujitsu FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・漢字 ROM、`roms/fm7/`) を載せたもの。ハードウェアは `fm7.toml` を include。ディスク BASIC (`roms/fm7/fbdisk.asm`) はシステムディスク (`cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77` で作る) から読み込まれる。内蔵の ROM は `cargo run -p emu-modules --bin fm7_roms -- FOLDER` で FM-7 と同じ名前の ROM ファイルとして書き出せる |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |

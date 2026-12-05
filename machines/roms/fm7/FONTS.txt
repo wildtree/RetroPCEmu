@@ -1,0 +1,30 @@
+font8.inc and KANJI.ROM in this folder
+======================================
+
+Made from free fonts by tools/make_fm7_roms.py; they contain no data from
+Fujitsu's ROMs.
+
+  font8.inc   the 8x8 character generator of the replacement sub system ROM
+              (subsys_c.asm puts it at D800h-DFFFh: 256 characters of 8 bytes,
+              top row first)
+  KANJI.ROM   the kanji ROM card (128KB): JIS level 1 and the non-kanji rows
+              in 16x16, in the layout of the FM-7 system specification (see
+              the script)
+
+Glyphs:
+  * Misaki Gothic (美咲ゴシック) by Num Kadoma, misaki_bdf_2021-05-05:
+    the letters, digits, kana, 〒 and the kanji 円年月日時分秒市区町村人.
+    https://littlelimit.net/misaki.htm
+    License: "These fonts are free software. Unlimited permission is granted to
+    use, copy, and distribute them, with or without modification, either
+    commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
+    WARRANTY."
+  * Shinonome (東雲フォント) 0.9.11, shnmk16.bdf, by The Electronic Font Open
+    Laboratory: the kanji ROM. http://openlab.ring.gr.jp/efont/shinonome/
+    License: public domain.
+  * tools/make_font_roms.py and tools/make_fm7_roms.py: the block, line, card
+    and control-code symbols of the character set.
+
+To make them again:
+  python tools/make_fm7_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf \
+      --out machines/roms/fm7

@@ -3,6 +3,6 @@ name = "emu-asm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "A small Z80 assembler for the emulator's own replacement ROMs"
+description = "A small Z80 / MC6809 assembler for the emulator's own replacement ROMs"
 
 [dependencies]

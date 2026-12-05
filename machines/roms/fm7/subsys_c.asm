@@ -1,0 +1,361 @@
+; FM-7 sub system ROM (the display CPU's D800h-FFFFh), written for this emulator.
+;
+; Not a copy of Fujitsu's ROM: the code follows the behaviour documented in the FM-7
+; user's manual (system specification 2.2, "Display Sub System") and the F-BASIC
+; analysis manual (the sub system commands). The font at D800h comes from Misaki
+; Gothic and drawn symbols (font8.inc, made by tools/make_fm7_roms.py).
+;
+; Memory of the sub CPU:
+;   0000h-BFFFh  VRAM: blue, red, green planes of 640x200 (80 bytes a row)
+;   C000h-C7CFh  console character buffer (80 bytes a row, also in 40 columns)
+;   C7D0h-CF9Fh  console attribute buffer
+;   D000h-D0DFh  work area (some fields where software expects them)
+;   D0E0h-D1BFh  stack
+;   D1C0h-D2BFh  PAINT's seed stack
+;   D2C0h-D35Fh  PF key strings (10 x 16: length, 15 characters)
+;   D360h-D37Fh  key buffer
+;   D380h-D3FFh  RAM shared with the main CPU: +0 error / READY request,
+;                +1 status, +2 command, +3.. parameters and results
+;   D400h-D40Fh  I/O
+;
+; The main CPU halts this CPU, writes a command and lets it go. The command byte
+; (D382h) not 0 is a new command: BUSY stays on from the halt until the command is
+; done. D380h bit 7 set by the main CPU without a command asks for READY (BUSY off).
+
+        cpu 6809
+
+; ---------------------------------------------------------------- I/O
+KEYH    equ 0D400h          ; bit 7: key code bit 8
+KEYL    equ 0D401h          ; key code bits 7-0 (clears the key interrupt)
+CANACK  equ 0D402h          ; read: acknowledges CANCEL
+BEEP    equ 0D403h          ; read: BEEP
+ATTN    equ 0D404h          ; read: ATTENTION (FIRQ to the main CPU)
+CRTON   equ 0D408h          ; read: display on, write: off
+VRAMON  equ 0D409h          ; read: VRAM access on, write: off
+BUSYF   equ 0D40Ah          ; read: READY, write: BUSY
+INSLED  equ 0D40Dh          ; read: INS LED on, write: off
+VOFSH   equ 0D40Eh          ; VRAM offset bits 13-8
+VOFSL   equ 0D40Fh          ; VRAM offset bits 7-5
+
+; ---------------------------------------------------------------- shared RAM
+SH_ERR  equ 0D380h
+SH_STAT equ 0D381h
+SH_CMD  equ 0D382h
+SH_DAT  equ 0D383h
+
+; ---------------------------------------------------------------- memory
+FONT    equ 0D800h
+CBUF    equ 0C000h
+ABUF    equ 0C7D0h
+CBSZ    equ 2000            ; ABUF - CBUF
+STACK   equ 0D1C0h
+PSTK    equ 0D1C0h          ; PAINT seeds, up to PSTKE
+PSTKE   equ 0D2BDh
+PFTBL   equ 0D2C0h
+KEYBUF  equ 0D360h
+
+; ---------------------------------------------------------------- work area
+ABORT   equ 0D000h          ; CANCEL seen
+KEYMD   equ 0D003h          ; 0: unbuffered, else type-ahead
+TACC    equ 0D00Ah          ; timer registers being changed: the NMI leaves them alone
+TC      equ 0D00Bh          ; timer control
+T1      equ 0D00Ch          ; clock: hour, minute, second, 20ms
+T1I     equ 0D010h          ; alarm time
+T2      equ 0D014h          ; 20ms down counter (32 bits)
+T2D     equ 0D018h          ; its reload value
+VOFS    equ 0D01Fh          ; VRAM offset (word)
+CCOL    equ 0D023h          ; attribute of the characters written
+EKEY    equ 0D034h          ; GET's end key
+GTTOPC  equ 0D050h          ; the cursor's mode area: first character address
+GTBTMC  equ 0D052h          ;   last character address
+GTTOPA  equ 0D054h          ;   first attribute address
+GTBTMA  equ 0D056h          ;   last attribute address
+CY      equ 0D058h          ; cursor row
+CX      equ 0D059h          ; cursor column
+CBAD    equ 0D05Ah          ; its character address
+CAAD    equ 0D05Ch          ; its attribute address
+
+BCOL    equ 0D060h          ; background colour
+NCOL    equ 0D061h          ; columns (40 / 80)
+NLIN    equ 0D062h          ; lines (20 / 25)
+SLIN    equ 0D063h          ; scroll area: first line
+NSCR    equ 0D064h          ;   lines
+FDSP    equ 0D065h          ; PF keys shown on the last 2 lines
+GRMON   equ 0D066h          ; green monochrome (kept only)
+CFLG    equ 0D067h          ; console control (CNSCTL)
+CHH     equ 0D068h          ; dots a character row (8 / 10)
+LINEB   equ 0D069h          ; VRAM bytes a character row (word)
+KLOCK   equ 0D06Bh          ; keyboard locked
+INSMD   equ 0D06Ch          ; insert mode (GET)
+CURON   equ 0D06Dh          ; cursor drawn
+BLINK   equ 0D06Eh          ; NMI ticks for the cursor blink
+LASTR   equ 0D06Fh          ; last console line (NL-1, or NL-3 with the PF keys shown)
+TABS    equ 0D070h          ; 10 bytes: tab stops, bit 7 of the first = column 0
+KEYR    equ 0D07Ah          ; key buffer read index
+KEYW    equ 0D07Bh          ; key buffer write index
+PFIH    equ 0D07Ch          ; PF keys that interrupt: bit 1 PF10, bit 0 PF9
+PFIL    equ 0D07Dh          ;   bit 7 PF8 .. bit 0 PF1
+PAUSE   equ 0D07Eh          ; ESC pressed with the ESC pause on
+SFCELL  equ 0D080h          ; attribute address of the last SF (0: none)
+AREAT   equ 0D082h          ; the cursor's mode area: first line
+AREAB   equ 0D083h          ;   last line
+AREAS   equ 0D084h          ;   1: scroll mode
+OST     equ 0D085h          ; order being read (0: none)
+OPAR    equ 0D086h          ; its first parameter
+XFDIR   equ 0D087h          ; CONT: 1 more output to XFFN, 2 more input from XFFN
+XFFN    equ 0D088h          ; CONT's routine
+XST     equ 0D08Ah          ; 6 bytes of state for it
+DCX     equ 0D090h          ; drawcell: column, row
+DCY     equ 0D091h
+DFONT   equ 0D092h
+DATR    equ 0D094h
+DPL     equ 0D095h
+DXM     equ 0D096h
+DBASE   equ 0D097h
+DCNT    equ 0D098h
+CURX    equ 0D099h          ; where the cursor is drawn
+CURY    equ 0D09Ah
+EDMOD   equ 0D09Bh          ; GET: step of the graphic cursor, scratch
+XLA     equ 0D09Ch          ; CONT input: a byte read ahead
+XLV     equ 0D09Dh          ;   and whether there is one
+BMASK   equ 0D09Eh          ; PAINT: bit n = colour n stops it
+GX1     equ 0D0A0h          ; graphics
+GY1     equ 0D0A2h
+GX2     equ 0D0A4h
+GY2     equ 0D0A6h
+GCOL    equ 0D0A8h
+GFN     equ 0D0A9h
+PLOP    equ 0D0AAh          ; 3 bytes: what a pixel does to each plane (0 clear,
+                            ; 1 set, 2 invert, 3 nothing)
+GDX     equ 0D0ADh          ; line: |dx|, |dy|, error, steps (words)
+GDY     equ 0D0AFh
+GERR    equ 0D0B1h
+GSX     equ 0D0B3h
+GSY     equ 0D0B5h
+PLOTV   equ 0D0B7h          ; line: the routine that plots a point
+TMP     equ 0D0B9h          ; 7 bytes of scratch
+LINK    equ 0D0C0h          ; 25 bytes: line n continues line n-1 (text ran over)
+FILLA   equ 0D0D9h          ; attribute of erased cells
+SOPTR   equ 0D0DAh          ; sendout: where the data goes
+SOCNT   equ 0D0DCh          ;   bytes so far
+SOMAX   equ 0D0DDh          ;   room
+
+        setdp 0D0h
+
+; ---------------------------------------------------------------- the font
+        org 0D800h
+        include "font8.inc"
+
+; ---------------------------------------------------------------- reset
+        pool 0E000h, 0FFEFh
+
+        org 0E000h
+reset:  orcc #50h
+        lds #STACK
+        lda #0D0h
+        tfr a,dp
+        ldx #0D000h             ; work area, PF keys, key buffer
+.clr:   clr ,x+
+        cmpx #0D380h
+        bne .clr
+        clr SH_CMD
+        clr SH_ERR
+        lda #23h                ; auto LF, orders, cursor
+        sta CFLG
+        lda #07h
+        sta CCOL
+        sta FILLA
+        lda #1                  ; type-ahead
+        sta KEYMD
+        ldx #TABS               ; a tab stop every 8 columns
+        lda #80h
+.tab:   sta ,x+
+        cmpx #TABS+10
+        bne .tab
+        lbsr condef             ; 80 x 25, cleared
+        lda CRTON
+        andcc #0AFh
+        lbra mainlp
+
+; Some software calls these addresses of Fujitsu's ROM; here they do nothing.
+        org 0E077h              ; the command table's ranges
+        fcb 00h,20h
+        fdb cmdtab
+        fcb 29h,2Ch
+        fdb cmdtab+29h*2
+        fcb 3Dh,3Fh
+        fdb cmdtab+3Dh*2
+        fcb 40h,7Fh
+        fdb nothing
+        org 0E3C3h
+        rts
+        org 0E3DCh
+        rts
+        org 0E787h
+        rts
+        org 0EA7Fh
+        rts
+        org 0EDE3h
+        rts
+
+; ---------------------------------------------------------------- command loop
+        org auto
+mainlp: lds #STACK
+        lda #0D0h
+        tfr a,dp
+        clr ABORT
+        clr SH_CMD
+        lda SH_ERR
+        anda #7Fh
+        sta SH_ERR
+        lda BUSYF               ; READY
+.wait:  lbsr idle
+        lda SH_CMD
+        bne .cmd
+        lda SH_ERR
+        bpl .wait
+        anda #7Fh               ; READY asked for
+        sta SH_ERR
+        lda BUSYF
+        bra .wait
+.cmd:   sta BUSYF               ; BUSY
+        lbsr curoff
+        clr SH_ERR
+        lda SH_CMD
+        bsr docmd
+        bra mainlp
+
+; A = command
+docmd:  cmpa #7Fh
+        bne .n7f
+        jmp SH_DAT              ; machine code in the shared RAM
+.n7f:   cmpa #64h
+        lbeq cont
+        cmpa #40h
+        bhs badcmd
+        clr XFDIR               ; anything but CONT ends a transfer
+        ldx #cmdtab
+        lsla
+        jmp [a,x]
+
+badcmd: lda #46h
+; A = error code: the command ends here
+cmderr: sta SH_ERR
+        lbra mainlp
+
+nothing:
+        rts
+
+cmdtab: fdb badcmd,  init,    erase,   put,     get,     getc,    gcblk1,  pcblk1
+        fdb gcblk2,  pcblk2,  gbadr,   tabset,  cnsctl,  erase2,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  line,    chain,   point
+        fdb paint,   symbol,  ccolor,  ggblk1,  pgblk1,  ggblk2,  pgblk2,  gcurs
+        fdb cline,   badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  inkey,   defpf,   getpf,   intctl,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  setime,  getime,  test
+
+; Between commands and while waiting for keys: blink the cursor.
+idle:   lda BLINK
+        cmpa #16
+        blo .r
+        clr BLINK
+        lda CFLG
+        bita #01h
+        beq .r
+        tst CURON
+        lbeq curon
+        lbra curoff
+.r:     rts
+
+; ---------------------------------------------------------------- interrupts
+        org auto
+; NMI every 20ms: the cursor blink and the timer.
+nmi:    lda #0D0h
+        tfr a,dp
+        inc BLINK
+        tst TACC
+        bne .r
+        lbsr timer
+.r:     rti
+
+; FIRQ: a key (the main CPU lets the sub CPU have the keyboard).
+firq:   pshs d,x,dp
+        lda #0D0h
+        tfr a,dp
+        lda KEYH
+        ldb KEYL
+        tsta
+        bmi .pf
+        tst KLOCK
+        bne .out
+        cmpb #1Bh
+        bne .put
+        lda CFLG
+        bita #10h
+        beq .put
+        inc PAUSE               ; ESC pauses the output
+        bra .out
+.put:   lbsr keyput
+.out:   puls d,x,dp
+        rti
+.pf:    decb                    ; 0-9
+        cmpb #10
+        bhs .out
+        ldx #pfbit
+        lda b,x
+        cmpb #8
+        bhs .hi
+        anda PFIL
+        bra .chk
+.hi:    anda PFIH
+.chk:   beq .str
+        incb                    ; interrupt: STATUS bits 3-0 = the key's number
+        lda SH_STAT
+        anda #0F0h
+        pshs b
+        ora ,s+
+        sta SH_STAT
+        lda ATTN
+        bra .out
+.str:   tst KLOCK
+        bne .out
+        lda #16                 ; the key's string into the key buffer
+        mul
+        addd #PFTBL
+        tfr d,x
+        ldb ,x+
+        beq .out
+.ch:    pshs b
+        ldb ,x+
+        lbsr keypush
+        puls b
+        decb
+        bne .ch
+        bra .out
+
+pfbit:  fcb 01h,02h,04h,08h,10h,20h,40h,80h,01h,02h
+
+; IRQ: CANCEL from the main CPU stops GET and GRAPHIC CURSOR.
+irq:    lda CANACK
+        lda #1
+        sta >ABORT
+        rti
+
+; RTI for the software interrupts
+swi:    rti
+
+        include "sub_con.inc"
+        include "sub_gfx.inc"
+        include "sub_misc.inc"
+
+; ---------------------------------------------------------------- vectors
+        org 0FFF0h
+        fdb 0
+        fdb swi                 ; SWI3
+        fdb swi                 ; SWI2
+        fdb firq
+        fdb irq
+        fdb swi                 ; SWI
+        fdb nmi
+        fdb reset

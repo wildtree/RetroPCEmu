@@ -1,0 +1,1666 @@
+; FM-7 sub system ROM: the console (included by subsys_c.asm).
+;
+; The screen is NC x NL characters (80/40 x 25/20); a character is 8 dots high in 25
+; lines and 10 (8 and a gap of 2) in 20 lines, 8 dots wide in 80 columns and 16 in
+; 40. The character and attribute buffers keep 80 bytes a line in both widths.
+; Attribute: bits 2-0 colour, 3 reverse, 4 protected, 6 changed by the operator,
+; 7 a field starts here. A field also ends where a line ends that the text did not
+; run over from (LINK), so an unformatted screen is a field a logical line.
+;
+; Lines SL..SL+NS-1 scroll (scroll mode), the lines above and below are page mode 1
+; and 2; with the PF keys shown the last two lines are theirs. Scrolling moves the
+; whole picture with the VRAM offset and copies the lines outside the scroll area
+; back, so graphics scroll with the text.
+
+        org auto
+; ---------------------------------------------------------------- addresses
+; A = column, B = line -> X = the character's address (its attribute: CBSZ,x)
+caddr:  pshs d
+        lda #80
+        mul
+        addb ,s
+        adca #0
+        addd #CBUF
+        tfr d,x
+        puls d,pc
+
+; X = the cursor's character address
+curadr: pshs d
+        lda CX
+        ldb CY
+        lbsr caddr
+        puls d,pc
+
+; A = column, B = line -> X = VRAM offset of the character's top dot line
+vadr:   pshs d
+        lda CHH
+        mul
+        lda #80
+        mul
+        tfr d,x
+        ldb ,s
+        lda NCOL
+        cmpa #80
+        beq .w
+        lslb
+.w:     abx
+        puls d,pc
+
+; A = line -> X = VRAM offset of the line
+vrow:   pshs d
+        ldb CHH
+        mul
+        lda #80
+        mul
+        tfr d,x
+        puls d,pc
+
+; D = column, line -> the next / previous cell in reading order
+cellnext:
+        inca
+        cmpa NCOL
+        blo .r
+        clra
+        incb
+.r:     rts
+cellprev:
+        deca
+        bpl .r
+        lda NCOL
+        deca
+        decb
+.r:     rts
+
+        org auto
+; ---------------------------------------------------------------- drawing
+; Draw the character at column A, line B from the buffers.
+drawcell:
+        pshs d,x,y,u
+        std DCX
+        lbsr caddr
+        ldb ,x
+        lda CBSZ,x
+        sta DATR
+        lda #8
+        mul
+        addd #FONT
+        std DFONT
+        ldd DCX
+        lbsr vadr
+        ldu #dbl
+        lda #1
+        sta DPL
+.plane: lda DATR                ; foreground in this plane: FF
+        anda DPL
+        beq .k1
+        lda #0FFh
+.k1:    sta DXM
+        lda BCOL                ; background
+        anda DPL
+        beq .k2
+        lda #0FFh
+.k2:    sta DBASE
+        eora DXM
+        sta DXM                 ; dots = DBASE ^ (glyph & DXM)
+        lda DATR
+        bita #08h
+        beq .k3
+        lda DXM                 ; reversed
+        eora DBASE
+        sta DBASE
+.k3:    pshs x
+        ldy DFONT
+        clrb
+        lda NCOL
+        cmpa #80
+        bne .w40
+.r80:   clra
+        cmpb #8
+        bhs .k4
+        lda b,y
+.k4:    anda DXM
+        eora DBASE
+        sta ,x
+        leax 80,x
+        incb
+        cmpb CHH
+        blo .r80
+        bra .next
+.w40:   clra
+        cmpb #8
+        bhs .k5
+        lda b,y
+.k5:    pshs d
+        lsra
+        lsra
+        lsra
+        lsra
+        lda a,u
+        anda DXM
+        eora DBASE
+        sta ,x
+        lda ,s
+        anda #0Fh
+        lda a,u
+        anda DXM
+        eora DBASE
+        sta 1,x
+        puls d
+        leax 80,x
+        incb
+        cmpb CHH
+        blo .w40
+.next:  puls x
+        leax 4000h,x
+        lsl DPL
+        lda DPL
+        cmpa #8
+        blo .plane
+        puls d,x,y,u,pc
+
+; a nibble with its dots doubled (40 columns)
+dbl:    fcb 00h,03h,0Ch,0Fh,30h,33h,3Ch,3Fh,0C0h,0C3h,0CCh,0CFh,0F0h,0F3h,0FCh,0FFh
+
+; Redraw the whole screen from the buffers.
+redraw: pshs d
+        clrb
+.l:     cmpb NLIN
+        bhs .r
+        clra
+.c:     lbsr drawcell
+        inca
+        cmpa NCOL
+        blo .c
+        incb
+        bra .l
+.r:     puls d,pc
+
+; The cursor: the bottom dot line of the cell, inverted.
+curon:  pshs d
+        tst CURON
+        bne .r
+        lda CFLG
+        bita #01h
+        beq .r
+        lda CX
+        ldb CY
+        std CURX
+        lbsr curxor
+        inc CURON
+.r:     puls d,pc
+curoff: pshs d
+        tst CURON
+        beq .r
+        ldd CURX
+        lbsr curxor
+        clr CURON
+.r:     puls d,pc
+curxor: pshs d,x
+        lbsr vadr
+        ldb CHH
+        decb
+        lda #80
+        mul
+        leax d,x
+        com ,x
+        com 4000h,x
+        com -8000h,x
+        lda NCOL
+        cmpa #80
+        beq .r
+        com 1,x
+        com 4001h,x
+        com -7FFFh,x
+.r:     puls d,x,pc
+
+        org auto
+; ---------------------------------------------------------------- clearing
+; Clear VRAM line X (one character line, all planes) to the background colour.
+vclr:   pshs d,x,y
+        ldb #1
+.p:     pshs b,x
+        clra
+        andb BCOL
+        beq .z
+        lda #0FFh
+.z:     tfr a,b
+        ldy LINEB
+.w:     std ,x++
+        leay -2,y
+        bne .w
+        puls b,x
+        leax 4000h,x
+        lslb
+        cmpb #8
+        blo .p
+        puls d,x,y,pc
+
+; Copy VRAM line X to line Y (all planes).
+vcopy:  pshs d,x,y,u
+        lda #3
+        sta TMP+6
+.p:     pshs x,y
+        ldu LINEB
+.w:     ldd ,x++
+        std ,y++
+        leau -2,u
+        cmpu #0
+        bne .w
+        puls x,y
+        leax 4000h,x
+        leay 4000h,y
+        dec TMP+6
+        bne .p
+        puls d,x,y,u,pc
+
+; Clear line A: NULs, FILLA attributes, no link, background colour.
+clrline:
+        pshs d,x,y
+        ldx #LINK
+        clr a,x
+        tfr a,b
+        clra
+        lbsr caddr
+        ldb #80
+        lda FILLA
+.c:     clr ,x+
+        sta CBSZ-1,x
+        decb
+        bne .c
+        lda ,s
+        lbsr vrow
+        lbsr vclr
+        puls d,x,y,pc
+
+; Clear lines A..B.
+clrrows:
+        pshs d
+.l:     cmpa 1,s
+        bhi .r
+        lbsr clrline
+        inca
+        bra .l
+.r:     puls d,pc
+
+; Everything: VRAM (at offset 0) and the buffers.
+clsall: pshs d,x,y
+        ldx #0
+        ldb #1
+.p:     pshs b
+        clra
+        andb BCOL
+        beq .z
+        lda #0FFh
+.z:     tfr a,b
+        ldy #2000h
+.w:     std ,x++
+        leay -1,y
+        bne .w
+        puls b
+        lslb
+        cmpb #8
+        blo .p
+        ldx #CBUF
+.t:     clr ,x+
+        cmpx #ABUF
+        bne .t
+        lda FILLA
+.a:     sta ,x+
+        cmpx #ABUF+CBSZ
+        bne .a
+        ldx #LINK
+.k:     clr ,x+
+        cmpx #LINK+25
+        bne .k
+        puls d,x,y,pc
+
+        org auto
+; ---------------------------------------------------------------- scrolling
+; Scroll the scroll area up one line; its last line is cleared.
+scroll: pshs d,x,y,u
+        lda AREAT               ; the buffers
+        ldb #80
+        mul
+        addd #CBUF
+        tfr d,x
+        lda AREAB
+        suba AREAT
+        ldb #80
+        mul
+        tfr d,y
+        beq .lk
+.m:     lda 80,x
+        sta ,x
+        lda CBSZ+80,x
+        sta CBSZ,x
+        leax 1,x
+        leay -1,y
+        bne .m
+.lk:    ldx #LINK
+        ldb AREAT
+.l1:    cmpb AREAB
+        bhs .sf
+        incb
+        lda b,x
+        decb
+        sta b,x
+        incb
+        bra .l1
+.sf:    ldd SFCELL
+        beq .hw
+        subd #80
+        std SFCELL
+.hw:    ldd VOFS                ; the whole picture up one line
+        addd LINEB
+        anda #3Fh
+        andb #0E0h
+        std VOFS
+        sta VOFSH
+        stb VOFSL
+        lda AREAT               ; lines above the area back down
+.up:    deca
+        bmi .dn
+        pshs a
+        lbsr vrow
+        tfr x,y
+        tsta
+        bne .u1
+        ldd #4000h
+        subd LINEB
+        tfr d,x
+        bra .u2
+.u1:    deca
+        lbsr vrow
+.u2:    lbsr vcopy
+        puls a
+        bra .up
+.dn:    lda NLIN                ; lines below the area back down
+.d1:    deca
+        cmpa AREAB
+        bls .clr
+        pshs a
+        lbsr vrow
+        tfr x,y
+        deca
+        lbsr vrow
+        lbsr vcopy
+        puls a
+        bra .d1
+.clr:   lda AREAB
+        lbsr clrline
+        puls d,x,y,u,pc
+
+        org auto
+; ---------------------------------------------------------------- the cursor's area
+; The mode area of the cursor's line, and the fields other software reads.
+setarea:
+        lda CY
+        cmpa LASTR
+        bls .a1
+        lda LASTR
+        sta CY
+.a1:    ldb SLIN
+        stb TMP
+        addb NSCR
+        stb TMP+1               ; the line after the scroll area
+        cmpa TMP
+        bhs .a2
+        clr AREAT               ; page mode 1
+        ldb TMP
+        decb
+        stb AREAB
+        clr AREAS
+        lbra setcad
+.a2:    cmpa TMP+1
+        bhs .a3
+        ldb TMP                 ; scroll mode
+        stb AREAT
+        ldb TMP+1
+        decb
+        stb AREAB
+        ldb #1
+        stb AREAS
+        lbra setcad
+.a3:    ldb TMP+1               ; page mode 2
+        stb AREAT
+        ldb LASTR
+        stb AREAB
+        clr AREAS
+setcad: pshs d,x
+        clra
+        ldb AREAT
+        lbsr caddr
+        stx GTTOPC
+        leax CBSZ,x
+        stx GTTOPA
+        lda NCOL
+        deca
+        ldb AREAB
+        lbsr caddr
+        stx GTBTMC
+        leax CBSZ,x
+        stx GTBTMA
+        lbsr curadr
+        stx CBAD
+        leax CBSZ,x
+        stx CAAD
+        puls d,x,pc
+
+; Next line: at the end of a scroll area it scrolls, at the end of a page it goes
+; to the top (after a bell and a key with the page limit on).
+nextrow:
+        lda CY
+        cmpa AREAB
+        bhs .bot
+        inc CY
+        rts
+.bot:   tst AREAS
+        lbne scroll
+        lda CFLG
+        bita #08h
+        beq .top
+        lda BEEP
+        lbsr waitkey
+.top:   lda AREAT
+        sta CY
+        rts
+
+; The cursor one cell on; past the line end the next line continues this one.
+advance:
+        inc CX
+        lda CX
+        cmpa NCOL
+        blo .r
+        clr CX
+        lbsr nextrow
+        lda CY
+        cmpa AREAT
+        beq .r
+        ldx #LINK
+        ldb CY
+        lda #1
+        sta b,x
+.r:     rts
+
+; Write character B at the cursor and move on.
+putch:  pshs d,x
+        lbsr curadr
+        stb ,x
+        leax CBSZ,x
+        lda CCOL
+        anda #1Fh
+        cmpx SFCELL
+        bne .p1
+        ora #80h
+        clr SFCELL
+        clr SFCELL+1
+.p1:    sta ,x
+        lda CX
+        ldb CY
+        lbsr drawcell
+        lbsr advance
+        puls d,x,pc
+
+        org auto
+; ---------------------------------------------------------------- fields
+; A = column, B = line -> A, B: the first cell of its field
+fstart: pshs x
+.l:     lbsr caddr
+        tst CBSZ,x
+        bmi .r
+        tsta
+        bne .left
+        ldx #LINK
+        tst b,x
+        beq .r
+        tstb
+        beq .r
+        decb
+        lda NCOL
+.left:  deca
+        bra .l
+.r:     puls x,pc
+
+; A = column, B = line -> A, B: the last cell of its field
+fend:   pshs x
+.l:     pshs d
+        inca
+        cmpa NCOL
+        blo .s
+        incb
+        cmpb LASTR
+        bhi .stop
+        ldx #LINK
+        tst b,x
+        beq .stop
+        clra
+.s:     lbsr caddr
+        tst CBSZ,x
+        bmi .stop
+        leas 2,s
+        bra .l
+.stop:  puls d
+        puls x,pc
+
+; Z clear if column A is a tab stop
+istab:  pshs d,x
+        ldx #bit7
+        tfr a,b
+        andb #7
+        lda b,x
+        ldb ,s
+        lsrb
+        lsrb
+        lsrb
+        ldx #TABS
+        anda b,x
+        puls d,x,pc
+
+bit7:   fcb 80h,40h,20h,10h,08h,04h,02h,01h
+
+        org auto
+; ---------------------------------------------------------------- output and orders
+; Output B bytes from X.
+outstr: tstb
+        beq .r
+.l:     pshs b
+        ldb ,x+
+        pshs x
+        lbsr outch
+        puls x
+        puls b
+        decb
+        bne .l
+.r:     rts
+
+; Output byte B: a character or (part of) an order.
+outch:  lda OST
+        bne .par
+        lda CFLG
+        bita #02h
+        lbeq putch
+        cmpb #7Fh
+        beq .r
+        cmpb #20h
+        lbhs putch
+        ldx #ordtab
+        lslb
+        jmp [b,x]
+.r:     rts
+.par:   clr OST
+        deca
+        lbeq o_sfp
+        deca
+        beq .sbx
+        deca
+        beq .sby
+        deca
+        beq .rcn
+        deca
+        beq .rcc
+        cmpb #23h               ; ESC sequences
+        bne .e1
+        lda #1
+        sta KLOCK
+        rts
+.e1:    cmpb #22h
+        bne .e2
+        clr KLOCK
+        rts
+.e2:    cmpb #39h
+        bne .e3
+        lda KEYW
+        sta KEYR
+        rts
+.e3:    cmpb #67h
+        bne .e4
+        lda #1
+        sta KEYMD
+        rts
+.e4:    cmpb #68h
+        bne .eb
+        clr KEYMD
+        rts
+.eb:    lda #3Eh
+        sta SH_ERR
+        rts
+.sbx:   stb OPAR
+        lda #3
+        sta OST
+        rts
+.sby:   cmpb LASTR
+        bhi .bad
+        lda OPAR
+        cmpa NCOL
+        bhs .bad
+        sta CX
+        stb CY
+        lbra setarea
+.bad:   lda #3Dh
+        sta SH_ERR
+        rts
+.rcn:   stb OPAR
+        lda #5
+        sta OST
+        rts
+.rcc:   lda OPAR
+.rc1:   beq .r
+        lbsr putch
+        dec OPAR
+        bra .rc1
+
+ordtab: fdb o_nop, o_nop, o_nop, o_nop, o_nop, o_el,  o_nop, o_bel
+        fdb o_bs,  o_ht,  o_lf,  o_home,o_ea,  o_cr,  o_nop, o_nop
+        fdb o_nop, o_sf,  o_sba, o_rc,  o_nop, o_nop, o_nop, o_nop
+        fdb o_nop, o_nop, o_nop, o_esc, o_rt,  o_lt,  o_up,  o_dn
+
+o_nop:  rts
+o_sf:   lda #1
+        sta OST
+        rts
+o_sba:  lda #2
+        sta OST
+        rts
+o_rc:   lda #4
+        sta OST
+        rts
+o_esc:  lda #6
+        sta OST
+        rts
+o_bel:  lda BEEP
+        rts
+o_lf:   lbsr nextrow
+        ldx #LINK
+        ldb CY
+        clr b,x
+        rts
+o_cr:   clr CX
+        lda CFLG
+        bita #20h
+        lbne o_lf
+        rts
+o_home: clr CX
+        lda AREAT
+        sta CY
+        rts
+o_rt:   inc CX
+        lda CX
+        cmpa NCOL
+        blo .r
+        clr CX
+.r:     rts
+o_lt:   dec CX
+        bpl .r
+        lda NCOL
+        deca
+        sta CX
+.r:     rts
+o_up:   lda CY
+        cmpa AREAT
+        bls .w
+        dec CY
+        rts
+.w:     lda AREAB
+        sta CY
+        rts
+o_dn:   lda CY
+        cmpa AREAB
+        bhs .w
+        inc CY
+        rts
+.w:     lda AREAT
+        sta CY
+        rts
+o_bs:   lbsr curadr
+        tst CBSZ,x
+        bmi .r                  ; a field starts here
+        lda CX
+        beq .up
+        dec CX
+        rts
+.up:    lda CY
+        cmpa AREAT
+        bls .r
+        dec CY
+        lda NCOL
+        deca
+        sta CX
+.r:     rts
+o_ht:   lda CFLG
+        bita #04h
+        beq .r
+.l:     ldb #' '
+        lbsr putch
+        lda CX
+        beq .r
+        lbsr istab
+        beq .l
+.r:     rts
+o_ea:   lda AREAT
+        ldb AREAB
+        lbsr clrrows
+        clr CX
+        lda AREAT
+        sta CY
+        rts
+; NULs from the cursor to the end of its field (B: the attribute bits to set)
+o_el:   clrb
+eraseto:
+        stb TMP+2
+        lda CX
+        ldb CY
+        lbsr fend
+        std TMP
+        lda CX
+        ldb CY
+.l:     pshs d
+        lbsr caddr
+        clr ,x
+        lda CBSZ,x
+        ora TMP+2
+        sta CBSZ,x
+        puls d
+        lbsr drawcell
+        cmpd TMP
+        beq .r
+        lbsr cellnext
+        bra .l
+.r:     rts
+; SF: B = the attribute for what follows; the cursor's cell starts a field
+o_sfp:  lbsr curadr
+        leax CBSZ,x
+        stx SFCELL
+        andb #1Fh
+        stb CCOL
+        orb #80h
+        stb ,x
+        lda CX
+        ldb CY
+        lbra drawcell
+
+        org auto
+; ---------------------------------------------------------------- console commands
+; INIT 01: +3 BC, NC, NL, SL, NS, FD, ERS, GR
+init:   ldx #SH_DAT
+        lda ,x
+        cmpa #7
+        bhi .bad
+        lda 1,x
+        cmpa #80
+        beq .nc
+        cmpa #40
+        bne .bad
+.nc:    lda 2,x
+        cmpa #25
+        beq .nl
+        cmpa #20
+        bne .bad
+.nl:    ldb 2,x                 ; the last console line
+        decb
+        tst 5,x
+        beq .l1
+        subb #2
+.l1:    stb TMP+5
+        lda 3,x                 ; SL
+        cmpa TMP+5
+        bhi .bad
+        adda 4,x                ; SL + NS <= last + 1
+        bcs .bad
+        deca
+        cmpa TMP+5
+        bgt .bad
+        ldd ,x
+        std BCOL
+        ldd 2,x
+        std NLIN
+        ldd 4,x
+        std NSCR
+        lda 7,x
+        sta GRMON
+        ldb 6,x
+        lbra conset
+.bad:   lbsr condef
+        lda #3Ch
+        lbra cmderr
+
+; the console as after reset: 80 x 25, all scrolling, cleared
+condef: ldd #0050h              ; BC 0, NC 80
+        std BCOL
+        ldd #1900h              ; NL 25, SL 0
+        std NLIN
+        ldd #1900h              ; NS 25, FD 0
+        std NSCR
+        clr GRMON
+        ldb #1
+; set the console up from BCOL..GRMON; B not 0: clear the screen
+conset: pshs b
+        lda #8
+        ldb NLIN
+        cmpb #25
+        beq .c
+        lda #10
+.c:     sta CHH
+        ldb #80
+        mul
+        std LINEB
+        lda NLIN
+        deca
+        tst FDSP
+        beq .l
+        suba #2
+.l:     sta LASTR
+        clra
+        clrb
+        std VOFS
+        sta VOFSH
+        stb VOFSL
+        std SFCELL
+        clr OST
+        puls b
+        tstb
+        beq .keep
+        lbsr clsall
+        clr CX
+        clr CY
+        bra .pf
+.keep:  lbsr redraw
+        lda CX
+        cmpa NCOL
+        blo .pf
+        clr CX
+.pf:    lbsr pfshow
+        lbra setarea
+
+; The PF keys on the last line (the one above it blank), if shown.
+pfshow: tst FDSP
+        beq .r
+        pshs d,x,y,u
+        lda NLIN
+        suba #2
+        lbsr clrline
+        inca
+        lbsr clrline
+        tfr a,b
+        clra
+        lbsr caddr
+        ldy #PFTBL
+        lda #8
+        ldb NCOL
+        cmpb #80
+        beq .w
+        lda #4
+.w:     sta TMP+4               ; columns a key
+        lda #10
+        sta TMP+5
+.k:     ldb ,y
+        stb TMP+6               ; characters left in its string
+        leau 1,y
+        lda TMP+4
+        deca
+        sta TMP+3
+.c:     lda #' '
+        tst TMP+6
+        beq .sp
+        lda ,u+
+        dec TMP+6
+.sp:    sta ,x
+        lda #0Fh                ; reversed white
+        sta CBSZ,x
+        leax 1,x
+        dec TMP+3
+        bne .c
+        leax 1,x
+        leay 16,y
+        dec TMP+5
+        bne .k
+        ldb NLIN
+        decb
+        clra
+.d:     lbsr drawcell
+        inca
+        cmpa NCOL
+        blo .d
+        puls d,x,y,u
+.r:     rts
+
+; ERASE 02: +3 W (0 all, 1 scroll area, 2 page 1, 3 page 2), +4 BC (W = 0)
+; ERASE2 0D: the same, +5 attribute of the erased cells (0-15)
+erase:  lda #07h
+        lbra erasew
+erase2: lda SH_DAT+2
+        cmpa #15
+        lbhi bad45
+erasew: sta FILLA
+        lda SH_DAT
+        bne .w1
+        lda SH_DAT+1
+        cmpa #7
+        lbhi bad45
+        sta BCOL
+        clra
+        clrb
+        std VOFS
+        sta VOFSH
+        stb VOFSL
+        lbsr clsall
+        clr CX
+        clr CY
+        lbsr pfshow
+        bra .done
+.w1:    cmpa #1
+        bne .w2
+        lda NSCR
+        beq .done
+        lda SLIN
+        tfr a,b
+        addb NSCR
+        decb
+        bra .clr
+.w2:    cmpa #2
+        bne .w3
+        lda SLIN
+        beq .done
+        tfr a,b
+        decb
+        clra
+        bra .clr
+.w3:    cmpa #3
+        lbne bad45
+        lda SLIN
+        adda NSCR
+        cmpa LASTR
+        bhi .done
+        ldb LASTR
+.clr:   sta CY
+        clr CX
+        lbsr clrrows
+.done:  lda #07h
+        sta FILLA
+        lbra setarea
+bad45:  lda #07h
+        sta FILLA
+        lda #45h
+        lbra cmderr
+
+; PUT 03: +1 S' (more follows in CONT), +3 N, +4 the string
+put:    ldx #SH_DAT
+        ldb ,x+
+        lbsr outstr
+        ldx #outstr
+contout:
+        lda SH_STAT
+        bpl .end
+        stx XFFN
+        lda #1
+        sta XFDIR
+        rts
+.end:   clr XFDIR
+        cmpx #outstr
+        bne .r
+        tst PAUSE               ; ESC pressed: wait for a key
+        beq .r
+        clr PAUSE
+        lbsr waitkey
+.r:     rts
+
+; CNSCTL 0C: +3 the console control bits
+cnsctl: lda SH_DAT
+        sta CFLG
+        rts
+
+; TABSET 0B: +3..+12 the tab stops
+tabset: ldx #SH_DAT
+        ldu #TABS
+        ldb #10
+.l:     lda ,x+
+        sta ,u+
+        decb
+        bne .l
+        rts
+
+; GBADR 0A: returns +3 X, +4 Y of the cursor
+gbadr:  lda CX
+        ldb CY
+        std SH_DAT
+        rts
+
+        org auto
+; ---------------------------------------------------------------- blocks
+; Check the character box at SH_DAT (X1 Y1 X2 Y2): XST..XST+3, XST+4/5 the cell
+cbox:   ldd SH_DAT
+        std XST
+        std XST+4
+        ldd SH_DAT+2
+        std XST+2
+        lda XST+2
+        cmpa NCOL
+        bhs .bad
+        cmpa XST
+        blo .bad
+        ldb XST+3
+        cmpb NLIN
+        bhs .bad
+        cmpb XST+1
+        blo .bad
+        clr EDMOD
+        clr XLV
+        rts
+.bad:   lda #3Dh
+        lbra cmderr
+
+; The box's next cell in A, B; carry set past its end.
+cnext:  lda XST+5
+        cmpa XST+3
+        bhi .end
+        ldd XST+4
+        pshs d
+        inc XST+4
+        lda XST+4
+        cmpa XST+2
+        bls .ok
+        lda XST
+        sta XST+4
+        inc XST+5
+.ok:    puls d
+        andcc #0FEh
+        rts
+.end:   orcc #01h
+        rts
+
+; GCBLK1 06: +3 box; returns +1 S', +3 B, +4 the characters
+gcblk1: lbsr cbox
+        ldx #gc1n
+gcsend: stx XFFN
+        ldx #SH_DAT+1
+        ldb #124
+        lbra sendout
+gc1n:   lbsr cnext
+        bcs .r
+        lbsr caddr
+        lda ,x
+        andcc #0FEh
+.r:     rts
+
+; GCBLK2 08: +3 box; returns +1 S', +3 B, +4 attribute, character, ...
+gcblk2: lbsr cbox
+        ldx #gc2n
+        lbra gcsend
+gc2n:   tst EDMOD
+        bne .ch
+        lbsr cnext
+        bcs .r
+        lbsr caddr
+        stx GX1
+        inc EDMOD
+        lda CBSZ,x
+        andcc #0FEh
+        rts
+.ch:    clr EDMOD
+        ldx GX1
+        lda ,x
+        andcc #0FEh
+.r:     rts
+
+; PCBLK1 07: +1 S', +3 box, +7 attribute, +8 B, +9 the characters
+pcblk1: lbsr cbox
+        lda SH_DAT+4
+        sta GCOL
+        ldx #pc1c
+pcgo:   pshs x
+        ldx #SH_DAT+6
+        ldb SH_DAT+5
+        jsr [,s]
+        puls x
+        lbra contout
+pc1c:   tstb
+        beq .r
+.l:     pshs b
+        lda ,x+
+        pshs x
+        lbsr pcell
+        puls x
+        puls b
+        decb
+        bne .l
+.r:     rts
+; character A into the box's next cell, attribute GCOL
+pcell:  pshs a
+        lbsr cnext
+        bcs .r
+        lbsr caddr
+        pshs d
+        lda 2,s
+        sta ,x
+        lda GCOL
+        sta CBSZ,x
+        puls d
+        lbsr drawcell
+.r:     puls a,pc
+
+; PCBLK2 09: +1 S', +3 box, +8 B, +9 attribute, character, ...
+pcblk2: lbsr cbox
+        ldx #pc2c
+        lbra pcgo
+pc2c:   tstb
+        beq .r
+.l:     pshs b
+        lda ,x+
+        pshs x
+        tst EDMOD
+        bne .c
+        sta GCOL
+        inc EDMOD
+        bra .n
+.c:     clr EDMOD
+        lbsr pcell
+.n:     puls x
+        puls b
+        decb
+        bne .l
+.r:     rts
+
+; Send what XFFN gives (A, carry set at the end) to X (count at -1,X), at most B
+; bytes; if there is more, S' is set and CONT gets the rest.
+sendout:
+        stx SOPTR
+        stb SOMAX
+        clr SOCNT
+.l:     lda SOCNT
+        cmpa SOMAX
+        bhs .full
+        lbsr nextb
+        bcs .end
+        ldx SOPTR
+        ldb SOCNT
+        sta b,x
+        inc SOCNT
+        bra .l
+.full:  lbsr nextb
+        bcs .end
+        sta XLA
+        lda #1
+        sta XLV
+        lda #2
+        sta XFDIR
+        lda SH_STAT
+        ora #80h
+        bra .st
+.end:   clr XFDIR
+        lda SH_STAT
+        anda #7Fh
+.st:    sta SH_STAT
+        ldx SOPTR
+        lda SOCNT
+        sta -1,x
+        rts
+nextb:  tst XLV
+        beq .call
+        clr XLV
+        lda XLA
+        andcc #0FEh
+        rts
+.call:  jmp [XFFN]
+
+        org auto
+; ---------------------------------------------------------------- GET
+; GET 04: +3 N, +4 the prompt (with orders); the operator edits the screen until
+; RETURN (K 0), CTRL-C / CTRL-X (1) or CLS (2). Returns +3 K, +4 N, +5 12h X Y and
+; the topmost changed field (N = 3: it is empty; N = 0: none).
+get:    ldx #SH_DAT
+        ldb ,x+
+        lbsr outstr
+        lbsr edit
+        sta EKEY
+        tsta
+        lbne getnone
+        lbsr curadr             ; RETURN: the cursor's field counts as changed
+        lda CBSZ,x
+        ora #40h
+        sta CBSZ,x
+        lda CX                  ; and the cursor goes below it
+        ldb CY
+        lbsr fend
+        stb CY
+        clr CX
+        lbsr o_lf
+; GETC 05: the next changed field, as GET
+getc:   lda EKEY
+        sta SH_DAT
+        lbsr findmod
+        lbcs getnone
+        ldx #getn
+        stx XFFN
+        clr XLV
+        ldx #SH_DAT+2
+        ldb #123
+        lbra sendout
+getnone:
+        lda EKEY
+        sta SH_DAT
+        clr SH_DAT+1
+        lda SH_STAT
+        anda #7Fh
+        sta SH_STAT
+        rts
+
+; The topmost field with a changed cell: its M bits cleared; XST = its first
+; cell, XST+4 the next to send, GX1 its last cell that is not NUL (GY1 = 0: all
+; NUL). Carry set if there is none.
+findmod:
+        ldd #0
+.l:     cmpb LASTR
+        bhi .none
+        lbsr caddr
+        pshs a
+        lda CBSZ,x
+        bita #40h
+        puls a
+        bne .got
+        lbsr cellnext
+        bra .l
+.none:  orcc #01h
+        rts
+.got:   lbsr fstart
+        std XST
+        std XST+4
+        lbsr fend
+        std XST+2
+        clr GY1
+        ldd XST
+.c:     lbsr caddr
+        pshs a
+        lda CBSZ,x
+        anda #0BFh
+        sta CBSZ,x
+        tst ,x
+        puls a
+        beq .nul
+        std GX1
+        inc GY1
+.nul:   cmpd XST+2
+        beq .done
+        lbsr cellnext
+        bra .c
+.done:  clr EDMOD
+        andcc #0FEh
+        rts
+
+; GET's data: 12h, X, Y, then the field's characters (NULs inside as spaces)
+getn:   lda EDMOD
+        cmpa #3
+        bhs .ch
+        inc EDMOD
+        tsta
+        bne .n1
+        lda #12h
+        bra .ok
+.n1:    deca
+        bne .n2
+        lda XST
+        bra .ok
+.n2:    lda XST+1
+        bra .ok
+.ch:    tst GY1
+        beq .end
+        ldd XST+4
+        cmpd GX1
+        bne .more
+        clr GY1
+.more:  lbsr caddr
+        lbsr cellnext
+        std XST+4
+        lda ,x
+        bne .ok
+        lda #' '
+.ok:    andcc #0FEh
+        rts
+.end:   orcc #01h
+        rts
+
+; The operator's editing; A = the end key (0 RETURN, 1 CTRL-C / CTRL-X, 2 CLS)
+edit:   clr INSMD
+        sta INSLED
+.loop:  lbsr curon
+        clr BLINK
+.wk:    tst ABORT
+        bne .abort
+        lbsr keyget
+        bcc .key
+        lbsr idle
+        bra .wk
+.abort: lda #1
+        bra .end
+.key:   lbsr curoff
+        cmpb #0Dh
+        bne .k1
+        clra
+        bra .end
+.k1:    cmpb #03h
+        beq .cancel
+        cmpb #18h
+        bne .k2
+.cancel:
+        lda #1
+        bra .end
+.k2:    cmpb #0Ch
+        bne .k3
+        lbsr o_ea
+        lda #2
+.end:   pshs a
+        lbsr curoff
+        clr INSMD
+        sta INSLED
+        puls a,pc
+.k3:    pshs b                  ; the other keys
+        ldx #edkeys
+.kf:    lda ,x
+        beq .type
+        cmpa ,s
+        beq .kgo
+        leax 3,x
+        bra .kf
+.kgo:   puls b
+        jsr [1,x]
+        lbsr setcad
+        bra .loop
+.type:  puls b
+        cmpb #20h
+        blo .loop
+        lbsr typech
+        lbsr setcad
+        bra .loop
+
+edkeys: fcb 1Ch
+        fdb o_rt
+        fcb 1Dh
+        fdb o_lt
+        fcb 1Eh
+        fdb o_up
+        fcb 1Fh
+        fdb o_dn
+        fcb 0Bh
+        fdb o_home
+        fcb 12h
+        fdb ed_ins
+        fcb 7Fh
+        fdb ed_del
+        fcb 08h
+        fdb ed_bs
+        fcb 05h
+        fdb ed_el
+        fcb 09h
+        fdb ed_tab
+        fcb 11h
+        fdb ed_dup
+        fcb 06h
+        fdb ed_nword
+        fcb 02h
+        fdb ed_pword
+        fcb 1Ah
+        fdb ed_nfield
+        fcb 19h
+        fdb ed_pfield
+        fcb 0
+
+; Type B at the cursor (insert mode: the field's text moves right to a NUL).
+typech: lbsr curadr
+        lda CBSZ,x
+        bita #10h
+        beq .open
+        lda BEEP                ; protected
+        rts
+.open:  tst INSMD
+        beq .wr
+        pshs b
+        lda CX
+        ldb CY
+        lbsr fend
+        std TMP
+        lda CX
+        ldb CY
+.s:     pshs d
+        lbsr caddr
+        tst ,x
+        puls d
+        beq .found
+        cmpd TMP
+        beq .none
+        lbsr cellnext
+        bra .s
+.none:  puls b
+        lda BEEP
+        rts
+.found: std TMP+2               ; the NUL: cells move right into it
+.sh:    ldd TMP+2
+        cmpa CX
+        bne .mv
+        cmpb CY
+        beq .ins
+.mv:    pshs d
+        lbsr caddr
+        tfr x,y
+        lbsr cellprev
+        std TMP+2
+        lbsr caddr
+        lda ,x
+        sta ,y
+        lda CBSZ,y
+        ora #40h
+        sta CBSZ,y
+        puls d
+        lbsr drawcell
+        bra .sh
+.ins:   puls b
+.wr:    lbsr curadr
+        stb ,x
+        lda CBSZ,x
+        anda #90h               ; the field start and protection stay
+        ora #40h                ; changed
+        pshs a
+        lda CCOL
+        anda #0Fh
+        ora ,s+
+        sta CBSZ,x
+        lda CX
+        ldb CY
+        lbsr drawcell
+        lbra advance
+
+ed_ins: com INSMD
+        beq .off
+        lda INSLED
+        rts
+.off:   sta INSLED
+        rts
+
+; DEL: the field's text from the cursor to a NUL moves left one
+ed_del: lda CX
+        ldb CY
+        lbsr fend
+        std TMP
+        lda CX
+        ldb CY
+.l:     std TMP+2
+        cmpd TMP
+        beq .last
+        lbsr cellnext
+        pshs d
+        lbsr caddr
+        ldb ,x                  ; the next character comes here
+        stb TMP+4
+        ldd TMP+2
+        lbsr caddr
+        ldb TMP+4
+        stb ,x
+        lda CBSZ,x
+        ora #40h
+        sta CBSZ,x
+        ldd TMP+2
+        lbsr drawcell
+        puls d
+        tst TMP+4
+        bne .l                  ; up to a NUL
+        rts
+.last:  lbsr caddr
+        clr ,x
+        lda CBSZ,x
+        ora #40h
+        sta CBSZ,x
+        ldd TMP+2
+        lbsr drawcell
+        rts
+
+; BS: back one (not over a field start) and delete
+ed_bs:  lbsr curadr
+        tst CBSZ,x
+        bmi .r
+        lda CX
+        bne .back
+        lda CY
+        cmpa AREAT
+        bls .r
+.back:  lda CX
+        ldb CY
+        lbsr cellprev
+        sta CX
+        stb CY
+        lbra ed_del
+.r:     rts
+
+ed_el:  ldb #40h
+        lbra eraseto
+
+; TAB: spaces to the next tab stop
+ed_tab: lda CFLG
+        bita #04h
+        beq .r
+.l:     ldb #' '
+        lbsr typech
+        lda CX
+        beq .r
+        lbsr istab
+        beq .l
+.r:     rts
+
+; DUP: the line above, from the cursor to the next tab stop
+ed_dup: lda CY
+        cmpa AREAT
+        bls .r
+.l:     lda CX
+        ldb CY
+        decb
+        lbsr caddr
+        ldb ,x
+        bne .t
+        ldb #' '
+.t:     lbsr typech
+        lda CX
+        beq .r
+        lbsr istab
+        beq .l
+.r:     rts
+
+; the next / previous word (a run of characters other than space and NUL)
+ed_nword:
+.in:    lbsr edch
+        bls .out
+        lbsr edfwd
+        bcc .in
+        rts
+.out:   lbsr edch
+        bhi .r
+        lbsr edfwd
+        bcc .out
+.r:     rts
+ed_pword:
+        lbsr edback
+        bcs .r
+.sp:    lbsr edch
+        bhi .in
+        lbsr edback
+        bcc .sp
+        rts
+.in:    lda CX
+        ldb CY
+        lbsr cellprev
+        cmpb AREAT
+        blt .r
+        lbsr caddr
+        lda ,x
+        cmpa #' '
+        bls .r
+        lbsr edback
+        bcc .in
+.r:     rts
+; the character under the cursor compared with a space
+edch:   lbsr curadr
+        lda ,x
+        cmpa #' '
+        rts
+; the cursor forward / back in its area; carry set at the end
+edfwd:  lda CX
+        ldb CY
+        lbsr cellnext
+        cmpb AREAB
+        bhi .end
+        sta CX
+        stb CY
+        andcc #0FEh
+        rts
+.end:   orcc #01h
+        rts
+edback: lda CX
+        ldb CY
+        lbsr cellprev
+        cmpb AREAT
+        blt .end
+        sta CX
+        stb CY
+        andcc #0FEh
+        rts
+.end:   orcc #01h
+        rts
+
+; the next field's start (from the end: the top of the area)
+ed_nfield:
+        lda CX
+        ldb CY
+        lbsr fend
+        lbsr cellnext
+        cmpb AREAB
+        bls .s
+        clra
+        ldb AREAT
+.s:     sta CX
+        stb CY
+        rts
+; the previous field's start
+ed_pfield:
+        lda CX
+        ldb CY
+        lbsr fstart
+        cmpa CX
+        bne .s
+        cmpb CY
+        bne .s
+        lbsr cellprev
+        cmpb AREAT
+        bge .f
+        lda NCOL
+        deca
+        ldb AREAB
+.f:     lbsr fstart
+.s:     sta CX
+        stb CY
+        rts
+
+; Wait for a key (any but BREAK and the PF keys); it is taken.
+waitkey:
+        pshs d
+.w:     tst ABORT
+        bne .r
+        lbsr keyget
+        bcc .r
+        lbsr idle
+        bra .w
+.r:     puls d,pc

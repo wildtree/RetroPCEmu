@@ -1,0 +1,1301 @@
+; F-BASIC: start, command level, program text, statement loop, errors
+; (included by fbasic30.asm).
+;
+; The program text (from TXTTAB): each line is the address of the next (2), its
+; number (2), the tokens and characters, and 0; a link of 0 ends it and VARTAB
+; points after that. Numbers are kept as their characters. Then the simple
+; variables (VARTAB-ARYTAB) and the arrays (ARYTAB-ARYEND). The CPU stack grows
+; down from TOPSTK (= STRBOT) and holds the FOR / GOSUB / WHILE frames between
+; statements; the strings are allocated downward from MEMTOP to STRBOT.
+
+STRDEF  equ 300             ; string space after a cold start
+
+; ---------------------------------------------------------------- cold / hot start
+        org auto
+; A = 0: ROM mode. Else the disk BASIC (in RAM) starts it: X = its routine that
+; joins in (DSKVEC, the tables at DSKSTN.., DEFDEV, MAXFN, MAXDRV, MEMTOP /
+; USRTOP lowered), called once the screen is set and before the memory is laid
+; out.
+cold:   orcc #50h
+        lds #0FC7Fh
+        tfr x,y
+        tfr a,b
+        clra
+        tfr a,dp
+        ldx #0011h              ; the work area
+.cl:    clr ,x+
+        cmpx #TEXT
+        blo .cl
+        pshs b,y
+        lbsr setvec
+        lda #02h
+        sta DEFDEV
+        lda #0Dh
+        sta LPCR
+        ldd #0FFFFh
+        std UNLIST
+        std CURLIN
+        ldd #7FFFh
+        std MEMTOP
+        std USRTOP
+        ldd #TEXT
+        std TXTTAB
+        lda #16
+        sta MAXFN
+        lda #3
+        sta MAXDRV
+        lda #23h
+        sta CONCTL
+        ldd #12345
+        std RNDSEED
+        std RNDSEED+2
+        lbsr scrini
+        puls b,y
+        tstb
+        beq .rom
+        jsr ,y                  ; the disk BASIC joins in
+.rom:   ldd #STRDEF
+        lbsr setstr
+        lbsr newprg
+        ldx #msgbnr-1
+        lbsr strout1
+        ldd DSKVEC
+        beq .nd
+        ldx #msgdsk-1
+        lbsr strout1
+.nd:    lbsr crdo
+        ldx #msgcpr-1
+        lbsr strout1
+        ldd TOPSTK              ; the bytes free
+        subd VARTAB
+        subd #100h
+        lbsr outdec
+        ldx #msgfre-1
+        lbsr strout1
+        lbra ready
+msgbnr: fcc "Fake-BASIC Version 3.0"
+        fcb 0
+msgdsk: fcc " (Disk)"
+        fcb 0
+msgcpr: fcc "Copyright (c) 2026 WILDTREE/CLAUDE"
+        fcb 0Dh, 0
+msgfre: fcc " Bytes Free"
+        fcb 0Dh, 0Dh, 0
+
+; hot start: the program stays
+hot:    orcc #50h
+        lds #0FC7Fh
+        clra
+        tfr a,dp
+        lbsr setvec
+        clr OUTCNT
+        clr AUTOF
+        lbsr scrini
+        lbra ready
+
+; The interrupt vectors through the RAM jumps, the BIOS jump, the hooks
+setvec: ldx #0FFF2h             ; SWI3 SWI2 FIRQ IRQ SWI NMI
+        ldd #VSWI3
+        std ,x++
+        ldd #VSWI2
+        std ,x++
+        ldd #VFIRQ
+        std ,x++
+        ldd #VIRQ
+        std ,x++
+        ldd #VSWI
+        std ,x++
+        ldd #VNMI
+        std ,x++
+        lda #3Bh                ; RTI
+        sta VSWI3
+        sta VSWI2
+        sta VSWI
+        sta VNMI
+        lda #7Eh                ; JMP
+        sta VIRQ
+        sta VFIRQ
+        sta BIOSJ
+        ldd #0D2FCh
+        std VIRQ+1
+        ldd #0C953h
+        std VFIRQ+1
+        ldd #0F17Dh
+        std BIOSJ+1
+        ldx #022Dh              ; the hooks: RTS
+        lda #39h
+.h:     sta ,x+
+        cmpx #02A2h
+        blo .h
+        sta HTIMER
+        sta HKEY
+        ldd #fcerr
+        std EXECAD
+        ldx #USRAD
+.u:     std ,x++
+        cmpx #USRAD+20
+        blo .u
+        clr CASIN               ; no IRQ
+        clr CASOSH
+        clr CASOUT
+        rts
+
+; ---------------------------------------------------------------- command level
+        org auto
+; "Ready" and the command level
+ready:  ldx TOPSTK                ; (the program's frames stay for CONT)
+        ldd OLDTXT
+        beq .s
+        ldx OLDSTK
+.s:     tfr x,s
+        ldd #0FFFFh
+        std CURLIN
+        clr INERR
+        lbsr motrof
+        lbsr fdrop0             ; (an aborted LOAD / SAVE)
+        lbsr crdo2
+        ldx #msgrdy-1
+        lbsr strout1
+mainlp: ldx TOPSTK
+        ldd OLDTXT
+        beq .s
+        ldx OLDSTK
+.s:     tfr x,s
+        sts STKSAV
+        ldd #0FFFFh
+        std CURLIN
+        ldx #TEMPST
+        stx TEMPPT
+        clr INPDEV
+        tst AUTOF
+        beq .in
+        ldd AUTOLN              ; AUTO: the number first
+        lbsr outdec
+        lda #' '
+        lbsr scrout
+.in:    clrb                    ; no prompt
+        lbsr getln
+        tsta
+        beq .ok
+        clr AUTOF               ; CTRL-C / BREAK / CLS
+        cmpa #2
+        beq mainlp
+        lda #0Dh
+        lbsr scrout
+        bra mainlp
+.ok:    lbsr getdrop
+        ldx #LBUF               ; trailing spaces off
+.e:     tst ,x+
+        bne .e
+        leax -1,x
+.t:     cmpx #LBUF
+        beq .te
+        lda ,-x
+        cmpa #' '
+        beq .t
+        leax 1,x
+.te:    clr ,x
+        ldx #LBUF
+.sp:    lda ,x
+        cmpa #' '
+        bne .ns
+        leax 1,x
+        bra .sp
+.ns:    tsta
+        beq mainlp
+        lbsr isdigit
+        bcs .direct
+        lbsr linum              ; a program line
+        std TMP3
+.sp2:   lda ,x                  ; the spaces after the number are not kept
+        cmpa #' '
+        bne .tx
+        leax 1,x
+        bra .sp2
+.tx:    tst AUTOF
+        beq .tk
+        tst ,x                  ; AUTO: just the number changes nothing
+        beq .adv
+.tk:    ldu #KBUF
+        lbsr crunch
+        ldd TMP3
+        lbsr inslin
+.adv:   tst AUTOF
+        lbeq mainlp
+        ldd TMP3
+        addd AUTOST
+        bcs .aoff
+        std AUTOLN
+        lbra mainlp
+.aoff:  clr AUTOF
+        lbra mainlp
+.direct:
+        ldu #KBUF
+        lbsr crunch
+        ldx #KBUF
+        stx TP
+        lbra exec
+msgrdy: fcc "Ready"
+        fcb 0Dh, 0
+
+; The decimal number at X -> D (0-65529), X after it; Syntax Error if bigger
+linum:  clra
+        clrb
+.l:     pshs d
+        ldb ,x
+        subb #'0'
+        blo .end
+        cmpb #9
+        bhi .end
+        leax 1,x
+        stb TMP5
+        puls d
+        lslb                    ; D * 10 + the digit
+        rola
+        bcs .big
+        pshs d
+        lslb
+        rola
+        bcs .big
+        lslb
+        rola
+        bcs .big
+        addd ,s++
+        bcs .big
+        addb TMP5
+        adca #0
+        bcs .big
+        cmpd #65529
+        bhi .big
+        bra .l
+.end:   puls d,pc
+.big:   lbra snerr
+
+; ---------------------------------------------------------------- tokenizer
+        org auto
+; The line at X -> tokens at U (0 at the end). U after the 0.
+crunch: clr LISTQ               ; 1: in DATA
+.lp:    lda ,x
+        lbeq .end
+        cmpa #'"'
+        lbeq .str
+        tst LISTQ
+        lbne .data
+        cmpa #' '
+        lbeq .cp
+        cmpa #'?'
+        bne .n1
+        lda #TK_PRINT
+        leax 1,x
+        lbra .tok
+.n1:    cmpa #27h
+        bne .n2
+        lda #TK_REM2
+        leax 1,x
+        lbra .tok
+.n2:    cmpa #'&'
+        lbeq .amp
+        cmpa #'.'
+        bne .n3
+        ldb 1,x
+        cmpb #'0'
+        lblo .cp
+        cmpb #'9'
+        lbhi .cp
+        lbra .num
+.n3:    lbsr isdigit
+        lbcc .num
+        lbsr upcase
+        lbsr isalpha
+        lbcc .word
+        ldy #.ops               ; + - * / ^ > = < and the yen sign
+        ldb #TK_PLUS
+.o:     tst ,y
+        lbeq .cp
+        cmpa ,y+
+        beq .op
+        incb
+        cmpb #TK_AND
+        bne .o2
+        ldb #TK_IDIV
+.o2:    bra .o
+.op:    tfr b,a
+        leax 1,x
+        lbra .tok
+.ops:   fcc "+-*/^"
+        fcb 5Ch
+        fcc ">=<"
+        fcb 0
+        ; a word: the abbreviations, the statements, the functions, else a name
+.word:  ldy #abbrev
+.ab:    tst ,y
+        beq .kw
+        pshs x
+.abc:   lda ,x+
+        lbsr upcase
+        ldb ,y+
+        bmi .abl
+        pshs b
+        cmpa ,s+
+        beq .abc
+.abn:   tst ,y+                 ; to the next entry
+        bpl .abn
+        lda ,y+
+        cmpa #87h
+        bne .abn2
+        leay 1,y
+.abn2:  puls x
+        bra .ab
+.abl:   andb #7Fh
+        pshs b
+        cmpa ,s+
+        bne .abn3
+        leas 2,s                ; matched
+        lda ,y+
+        sta ,u+
+        cmpa #87h
+        bne .lp2
+        lda ,y
+        sta ,u+
+.lp2:   lbra .lp
+.abn3:  lda ,y+
+        cmpa #87h
+        bne .abn4
+        leay 1,y
+.abn4:  puls x
+        bra .ab
+.kw:    ldy #stwords
+        lda #80h
+        lbsr .find
+        bcc .tok
+        ldy #fnwords
+        lda #80h
+        lbsr .find
+        bcc .fnt
+        tst DSKSTN              ; DISK mode: the disk BASIC's words too
+        beq .name
+        ldy DSKSTW
+        lda #TK_DSK1
+        lbsr .find
+        bcc .tok
+        ldy DSKFNW
+        lda #FN_DSK1
+        lbsr .find
+        bcs .name
+.fnt:   ldb #TK_FUNC
+        stb ,u+
+        sta ,u+
+        lbra .lp
+.name:  lda ,x                  ; letters and digits
+        lbsr upcase
+        lbsr isalpha
+        bcc .nc
+        lbsr isdigit
+        lbcs .lp
+.nc:    sta ,u+
+        leax 1,x
+        bra .name
+.tok:   sta ,u+
+        cmpa #TK_REM
+        beq .rest
+        cmpa #TK_REM2
+        beq .rest
+        cmpa #TK_DATA
+        lbne .lp
+        inc LISTQ
+        lbra .lp
+.rest:  lda ,x+                 ; REM: the rest as it is
+        sta ,u+
+        bne .rest
+        rts
+.data:  cmpa #':'
+        bne .cp
+        clr LISTQ
+.cp:    sta ,u+
+        leax 1,x
+        lbra .lp
+.str:   sta ,u+                 ; a string: to the closing quote
+        leax 1,x
+.s:     lda ,x
+        beq .end
+        sta ,u+
+        leax 1,x
+        cmpa #'"'
+        bne .s
+        lbra .lp
+.end:   clr ,u+
+        rts
+.amp:   sta ,u+                 ; &H.. / &O.. / &..
+        leax 1,x
+        lda ,x
+        lbsr upcase
+        cmpa #'H'
+        beq .a1
+        cmpa #'O'
+        bne .a2
+.a1:    sta ,u+
+        leax 1,x
+.a2:    lda ,x
+        lbsr upcase
+        lbsr isdigit
+        bcc .a3
+        cmpa #'A'
+        lblo .lp
+        cmpa #'F'
+        lbhi .lp
+.a3:    sta ,u+
+        leax 1,x
+        bra .a2
+        ; a number: digits, ".", an exponent, a type character
+.num:   lda ,x
+        cmpa #'.'
+        beq .nd
+        lbsr isdigit
+        bcs .ne
+.nd:    sta ,u+
+        leax 1,x
+        bra .num
+.ne:    lbsr upcase
+        cmpa #'E'
+        beq .ex
+        cmpa #'D'
+        bne .nt
+.ex:    ldb 1,x                 ; only with a digit or a sign after it
+        cmpb #'+'
+        beq .ex2
+        cmpb #'-'
+        beq .ex2
+        cmpb #'0'
+        blo .nt
+        cmpb #'9'
+        bhi .nt
+.ex2:   sta ,u+
+        stb ,u+
+        leax 2,x
+.ed:    lda ,x
+        lbsr isdigit
+        bcs .nt
+        sta ,u+
+        leax 1,x
+        bra .ed
+.nt:    lda ,x
+        cmpa #'%'
+        beq .nt2
+        cmpa #'!'
+        beq .nt2
+        cmpa #'#'
+        lbne .lp
+.nt2:   sta ,u+
+        leax 1,x
+        lbra .lp
+
+; Look the word at X up in the table at Y (A = its first token): carry clear and
+; A = the token, X after the word; carry set if none matches.
+.find:  tst ,y
+        beq .nf
+        pshs x
+.fc:    ldb ,x+
+        exg a,b
+        lbsr upcase
+        exg a,b
+        pshs b
+        ldb ,y+
+        bmi .fl
+        cmpb ,s+
+        beq .fc
+.fn:    tst ,y+
+        bpl .fn
+.fn2:   puls x
+        inca
+        bra .find
+.fl:    andb #7Fh
+        cmpb ,s+
+        bne .fn2
+        leas 2,s
+        andcc #0FEh
+        rts
+.nf:    orcc #01h
+        rts
+
+; ---------------------------------------------------------------- program text
+        org auto
+; Find line D (8F1Eh): carry set and X = the line, or carry clear and X = the
+; first line after it (or the end).
+fndlin: std TMP1
+        ldx TXTTAB
+.l:     ldd ,x
+        beq .no
+        ldd 2,x
+        cmpd TMP1
+        beq .yes
+        bhi .no
+        ldx ,x
+        bra .l
+.yes:   orcc #01h
+        rts
+.no:    andcc #0FEh
+        rts
+
+; The link pointers from TXTTAB (C730h); VARTAB after the end
+relink: pshs d,x,u
+        ldx TXTTAB
+.l:     ldd ,x
+        beq .end
+        leau 4,x
+.s:     tst ,u+
+        bne .s
+        stu ,x
+        tfr u,x
+        bra .l
+.end:   leax 2,x
+        stx VARTAB
+        puls d,x,u,pc
+
+; Move D bytes from X to U (either way). D, X, U lost.
+bmove:  std TMP4
+        beq .r
+        pshs x
+        cmpu ,s++
+        bhi .up
+.dn:    lda ,x+
+        sta ,u+
+        ldd TMP4
+        subd #1
+        std TMP4
+        bne .dn
+.r:     rts
+.up:    ldd TMP4                ; from the top
+        leax d,x
+        leau d,u
+.u:     lda ,-x
+        sta ,-u
+        ldd TMP4
+        subd #1
+        std TMP4
+        bne .u
+        rts
+
+; Put line D (the tokens at KBUF) in the program, or delete it if there are none;
+; the variables are cleared (inslnx: they are not, and the stack stays)
+inslin: bsr inslnx
+        lbra clrvar
+inslnx: std TMP3
+        lbsr fndlin
+        bcc .new
+        pshs x                  ; delete the old one
+        ldd VARTAB
+        subd ,x
+        ldu ,s
+        ldx ,x
+        lbsr bmove
+        puls x
+        lbsr relink
+.new:   tst KBUF
+        beq .done
+        ldu #KBUF               ; the size: 4 + the tokens and the 0
+.len:   tst ,u+
+        bne .len
+        tfr u,d
+        subd #KBUF-4
+        std TMP2
+        addd VARTAB
+        lbsr chkmem
+        pshs x
+        ldd VARTAB              ; open the gap
+        subd ,s
+        ldu ,s
+        ldx ,s
+        pshs d
+        ldd TMP2
+        leau d,u
+        puls d
+        lbsr bmove
+        puls u
+        stu ,u                  ; a link that is not 0
+        ldd TMP3
+        std 2,u
+        leau 4,u
+        ldx #KBUF
+.c:     lda ,x+
+        sta ,u+
+        bne .c
+.done:  lbra relink
+
+; Out of Memory unless D (an address the variables or arrays reach) leaves room
+; for the stack. All registers kept.
+chkmem: pshs d
+        addd #100h
+        bcs .om
+        pshs d
+        tfr s,d
+        subd #40h
+        cmpd ,s++
+        bls .om
+        puls d,pc
+.om:    lbra omerr
+
+; ---------------------------------------------------------------- clearing
+        org auto
+; NEW (8F39h; 8F38h closes the files too)
+newent: tsta
+        beq newprg
+        lbsr fclose
+newprg: ldx TXTTAB
+        clr -1,x
+        clr ,x
+        clr 1,x
+        leax 2,x
+        stx VARTAB
+        clr AUTOF
+        clr TRACE
+        clr PROTECT
+        ldd #0FFFFh
+        std UNLIST
+; The variables, arrays and strings cleared, the DATA pointer and the stack reset
+; (8F4Bh: the pointers for RUN). The return address is kept.
+runptr:
+clrvar: puls y
+        ldd VARTAB
+        std ARYTAB
+        std ARYEND
+        ldd MEMTOP
+        std FRETOP
+        ldx #TEMPST
+        stx TEMPPT
+        ldx #DEFTBL
+        lda #4
+.d:     sta ,x+
+        cmpx #DEFTBL+26
+        blo .d
+        clra
+        clrb
+        std ONERR
+        std OLDTXT
+        std DATLIN
+        sta INERR
+        ldd TXTTAB
+        subd #1
+        std DATPTR
+        lds TOPSTK
+        jmp ,y
+
+; The string space: D bytes below MEMTOP (Out of Memory if the program does not
+; leave room). The stack is reset; the return address is kept.
+setstr: puls y
+        pshs d
+        ldd MEMTOP
+        subd ,s++
+        bcs .om
+        addd #1
+        pshs d
+        ldd VARTAB
+        addd #200h
+        cmpd ,s
+        puls d
+        bhi .om
+        std STRBOT
+        std TOPSTK
+        ldd MEMTOP
+        std FRETOP
+        lds TOPSTK
+        jmp ,y
+.om:    lbra omerr
+
+; ---------------------------------------------------------------- the statement loop
+        org auto
+; After a statement: ":" (the next), ELSE or ' (run as statements), 0 (the next
+; line), anything else is a Syntax Error. BREAK and the screen output are looked
+; at here.
+nxtstt: lda FIRQST
+        bita #02h
+        lbeq brk
+        tst OUTCNT
+        beq .o
+        lbsr outfl
+.o:     lbsr chrgot
+        cmpa #':'
+        lbeq nxtcol
+        cmpa #TK_ELSE
+        beq exec
+        cmpa #TK_REM2
+        beq exec
+        tsta
+        lbne snerr
+        ldd CURLIN              ; the end of a line
+        cmpd #0FFFFh
+        lbeq ready
+        ldx TP
+        ldd 1,x
+        lbeq endprg
+        leax 1,x
+golin:  ldd 2,x                 ; run line X from its start
+        std CURLIN
+        leax 4,x
+        stx TP
+        tst TRACE
+        beq exec
+        lda #'['
+        lbsr scrout
+        ldd CURLIN
+        lbsr outdec
+        lda #']'
+        lbsr scrout
+        bra exec
+nxtcol: ldx TP
+        leax 1,x
+        stx TP
+; Run the statement at TP
+exec:   sts STKSAV
+        ldx TP
+        stx STMADR
+        jsr HSTMT
+        lbsr chrgot
+        tsta
+        bmi .tok
+        lbeq nxtstt
+        cmpa #':'
+        lbeq nxtstt
+        lbsr isalpha
+        lbcc let
+        lbra snerr
+.tok:   cmpa #TK_FUNC
+        beq .fn
+        cmpa #TK_LAST
+        lbhi snerr
+        cmpa #TK_DSK1
+        blo .rt
+        cmpa #TK_DSK9
+        bls .dsk
+.rt:    suba #80h
+        tfr a,b
+        clra
+        lslb
+        rola
+        ldx #sttab
+        ldx d,x
+.go:    pshs x
+        lbra chrget             ; to the statement with the next character
+.fn:    ldx TP                  ; the functions that are statements too
+        ldb 1,x
+        stb TMP5
+        leax 1,x
+        stx TP
+        ldx #.fst
+.f:     lda ,x+
+        lbeq snerr
+        cmpa TMP5
+        beq .ff
+        leax 2,x
+        bra .f
+.ff:    ldx ,x
+        bra .go
+.dsk:   ldb DSKSTN              ; the disk BASIC's (Syntax Error in ROM mode)
+        lbeq snerr
+        suba #TK_DSK1
+        lsla
+        ldx DSKSTJ
+        ldx a,x
+        bra .go
+.fst:   fcb FN_INPUT
+        fdb input
+        fcb FN_MID
+        fdb midst
+        fcb FN_TIME
+        fdb timest
+        fcb FN_DATE
+        fdb datest
+        fcb FN_SCREEN
+        fdb snerr
+        fcb FN_PEN
+        fdb snerr
+        fcb 0
+
+; The end of the program
+endprg: tst INERR
+        beq .e
+        ldb #19                 ; NO Resume
+        lbra error
+.e:     ldx TP
+        stx OLDTXT
+        ldd CURLIN
+        std OLDLIN
+        sts OLDSTK
+        lbsr fdrop0
+        lbra ready
+
+; BREAK while a program runs (8FE1h): "Break in n"
+brk:    lda FIRQST
+        bita #02h
+        beq brk
+brkent: sts OLDSTK
+        ldx TP
+        stx OLDTXT
+        ldd CURLIN
+        std OLDLIN
+        lbsr crdo2
+        ldx #msgbrk-1
+        lbsr strout1
+        lbsr inline
+        lbra ready
+msgbrk: fcc "Break"
+        fcb 0
+
+; " in n" when a program runs, then a new line
+inline: ldd CURLIN
+        cmpd #0FFFFh
+        beq .r
+        std DOTLN
+        ldx #msgin-1
+        lbsr strout1
+        ldd CURLIN
+        lbsr outdec
+.r:     lbra crdo
+msgin:  fcc " in "
+        fcb 0
+
+; ---------------------------------------------------------------- text scanning
+        org auto
+; TP + 1, then chrgot
+chrget: pshs x
+        ldx TP
+        leax 1,x
+        bra chrg2
+; A = the character at TP after the spaces (TP moves to it). Z set at the end of
+; a statement (0, ":", ELSE, '), carry set for a digit. X kept.
+chrgot: pshs x
+        ldx TP
+chrg2:  lda ,x
+        cmpa #' '
+        bne .ns
+        leax 1,x
+        bra chrg2
+.ns:    stx TP
+        cmpa #':'
+        beq .z
+        cmpa #TK_ELSE
+        beq .z
+        cmpa #TK_REM2
+        beq .z
+        cmpa #0
+        beq .z
+        cmpa #'0'
+        blo .nd
+        cmpa #':'               ; carry set for 0-9, Z clear
+        puls x,pc
+.nd:    andcc #0FAh
+.z:     puls x,pc
+
+; The character at TP must be B (Syntax Error), then chrget
+synchr: pshs b
+        bsr chrgot
+        cmpa ,s+
+        lbne snerr
+        bra chrget
+
+; Z set if the statement ends at TP
+chkend: lbsr chrgot
+        rts
+
+; After a statement: nothing more may follow (Syntax Error)
+endchk: lbsr chrgot
+        lbne snerr
+        rts
+
+; The line number at TP -> D, TP after it ("." is the last line listed or with an
+; error). Carry set if there is none.
+linget: lbsr chrgot
+        cmpa #'.'
+        bne .n
+        lbsr chrget
+        ldd DOTLN
+        andcc #0FEh
+        rts
+.n:     lbsr isdigit
+        bcs .no
+        ldx TP
+        lbsr linum
+        stx TP
+        pshs d
+        lbsr chrgot
+        puls d
+        andcc #0FEh
+        rts
+.no:    orcc #01h
+        rts
+
+; Carry clear if A is a letter (94FDh)
+isalpha:
+        cmpa #'A'
+        blo .no
+        cmpa #'Z'
+        bhi .no
+        andcc #0FEh
+        rts
+.no:    orcc #01h
+        rts
+
+; Carry clear if A is a digit (9506h)
+isdigit:
+        cmpa #'0'
+        blo .no
+        cmpa #'9'
+        bhi .no
+        andcc #0FEh
+        rts
+.no:    orcc #01h
+        rts
+
+; a-z -> A-Z (C495h)
+upcase: cmpa #'a'
+        blo .r
+        cmpa #'z'
+        bhi .r
+        suba #20h
+.r:     rts
+
+; Skip to the end of the statement (":" or 0, not in quotes): DATA, ELSE...
+datskp: ldx TP
+.l:     lda ,x
+        beq .e
+        cmpa #':'
+        beq .e
+        leax 1,x
+        cmpa #TK_FUNC
+        bne .q
+        leax 1,x
+        bra .l
+.q:     cmpa #'"'
+        bne .l
+.s:     lda ,x
+        beq .e
+        leax 1,x
+        cmpa #'"'
+        bne .s
+        bra .l
+.e:     stx TP
+        rts
+
+; Skip to the end of the line
+remskp: ldx TP
+.l:     tst ,x+
+        bne .l
+        leax -1,x
+        stx TP
+        rts
+
+; ---------------------------------------------------------------- output
+        org auto
+; Print X up to a 0
+strout0:
+        pshs a
+.l:     lda ,x+
+        beq .r
+        lbsr outchr
+        bra .l
+.r:     puls a,pc
+
+; Print from X+1 up to a 0 (9BDBh)
+strout1:
+        leax 1,x
+        bra strout0
+
+; Print B characters from X (9C16h)
+strout2:
+        tstb
+        beq .r
+.l:     lda ,x+
+        lbsr outchr
+        decb
+        bne .l
+.r:     rts
+
+; New line (9B50h)
+crdo:   pshs a
+        lda #0Dh
+        lbsr outchr
+        puls a,pc
+
+; New line unless at the start of one (9B47h)
+crdo2:  tst COLPOS
+        bne crdo
+        rts
+
+; D in hex (AC37h), A in hex (AC3Dh)
+hexd:   pshs b
+        bsr hexa
+        puls a
+hexa:   pshs a
+        lsra
+        lsra
+        lsra
+        lsra
+        bsr .d
+        puls a
+        anda #0Fh
+.d:     adda #'0'
+        cmpa #'9'
+        bls .o
+        adda #7
+.o:     lbra outchr
+
+; A character to the device of the I/O going on (D0BEh)
+outchr: tst INPDEV
+        lbne fputc
+        lbra scrout
+
+; A character from the device of the I/O going on (D072h)
+inchr:  tst INPDEV
+        lbne fgetc
+        lbra keyin
+
+; The machine code monitor: not in this ROM
+monitor:
+        lbra fcerr
+
+; ---------------------------------------------------------------- errors
+        org auto
+nferr:  ldb #1
+        bra error
+snerr:  ldb #2
+        bra error
+rgerr:  ldb #3
+        bra error
+oderr:  ldb #4
+        bra error
+fcerr:  ldb #5
+        bra error
+overfl: ldb #6
+        bra error
+omerr:  ldb #7
+        bra error
+ulerr:  ldb #8
+        bra error
+bserr:  ldb #9
+        bra error
+dderr:  ldb #10
+        bra error
+iderr:  ldb #12
+        bra error
+tmerr:  ldb #13
+        bra error
+oserr:  ldb #14
+        bra error
+lserr:  ldb #15
+        bra error
+sterr:  ldb #16
+        bra error
+cnerr:  ldb #17
+        bra error
+uferr:  ldb #18
+        bra error
+moerr:  ldb #22
+        bra error
+fnerr:  ldb #23
+        bra error
+wherr:  ldb #24
+        bra error
+wnerr:  ldb #25
+        bra error
+ioerr:  ldb #53
+        bra error
+
+; Error B (8DD1h): to the ON ERROR GOTO line, or the message and the command level
+error:  stb ERRNUM
+        lds STKSAV
+        lbsr motrof
+        ldx #TEMPST
+        stx TEMPPT
+        clr INPDEV
+        lbsr fdrop0             ; LOAD / SAVE's file goes
+        ldd CURLIN
+        std ERRLIN
+        ldd STMADR
+        std ERRTXT
+        ldd ONERR
+        beq .msg
+        tst INERR
+        bne .msg
+        ldd CURLIN
+        cmpd #0FFFFh
+        beq .msg
+        lda #0FFh
+        sta INERR
+        ldx ONERR
+        lbra golin
+.msg:   lds TOPSTK
+        clr AUTOF
+        clr INERR
+        clra
+        clrb
+        std OLDTXT
+        lbsr crdo2
+        ldb ERRNUM
+        bsr errmsg
+        lbsr inline
+        lbra ready
+
+; Print error B's message
+errmsg: cmpb #26
+        bls .lo
+        cmpb #50
+        blo .unp
+        cmpb #73
+        bhi .unp
+        subb #50-27
+        bra .lo
+.unp:   ldb #21
+.lo:    ldx #errtab
+        decb
+.f:     beq .p
+.s:     tst ,x+
+        bpl .s
+        decb
+        bra .f
+.p:     lda ,x+
+        pshs a
+        anda #7Fh
+        lbsr outchr
+        puls a
+        tsta
+        bpl .p
+        rts
+
+errtab: fcc "Next Without Fo","r"|80h
+        fcc "Syntax Erro","r"|80h
+        fcc "Return Without Gosu","b"|80h
+        fcc "Out of Dat","a"|80h
+        fcc "Illegal Function Cal","l"|80h
+        fcc "Overflo","w"|80h
+        fcc "Out of Memor","y"|80h
+        fcc "Undefined Line Numbe","r"|80h
+        fcc "Subscript Out of Rang","e"|80h
+        fcc "Duplicate Definitio","n"|80h
+        fcc "Division By Zer","o"|80h
+        fcc "Illegal Direc","t"|80h
+        fcc "Type Mismatc","h"|80h
+        fcc "Out of String Spac","e"|80h
+        fcc "String Too Lon","g"|80h
+        fcc "String Formula Too Comple","x"|80h
+        fcc "Can't Continu","e"|80h
+        fcc "Undefined User Functio","n"|80h
+        fcc "NO Resum","e"|80h
+        fcc "Resume Without Erro","r"|80h
+        fcc "Unprintable Erro","r"|80h
+        fcc "Missing Operan","d"|80h
+        fcc "For Without Nex","t"|80h
+        fcc "While Without Wen","d"|80h
+        fcc "Wend Without Whil","e"|80h
+        fcc "Bubble Ful","l"|80h
+        fcc "Bad File Numbe","r"|80h
+        fcc "Bad File Mod","e"|80h
+        fcc "File Already Ope","n"|80h
+        fcc "Device I/O Erro","r"|80h
+        fcc "Input Past En","d"|80h
+        fcc "Bad File Descripto","r"|80h
+        fcc "Direct Statement In Fil","e"|80h
+        fcc "File Not Ope","n"|80h
+        fcc "Bad Data In Fil","e"|80h
+        fcc "Device In Us","e"|80h
+        fcc "Device Unavailabl","e"|80h
+        fcc "Buffer Overflo","w"|80h
+        fcc "Protected Progra","m"|80h
+        fcc "File Not Foun","d"|80h
+        fcc "File Already Exist","s"|80h
+        fcc "Directory Ful","l"|80h
+        fcc "Too Many Open Disk File","s"|80h
+        fcc "Disk Ful","l"|80h
+        fcc "Field Overflo","w"|80h
+        fcc "String Not Fielde","d"|80h
+        fcc "Bad Record Numbe","r"|80h
+        fcc "Bad File Structur","e"|80h
+        fcc "Drive Not Read","y"|80h
+        fcc "Disk Write Protecte","d"|80h
+
+; ---------------------------------------------------------------- LIST
+        org auto
+; Print line X: its number, a space, the words
+listln: ldd 2,x
+        pshs x
+        lbsr outdec
+        lda #' '
+        lbsr outchr
+        puls x
+        leax 4,x
+        clr LISTQ               ; bit 0 quotes, bit 1 REM, bit 2 DATA
+.l:     lda ,x+
+        beq .end
+        ldb LISTQ
+        bitb #02h
+        bne .out
+        cmpa #'"'
+        bne .nq
+        eorb #01h
+        stb LISTQ
+        bra .out
+.nq:    bitb #01h
+        bne .out
+        bitb #04h
+        beq .t
+        cmpa #':'
+        bne .out
+        clr LISTQ
+        bra .out
+.t:     tsta
+        bpl .out
+        cmpa #TK_FUNC
+        beq .fn
+        cmpa #TK_REM
+        beq .rem
+        cmpa #TK_REM2
+        beq .rem
+        cmpa #TK_DATA
+        bne .w
+        ldb #04h
+        stb LISTQ
+        bra .w
+.rem:   ldb #02h
+        stb LISTQ
+.w:     ldy #stwords
+        tst DSKSTN
+        beq .wp
+        cmpa #TK_DSK1
+        blo .wp
+        cmpa #TK_DSK9
+        bhi .wp
+        ldy DSKSTW              ; the disk BASIC's word
+        suba #TK_DSK1-80h
+.wp:    bsr pword
+        bra .l
+.fn:    lda ,x+
+        beq .end
+        ldy #fnwords
+        tst DSKSTN
+        beq .wp
+        cmpa #FN_DSK1
+        blo .wp
+        cmpa #FN_DSK9
+        bhi .wp
+        ldy DSKFNW
+        suba #FN_DSK1-80h
+        bra .wp
+.out:   lbsr outchr
+        bra .l
+.end:   lbra crdo
+
+; Print the word for token A (80h-) from the table at Y
+pword:  pshs x
+        suba #80h
+.f:     tsta
+        beq .p
+.s:     tst ,y+
+        bpl .s
+        deca
+        bra .f
+.p:     lda ,y+
+        pshs a
+        anda #7Fh
+        lbsr outchr
+        puls a
+        tsta
+        bpl .p
+        puls x,pc

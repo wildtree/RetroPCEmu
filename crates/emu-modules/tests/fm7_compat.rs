@@ -1,0 +1,936 @@
+//! The FM-7-COMPAT machine and its built-in replacement ROMs (machines/roms/fm7):
+//! they need no ROM files, so these always run.
+
+use emu_modules::emu_core::{self, key_code, FileSystem, Machine, MediaCmd, StdFs, MS, SEC};
+use std::path::PathBuf;
+
+/// The stock files from the source tree, the ROMs from the built-in set only.
+struct BuiltinRoms(StdFs);
+
+impl FileSystem for BuiltinRoms {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.read(path)
+    }
+    fn read_rom(&self, _machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        emu_modules::builtin_file(&format!("{}/{}", rom_dir, file)).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not built in", file))
+    }
+}
+
+fn machine() -> Machine {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fs = BuiltinRoms(StdFs::new(root.join("machines")));
+    let mut m = emu_core::build("fm7_compat.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    m.reset();
+    m
+}
+
+/// A D88 image of a 2D disk with only track 0 side 0: 16 sectors of 256 bytes,
+/// sector 1 holding `boot`.
+fn boot_disk(boot: &[u8]) -> Vec<u8> {
+    disk(&[(1, boot)])
+}
+
+/// A D88 image of a 2D disk with only track 0 side 0: 16 sectors of 256 bytes,
+/// with the data given for some of them.
+fn disk(sectors: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut tr = vec![];
+    for r in 1..=16u8 {
+        let mut h = [0u8; 16];
+        h[2] = r;
+        h[3] = 1;
+        h[4..6].copy_from_slice(&16u16.to_le_bytes());
+        h[0x0E..0x10].copy_from_slice(&256u16.to_le_bytes());
+        tr.extend_from_slice(&h);
+        let mut data = vec![0u8; 256];
+        if let Some((_, d)) = sectors.iter().find(|(n, _)| *n == r) {
+            data[..d.len()].copy_from_slice(d);
+        }
+        tr.extend_from_slice(&data);
+    }
+    let mut out = vec![0u8; 0x2B0];
+    out[0x20..0x24].copy_from_slice(&0x2B0u32.to_le_bytes());
+    out.extend_from_slice(&tr);
+    let size = out.len() as u32;
+    out[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// The boot sector: LDA #$5A / STA $2000 / BRA *
+const BOOT: &[u8] = &[0x86, 0x5A, 0xB7, 0x20, 0x00, 0x20, 0xFE];
+
+fn pc(m: &Machine) -> u32 {
+    m.cpu_view(0).unwrap().pc
+}
+
+#[test]
+fn the_roms_are_built_in() {
+    for f in ["boot_bas.rom", "boot_dos.rom"] {
+        let d = emu_modules::builtin_file(&format!("roms/fm7/{}", f)).unwrap();
+        assert_eq!(d.len(), 512, "{}", f);
+        // the reset vector points into the ROM
+        assert_eq!(&d[0x1FE..], &[0xFE, 0x00], "{}", f);
+    }
+    // the ROM files fm7_roms writes: the sizes fm7.toml expects
+    let sizes: Vec<_> = emu_modules::fm7_compat_roms().iter().map(|(f, d)| (*f, d.len())).collect();
+    assert_eq!(
+        sizes,
+        [("boot_bas.rom", 512), ("boot_dos.rom", 512), ("fbasic30.rom", 31744), ("subsys_c.rom", 10240), ("KANJI.ROM", 131072)]
+    );
+}
+
+/// The kanji ROM card through FD20h-FD23h: the 12-bit character number of the
+/// system specification's code table, then the 4-bit row.
+#[test]
+fn the_kanji_rom_is_in_the_documented_layout() {
+    let mut m = machine();
+    m.run_for(10 * MS);
+    let mut glyph = |n: u16| -> Vec<u16> {
+        (0..16)
+            .map(|r| {
+                let a = n << 4 | r;
+                m.mem_write("main", 0xFD20, (a >> 8) as u8).unwrap();
+                m.mem_write("main", 0xFD21, a as u8).unwrap();
+                u16::from_be_bytes([m.mem_read("main", 0xFD22).unwrap(), m.mem_read("main", 0xFD23).unwrap()])
+            })
+            .collect()
+    };
+    let dots = |g: &[u16]| g.iter().map(|r| r.count_ones()).sum::<u32>();
+    // number 0 is the space; row 0 holds nothing else. JIS 2122h (an ideographic
+    // comma: a few dots) is row 1, column 2
+    assert!((0..32).all(|n| dots(&glyph(n)) == 0));
+    assert!((1..20).contains(&dots(&glyph(32 + 2))));
+    // 2330h "0" .. 2339h "9" at row 3, columns 16-25; 2341h "A" at 200h + row 3, column 1;
+    // 2361h "a" at 100h + row 3, column 1
+    let one = glyph(3 * 32 + 17);
+    assert!(one.iter().all(|r| r.count_ones() <= 4) && dots(&one) >= 8, "1: {:04X?}", one);
+    let (a_up, a_low) = (glyph(0x200 + 3 * 32 + 1), glyph(0x100 + 3 * 32 + 1));
+    assert!(dots(&a_up) > 8 && dots(&a_low) > 8 && a_up != a_low, "A and a");
+    // kanji: 3021h (the first) at 400h + 1, 4F53h (the last of level 1) at 0C00h + 15 * 32 + 19
+    assert!(dots(&glyph(0x401)) > 30);
+    assert!(dots(&glyph(0xC00 + 15 * 32 + 19)) > 30);
+    assert_eq!(dots(&glyph(0xC00 + 15 * 32 + 20)), 0, "after the last kanji");
+    // the second half of block 1 is not used
+    assert!((0x300..0x400).all(|n| dots(&glyph(n)) == 0));
+}
+
+#[test]
+fn without_a_disk_basic_mode_cold_starts_the_rom_basic() {
+    let mut m = machine();
+    m.run_for(2 * SEC);
+    let t = text(&m);
+    assert!(t.contains("Fake-BASIC") && t.contains("Bytes Free") && t.contains("Ready"), "{}", t);
+    // interrupts nobody uses land on an RTI
+    let v = u16::from_be_bytes([m.peek("main", 0xFFFA).unwrap(), m.peek("main", 0xFFFB).unwrap()]);
+    assert_eq!(m.peek("main", v as u32), Some(0x3B));
+}
+
+#[test]
+fn break_held_at_reset_is_a_hot_start() {
+    let mut m = basic();
+    m.key_event(key_code("Pause").unwrap(), true);
+    m.reset();
+    m.run_for(50 * MS);
+    m.key_event(key_code("Pause").unwrap(), false);
+    m.run_for(SEC);
+    // "Ready" on a cleared screen, without the banner
+    let t = text(&m);
+    assert!(!t.contains("Bytes Free") && t.contains("Ready"), "{}", t);
+}
+
+#[test]
+fn boots_sector_1_into_0100h_in_basic_mode() {
+    let mut m = machine();
+    m.insert_media("fdd0", boot_disk(BOOT), "boot.d77").unwrap();
+    m.reset();
+    m.run_for(2 * SEC);
+    assert_eq!(m.peek("main", 0x2000), Some(0x5A), "boot sector did not run");
+    assert_eq!(pc(&m), 0x0105);
+    assert_eq!(m.signal_value("basic_rom"), Some(1));
+}
+
+#[test]
+fn dos_mode_boots_into_0300h_with_the_rom_off_and_waits_for_a_disk() {
+    let mut m = machine();
+    m.set_switch("dos", 1).unwrap();
+    m.reset();
+    m.run_for(SEC);
+    // no disk: still trying, in the boot ROM
+    assert!((0xFE00..0xFFE0).contains(&pc(&m)), "main CPU at {:04X}", pc(&m));
+    m.insert_media("fdd0", boot_disk(BOOT), "boot.d77").unwrap();
+    m.run_for(2 * SEC);
+    assert_eq!(m.peek("main", 0x2000), Some(0x5A), "boot sector did not run");
+    assert_eq!(pc(&m), 0x0305);
+    assert_eq!(m.signal_value("basic_rom"), Some(0));
+}
+
+/// The disk routines boot programs call in the boot ROM (FE02h restore, FE05h /
+/// FE08h write or read a sector), with X pointing at an RCB, whatever DP is.
+#[test]
+fn boot_programs_can_read_and_write_sectors_through_the_boot_rom() {
+    let prog = emu_asm::assemble(
+        "        cpu 6809
+        org 0100h
+        lda #12h                ; the routines must not depend on DP
+        tfr a,dp
+        ldx #rd2
+        jsr 0FE08h              ; sector 2 -> 3000h
+        sta 2001h
+        ldx #wr3
+        jsr 0FE05h              ; this program -> sector 3
+        sta 2002h
+        ldx #rst
+        jsr 0FE02h
+        sta 2003h
+        ldx #rd3
+        jsr 0FE08h              ; sector 3 -> 3100h
+        sta 2004h
+        ldx #rdt1
+        jsr 0FE08h              ; track 1 is not on the disk
+        sta 2005h
+        tfr cc,b
+        stb 2006h
+        ldx #rdd1
+        jsr 0FE08h              ; drive 1 has no disk
+        sta 2007h
+        lda rdd1+1
+        sta 2008h
+        lda #5Ah
+        sta 2000h
+done:   bra done
+rd2:    fcb 10, 0
+        fdb 3000h
+        fcb 0, 2, 0, 0
+wr3:    fcb 9, 0
+        fdb 0100h
+        fcb 0, 3, 0, 0
+rst:    fcb 8, 0, 0, 0, 0, 0, 0, 0
+rd3:    fcb 10, 0
+        fdb 3100h
+        fcb 0, 3, 0, 0
+rdt1:   fcb 10, 0
+        fdb 3200h
+        fcb 1, 1, 0, 0
+rdd1:   fcb 10, 0
+        fdb 3200h
+        fcb 0, 1, 0, 1
+",
+    )
+    .expect("boot program assembles");
+    let pattern: Vec<u8> = (0..=255u8).collect();
+    let mut m = machine();
+    m.insert_media("fdd0", disk(&[(1, &prog.bytes), (2, &pattern)]), "rw.d77").unwrap();
+    m.reset();
+    m.run_for(3 * SEC);
+    assert_eq!(m.peek("main", 0x2000), Some(0x5A), "the program did not finish: main CPU at {:04X}", pc(&m));
+    let read = |m: &Machine, a: u32, n: u32| (a..a + n).map(|a| m.peek("main", a).unwrap()).collect::<Vec<u8>>();
+    assert_eq!(read(&m, 0x2001, 4), [0, 0, 0, 0], "read, write, restore, read back");
+    assert_eq!(read(&m, 0x3000, 256), pattern);
+    // written before the later requests put their status in the program's RCBs
+    let mut sector3 = prog.bytes.clone();
+    sector3.resize(256, 0);
+    assert_eq!(read(&m, 0x3100, 256), sector3, "the written sector reads back");
+    assert_eq!(m.peek("main", 0x2005), Some(0x0C), "record not found on track 1");
+    assert_eq!(m.peek("main", 0x2006).unwrap() & 1, 1, "carry set on an error");
+    assert_eq!(read(&m, 0x2007, 2), [0x0A, 0x0A], "drive 1 not ready, also in the RCB");
+}
+
+// ---------------------------------------------------------------- the sub system
+
+/// The machine with the sub system started (it clears the screen first).
+fn ready() -> Machine {
+    let mut m = machine();
+    // the main CPU kept in a loop of its own (BASIC would use the sub system)
+    m.run_for(MS);
+    m.mem_write("main", 0x5FFE, 0x20).unwrap();
+    m.mem_write("main", 0x5FFF, 0xFE).unwrap();
+    assert!(m.set_cpu_reg(0, "PC", 0x5FFE));
+    m.run_for(500 * MS);
+    m
+}
+
+const SEND: &str = "
+        cpu 6809
+        org 6000h
+        orcc #50h
+w1:     lda 0FD05h          ; not busy
+        bmi w1
+        lda #80h            ; halt
+        sta 0FD05h
+w2:     lda 0FD05h
+        bpl w2
+        ldx #6800h          ; the command block from +0
+        ldu #0FC80h
+        ldb #128
+c1:     lda ,x+
+        sta ,u+
+        decb
+        bne c1
+        clr 0FD05h          ; go
+w3:     lda 0FD05h          ; done
+        bmi w3
+        lda #80h
+        sta 0FD05h
+w4:     lda 0FD05h
+        bpl w4
+        ldx #0FC80h         ; the shared RAM back to 7000h
+        ldu #7000h
+        ldb #128
+c2:     lda ,x+
+        sta ,u+
+        decb
+        bne c2
+        lda #80h            ; READY request
+        sta 0FC80h
+        clr 0FD05h
+done:   bra done
+";
+
+/// Send a command the documented way (the main CPU halts the sub CPU, writes the
+/// shared RAM from +0, lets it go, waits for it, reads the shared RAM back) and
+/// return the shared RAM as it was after the command. `block` starts at +1 (S').
+fn send(m: &mut Machine, block: &[u8]) -> Vec<u8> {
+    send_keys(m, block, &[])
+}
+
+/// As `send`, with host keys typed while the command runs.
+fn send_keys(m: &mut Machine, block: &[u8], keys: &[&str]) -> Vec<u8> {
+    let prog = emu_asm::assemble(SEND).expect("main program assembles");
+    let done = prog.symbols["done"] as u32;
+    for (i, b) in prog.bytes.iter().enumerate() {
+        m.mem_write("main", 0x6000 + i as u32, *b).unwrap();
+    }
+    let mut full = [0u8; 128];
+    full[1..1 + block.len()].copy_from_slice(block);
+    for (i, b) in full.iter().enumerate() {
+        m.mem_write("main", 0x6800 + i as u32, *b).unwrap();
+    }
+    m.mem_write("main", 0x7000, 0xEE).unwrap();
+    assert!(m.set_cpu_reg(0, "PC", 0x6000));
+    m.run_for(20 * MS);
+    for k in keys {
+        let k = key_code(k).unwrap();
+        m.key_event(k, true);
+        m.run_for(40 * MS);
+        m.key_event(k, false);
+        m.run_for(40 * MS);
+    }
+    for _ in 0..1000 {
+        if pc(m) == done {
+            break;
+        }
+        m.run_for(10 * MS);
+    }
+    assert_eq!(pc(m), done, "the command did not finish");
+    (0..128).map(|i| m.peek("main", 0x7000 + i).unwrap()).collect()
+}
+
+fn vram(m: &mut Machine, a: u32) -> u8 {
+    m.mem_read("sub", a).unwrap()
+}
+
+fn glyph(c: u8) -> Vec<u8> {
+    let rom = emu_modules::builtin_file("roms/fm7/subsys_c.rom").unwrap();
+    rom[c as usize * 8..c as usize * 8 + 8].to_vec()
+}
+
+/// The dots of text cell (x, y) in 80 x 25: blue, red, green
+fn cell(m: &mut Machine, x: u32, y: u32) -> [Vec<u8>; 3] {
+    let at = |m: &mut Machine, p: u32| (0..8).map(|r| vram(m, p * 0x4000 + (y * 8 + r) * 80 + x)).collect::<Vec<_>>();
+    [at(m, 0), at(m, 1), at(m, 2)]
+}
+
+fn put(m: &mut Machine, text: &[u8]) -> Vec<u8> {
+    let mut b = vec![0, 0x03, text.len() as u8];
+    b.extend_from_slice(text);
+    send(m, &b)
+}
+
+#[test]
+fn the_sub_system_starts_ready_with_a_clear_screen() {
+    let mut m = ready();
+    assert_eq!(m.io_read("main_io", 0xFD05).unwrap() & 0x80, 0, "BUSY");
+    assert_eq!(m.signal_value("crt_on"), Some(1));
+    assert!((0..16000).step_by(97).all(|a| vram(&mut m, a) == 0));
+    // the font is at D800h
+    assert_eq!(&emu_modules::builtin_file("roms/fm7/subsys_c.rom").unwrap()[0x41 * 8..0x41 * 8 + 2], &[0x10, 0x28]);
+}
+
+#[test]
+fn put_writes_characters_and_gbadr_reads_the_cursor() {
+    let mut m = ready();
+    let r = put(&mut m, b"AB");
+    assert_eq!(r[0], 0, "error");
+    assert_eq!(cell(&mut m, 0, 0), [glyph(b'A'), glyph(b'A'), glyph(b'A')]);
+    assert_eq!(cell(&mut m, 1, 0)[0], glyph(b'B'));
+    assert_eq!(m.peek("sub", 0xC000), Some(b'A'));
+    let r = send(&mut m, &[0, 0x0A]);
+    assert_eq!(&r[3..5], &[2, 0]);
+}
+
+#[test]
+fn orders_move_the_cursor_and_colour_the_text() {
+    let mut m = ready();
+    // SBA 5 10, SF red, "R", CR (auto LF)
+    let r = put(&mut m, &[0x12, 5, 10, 0x11, 0x02, b'R', 0x0D, b'x']);
+    assert_eq!(r[0], 0);
+    let c = cell(&mut m, 5, 10);
+    assert_eq!(c[0], vec![0; 8], "blue");
+    assert_eq!(c[1], glyph(b'R'), "red");
+    assert_eq!(c[2], vec![0; 8], "green");
+    assert_eq!(cell(&mut m, 0, 11)[1], glyph(b'x'));
+    let r = send(&mut m, &[0, 0x0A]);
+    assert_eq!(&r[3..5], &[1, 11]);
+    // RC: 3 x '*'; reverse
+    put(&mut m, &[0x12, 0, 0, 0x11, 0x0F, 0x13, 3, b'*']);
+    let inv: Vec<u8> = glyph(b'*').iter().map(|b| !b).collect();
+    assert_eq!(cell(&mut m, 2, 0)[2], inv);
+    assert_eq!(m.peek("sub", 0xC003), Some(0));
+    // a bad SBA is error 3Dh
+    assert_eq!(put(&mut m, &[0x12, 80, 0])[0], 0x3D);
+}
+
+#[test]
+fn the_last_line_scrolls_the_picture() {
+    let mut m = ready();
+    let mut text = vec![];
+    for i in 0..26u8 {
+        text.extend_from_slice(&[b'a' + i, 0x0D]);
+    }
+    let r = put(&mut m, &text[..text.len() - 1]);
+    assert_eq!(r[0], 0);
+    // 'a' scrolled out: the top line is 'b', the last 'z'
+    assert_eq!(m.peek("sub", 0xC000), Some(b'b'));
+    assert_eq!(m.peek("sub", 0xC000 + 24 * 80), Some(b'z'));
+    assert_eq!(cell(&mut m, 0, 0)[0], glyph(b'b'));
+    assert_eq!(cell(&mut m, 0, 24)[0], glyph(b'z'));
+    assert_eq!(cell(&mut m, 0, 23)[0], glyph(b'y'));
+}
+
+#[test]
+fn init_sets_40_columns_and_reports_bad_parameters() {
+    let mut m = ready();
+    // BC 1 (blue), 40 x 25, scroll 0-25, no PF keys, clear
+    let r = send(&mut m, &[0, 0x01, 1, 40, 25, 0, 25, 0, 1, 0]);
+    assert_eq!(r[0], 0);
+    put(&mut m, b"A");
+    let g = glyph(b'A');
+    let dbl = |b: u8| (0..8).fold(0u16, |a, i| if b & (0x80 >> i) != 0 { a | (0xC000 >> (i * 2)) } else { a });
+    for (r, &b) in g.iter().enumerate() {
+        let w = dbl(b);
+        // white on blue: blue all set, red and green the glyph
+        assert_eq!(vram(&mut m, 0x4000 + r as u32 * 80), (w >> 8) as u8);
+        assert_eq!(vram(&mut m, 0x4000 + r as u32 * 80 + 1), w as u8);
+        assert_eq!(vram(&mut m, r as u32 * 80), 0xFF);
+    }
+    assert_eq!(vram(&mut m, 79), 0xFF, "the background is blue");
+    let r = send(&mut m, &[0, 0x01, 0, 50, 25, 0, 25, 0, 1, 0]);
+    assert_eq!(r[0], 0x3C);
+}
+
+#[test]
+fn the_pf_keys_can_be_shown_on_the_last_line() {
+    let mut m = ready();
+    let r = send(&mut m, &[0, 0x2A, 1, 4, b'L', b'I', b'S', b'T']);
+    assert_eq!(r[0], 0);
+    let r = send(&mut m, &[0, 0x01, 0, 80, 25, 0, 23, 1, 1, 0]);
+    assert_eq!(r[0], 0);
+    assert_eq!(m.peek("sub", 0xC000 + 24 * 80), Some(b'L'));
+    let inv: Vec<u8> = glyph(b'L').iter().map(|b| !b).collect();
+    assert_eq!(cell(&mut m, 0, 24)[0], inv);
+    let r = send(&mut m, &[0, 0x2B, 1]);
+    assert_eq!(&r[3..9], &[1, 4, b'L', b'I', b'S', b'T']);
+}
+
+/// a dot's colour
+fn dot(m: &mut Machine, x: u32, y: u32) -> u8 {
+    let a = y * 80 + x / 8;
+    let bit = 0x80 >> (x % 8);
+    (0..3).fold(0, |c, p| if vram(m, p * 0x4000 + a) & bit != 0 { c | 1 << p } else { c })
+}
+
+fn w(v: i16) -> [u8; 2] {
+    v.to_be_bytes()
+}
+
+/// LINE from (x1, y1) to (x2, y2): `xy` = [x1, y1, x2, y2]
+fn line(m: &mut Machine, col: u8, f: u8, xy: [i16; 4], b: u8) -> u8 {
+    let mut c = vec![0, 0x15, col, f];
+    for v in xy {
+        c.extend_from_slice(&w(v));
+    }
+    c.push(b);
+    send(m, &c)[0]
+}
+
+#[test]
+fn line_draws_lines_and_boxes() {
+    let mut m = ready();
+    assert_eq!(line(&mut m, 2, 0, [0, 0, 15, 0], 0), 0);
+    assert_eq!(vram(&mut m, 0x4000), 0xFF);
+    assert_eq!(vram(&mut m, 0x4001), 0xFF);
+    assert_eq!(vram(&mut m, 0), 0);
+    // diagonal
+    assert_eq!(line(&mut m, 7, 0, [100, 50, 110, 60], 0), 0);
+    for i in 0..=10 {
+        assert_eq!(dot(&mut m, 100 + i, 50 + i), 7);
+    }
+    assert_eq!(dot(&mut m, 101, 50), 0);
+    // filled box, then XOR a box over it
+    assert_eq!(line(&mut m, 4, 0, [203, 20, 230, 30], 2), 0);
+    assert_eq!(dot(&mut m, 203, 20), 4);
+    assert_eq!(dot(&mut m, 230, 30), 4);
+    assert_eq!(dot(&mut m, 202, 25), 0);
+    assert_eq!(dot(&mut m, 231, 25), 0);
+    assert_eq!(line(&mut m, 4, 4, [203, 20, 230, 30], 1), 0);
+    assert_eq!(dot(&mut m, 203, 20), 0);
+    assert_eq!(dot(&mut m, 210, 25), 4);
+    assert_eq!(dot(&mut m, 230, 25), 0);
+    // clipped, and a bad function
+    assert_eq!(line(&mut m, 1, 0, [-100, 199, 1000, 199], 0), 0);
+    assert_eq!(dot(&mut m, 639, 199), 1);
+    assert_eq!(line(&mut m, 1, 9, [0, 0, 1, 1], 0), 0x40);
+}
+
+#[test]
+fn paint_fills_up_to_the_boundary() {
+    let mut m = ready();
+    line(&mut m, 2, 0, [10, 10, 60, 40], 1);
+    let mut c = vec![0, 0x18];
+    c.extend_from_slice(&w(30));
+    c.extend_from_slice(&w(20));
+    c.extend_from_slice(&[4, 1, 2]);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    assert_eq!(dot(&mut m, 11, 11), 4);
+    assert_eq!(dot(&mut m, 59, 39), 4);
+    assert_eq!(dot(&mut m, 10, 10), 2);
+    assert_eq!(dot(&mut m, 9, 20), 0);
+    assert_eq!(dot(&mut m, 61, 20), 0);
+}
+
+#[test]
+fn symbol_and_point_and_ccolor() {
+    let mut m = ready();
+    // "A" twice as wide, at 100, 100
+    let mut c = vec![0, 0x19, 6, 0, 0, 2, 1];
+    c.extend_from_slice(&w(100));
+    c.extend_from_slice(&w(100));
+    c.extend_from_slice(&[1, b'A']);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    let g = glyph(b'A');
+    for (r, &b) in g.iter().enumerate() {
+        for i in 0..8 {
+            let on = b & (0x80 >> i) != 0;
+            assert_eq!(dot(&mut m, 100 + i * 2, 100 + r as u32) == 6, on);
+            assert_eq!(dot(&mut m, 101 + i * 2, 100 + r as u32) == 6, on);
+        }
+    }
+    // POINT: two dots
+    let mut c = vec![0, 0x17, 2];
+    for (x, y, col) in [(5i16, 5i16, 3u8), (6, 5, 5)] {
+        c.extend_from_slice(&w(x));
+        c.extend_from_slice(&w(y));
+        c.extend_from_slice(&[col, 0]);
+    }
+    assert_eq!(send(&mut m, &c)[0], 0);
+    assert_eq!(dot(&mut m, 5, 5), 3);
+    assert_eq!(dot(&mut m, 6, 5), 5);
+    // CCOLOR: 3 -> 1 over the screen
+    let mut c = vec![0, 0x1A];
+    for v in [0i16, 0, 639, 199] {
+        c.extend_from_slice(&w(v));
+    }
+    c.extend_from_slice(&[1, 3, 1]);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    assert_eq!(dot(&mut m, 5, 5), 1);
+    assert_eq!(dot(&mut m, 6, 5), 5);
+}
+
+#[test]
+fn inkey_reads_the_key_buffer() {
+    let mut m = ready();
+    let r = send(&mut m, &[0, 0x29, 0]);
+    assert_eq!(&r[3..5], &[0, 0], "no key");
+    m.key_event(key_code("KeyA").unwrap(), true);
+    m.run_for(30 * MS);
+    m.key_event(key_code("KeyA").unwrap(), false);
+    m.run_for(30 * MS);
+    let r = send(&mut m, &[0, 0x29, 0]);
+    assert_eq!(&r[3..5], &[b'a', 1]);
+    // waiting
+    let r = send_keys(&mut m, &[0, 0x29, 1], &["KeyB"]);
+    assert_eq!(&r[3..5], &[b'b', 1]);
+}
+
+#[test]
+fn get_returns_the_line_the_operator_typed() {
+    let mut m = ready();
+    put(&mut m, &[0x12, 0, 3]);
+    let r = send_keys(&mut m, &[0, 0x04, 2, b'?', b' '], &["KeyA", "KeyB", "Enter"]);
+    assert_eq!(r[0], 0);
+    assert_eq!(r[3], 0, "RETURN");
+    assert_eq!(&r[4..4 + 1 + r[4] as usize], &[7, 0x12, 0, 3, b'?', b' ', b'a', b'b']);
+    // no more changed fields; the cursor is on the next line
+    let r = send(&mut m, &[0, 0x05]);
+    assert_eq!(r[4], 0);
+    let r = send(&mut m, &[0, 0x0A]);
+    assert_eq!(&r[3..5], &[0, 4]);
+}
+
+#[test]
+fn gcblk1_and_pcblk1_move_character_boxes() {
+    let mut m = ready();
+    let r = send(&mut m, &[0, 0x07, 2, 1, 4, 2, 0x07, 6, b'a', b'b', b'c', b'd', b'e', b'f']);
+    assert_eq!(r[0], 0);
+    assert_eq!(m.peek("sub", 0xC000 + 80 + 2), Some(b'a'));
+    assert_eq!(m.peek("sub", 0xC000 + 160 + 4), Some(b'f'));
+    let r = send(&mut m, &[0, 0x06, 3, 1, 4, 2]);
+    assert_eq!(&r[3..8], &[4, b'b', b'c', b'e', b'f']);
+}
+
+#[test]
+fn the_timer_counts_and_test_copies_memory() {
+    let mut m = ready();
+    // T1 = 12:34:56.00
+    let mut c = vec![0, 0x3D, 0x02, 0, 12, 34, 56, 0];
+    c.resize(20, 0);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    m.run_for(SEC);
+    let r = send(&mut m, &[0, 0x3E]);
+    assert_eq!(&r[5..7], &[12, 34]);
+    assert!(r[7] == 57 || r[7] == 58, "seconds {}", r[7]);
+    // TEST: copy the font of 'A' to D100h
+    let mut c = vec![0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0x91, 0xDA, 0x08, 0xD1, 0x00, 0x00, 0x08, 0x90];
+    c.resize(20, 0);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    assert_eq!((0..8).map(|i| m.peek("sub", 0xD100 + i).unwrap()).collect::<Vec<_>>(), glyph(b'A'));
+}
+
+#[test]
+fn an_unknown_command_is_error_46h() {
+    let mut m = ready();
+    assert_eq!(send(&mut m, &[0, 0x30])[0], 0x46);
+    // and the sub system goes on
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+}
+
+/// The main CPU ROMs from ROM/FM7 (as in tests/fm7.rs: XM7's compatible set there)
+/// with the replacement sub system ROM.
+struct OtherMainRoms(StdFs, PathBuf);
+
+impl FileSystem for OtherMainRoms {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.read(path)
+    }
+    fn read_rom(&self, _machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        if file == "fbasic30.rom" || file == "boot_bas.rom" || file == "boot_dos.rom" {
+            return std::fs::read(self.1.join(file)).map_err(|e| e.to_string());
+        }
+        emu_modules::builtin_file(&format!("{}/{}", rom_dir, file)).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not built in", file))
+    }
+}
+
+/// Another program's use of the sub system: the screen it prints through it.
+#[test]
+fn other_main_roms_print_through_the_replacement_sub_system() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join("ROM/FM7");
+    if !dir.join("fbasic30.rom").exists() {
+        eprintln!("ROM/FM7 not found; skipping");
+        return;
+    }
+    let fs = OtherMainRoms(StdFs::new(root.join("machines")), dir);
+    let mut m = emu_core::build("fm7_compat.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    m.reset();
+    m.run_for(3 * SEC);
+    let text: String = (0..25 * 80).map(|a| m.peek("sub", 0xC000 + a).unwrap()).map(|c| if (0x20..0x7F).contains(&c) { c as char } else { ' ' }).collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("PLEASE INSERT DISKETTE"), "{}", text);
+}
+
+
+// ---------------------------------------------------------------- F-BASIC
+
+/// The machine at F-BASIC's "Ready" after a cold start.
+fn basic() -> Machine {
+    let mut m = machine();
+    m.run_for(2 * SEC);
+    assert!(text(&m).contains("Ready"), "no Ready: {}", text(&m));
+    m
+}
+
+/// The text screen (80 x 25), a line each.
+fn lines(m: &Machine) -> Vec<String> {
+    (0..25)
+        .map(|y| {
+            let s: String = (0..80).map(|x| m.peek("sub", 0xC000 + y * 80 + x).unwrap()).map(|c| if (0x20..0x7F).contains(&c) { c as char } else { ' ' }).collect();
+            s.trim_end().to_string()
+        })
+        .collect()
+}
+
+fn text(m: &Machine) -> String {
+    lines(m).join("\n")
+}
+
+/// Type `s` (a newline is RETURN) and let it run.
+fn typ(m: &mut Machine, s: &str) {
+    let q = key_code("KeyQ").unwrap();
+    let ent = key_code("Enter").unwrap();
+    for c in s.chars() {
+        if c == '\n' {
+            m.key_event(ent, true);
+            m.run_for(30 * MS);
+            m.key_event(ent, false);
+        } else {
+            m.char_event(q, Some(c), true);
+            m.run_for(30 * MS);
+            m.char_event(q, None, false);
+        }
+        m.run_for(30 * MS);
+    }
+}
+
+/// Type the lines and return the screen after them (waits up to `secs`).
+fn run_basic(m: &mut Machine, s: &str, secs: u64) -> String {
+    typ(m, s);
+    m.run_for(secs * SEC);
+    text(m)
+}
+
+#[test]
+fn basic_starts_with_its_banner_and_prints() {
+    let mut m = basic();
+    let t = text(&m);
+    assert!(t.contains("Fake-BASIC Version 3.0\nCopyright (c) 2026 WILDTREE/CLAUDE\n"), "{}", t);
+    assert!(t.contains(" Bytes Free\n\nReady"), "{}", t);
+    let t = run_basic(&mut m, "print 1+2*3\n", 1);
+    assert!(t.contains(" 7"), "{}", t);
+    // USR: a machine routine (RTS) given FAC1 back as it got it
+    let t = run_basic(&mut m, "cls:poke 24576,57:def usr1=24576:print usr1(5)*2
+", 1);
+    assert!(t.contains(" 10"), "{}", t);
+}
+
+/// SAVE / LOAD of a program in binary and in ascii, and a data file, on the tape
+/// (this ROM's own tape format: see fb_mach.inc).
+#[test]
+fn basic_saves_and_loads_on_the_tape() {
+    let mut m = basic();
+    m.media_command("tape", MediaCmd::NewBlank).unwrap();
+    m.media_command("tape", MediaCmd::Record).unwrap();
+    let t = run_basic(&mut m, "10 print 6*7
+20 a$=\"tape\":print a$
+save \"CAS0:PROG\"
+save \"ASC\",a
+", 10);
+    assert_eq!(t.matches("Ready").count(), 3, "{}", t);
+    let t = run_basic(&mut m, "open \"o\",#1,\"DAT\":print #1,12.5;\"x y\":print #1,\"z\":close
+", 6);
+    assert_eq!(t.matches("Ready").count(), 4, "{}", t);
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    assert!(m.save_media("tape").expect("recording").len() > 1000);
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls
+new
+load \"PROG\"
+run
+", 8);
+    assert!(t.contains(" 42
+tape"), "binary: {}", t);
+    let t = run_basic(&mut m, "cls
+new
+load \"ASC\"
+list
+", 8);
+    assert!(t.contains("10 PRINT 6*7
+20 A$=\"tape\":PRINT A$"), "ascii: {}", t);
+    let t = run_basic(&mut m, "cls
+open \"i\",#1,\"DAT\":input #1,a,b$,c$:print a;b$;c$;eof(1):close
+", 6);
+    assert!(t.contains(" 12.5 x yz-1"), "data: {}", t);
+}
+
+// ---------------------------------------------------------------- disk BASIC
+
+/// The machine at the disk BASIC's "Ready", booted from the system disk
+/// fm7_system_disk() makes, the questions answered with RETURN.
+fn disk_basic() -> Machine {
+    disk_basic_with("", "")
+}
+
+/// ... with these answers to "How many disk drives" and "How many disk files"
+fn disk_basic_with(drives: &str, files: &str) -> Machine {
+    let mut m = machine();
+    m.insert_media("fdd0", emu_modules::fm7_system_disk(), "sys.d77").unwrap();
+    m.reset();
+    m.run_for(4 * SEC);
+    let t = text(&m);
+    assert!(t.starts_with("DISK VERSION\nHow many disk drives      ?"), "no question: {}", t);
+    run_basic(&mut m, &format!("{}\n", drives), 1);
+    let t = text(&m);
+    assert!(t.contains("How many disk files(0-15)?"), "no question: {}", t);
+    let t = run_basic(&mut m, &format!("{}\n", files), 1);
+    assert!(t.contains("\n\nFake-BASIC Version 3.0 (Disk)\nCopyright (c) 2026 WILDTREE/CLAUDE\n"), "no disk BASIC: {}", t);
+    assert!(t.contains(" Bytes Free\n\nReady"), "{}", t);
+    m
+}
+
+/// The free bytes of the banner
+fn bytes_free(t: &str) -> u32 {
+    let l = t.lines().find(|l| l.ends_with(" Bytes Free")).expect("Bytes Free");
+    l.trim_end_matches(" Bytes Free").trim().parse().unwrap()
+}
+
+/// The drives and files asked at the start: their buffers come off the free
+/// memory, and drive and file numbers beyond them are errors
+#[test]
+fn the_disk_basic_asks_how_many_drives_and_files() {
+    let full = bytes_free(&text(&disk_basic()));
+    let mut m = disk_basic_with("1", "1");
+    let t = text(&m);
+    assert!(t.contains("How many disk drives      ?1\nHow many disk files(0-15)?1\n"), "{}", t);
+    // 3 drives' FAT buffers (258 bytes) and 2 files' blocks (272 bytes) less
+    assert_eq!(bytes_free(&t), full + 3 * 258 + 2 * 272, "{}", t);
+    let t = run_basic(&mut m, "cls\nfiles \"1:\"\nopen \"o\",#2,\"X\"\nopen \"o\",#1,\"X\":print #1,1:close\nfiles\n", 4);
+    assert!(t.contains("Device Unavailable\nReady\nopen \"o\",#2,\"X\"\nBad File Number\nReady"), "{}", t);
+    assert!(t.contains("X        1 A S 1"), "{}", t);
+    // out of range: asked again
+    let mut m = machine();
+    m.insert_media("fdd0", emu_modules::fm7_system_disk(), "sys.d77").unwrap();
+    m.reset();
+    m.run_for(4 * SEC);
+    let t = run_basic(&mut m, "5\n2\n16\n0\n", 2);
+    assert!(t.contains("?5\nHow many disk drives      ?2\nHow many disk files(0-15)?16\nHow many disk files(0-15)?0\n"), "{}", t);
+    assert!(t.contains("Ready"), "{}", t);
+}
+
+/// The sectors of a D77 image: (C, H, R) -> data
+fn sectors(d77: &[u8]) -> std::collections::HashMap<(u8, u8, u8), Vec<u8>> {
+    let rd = |o: usize| u32::from_le_bytes(d77[o..o + 4].try_into().unwrap()) as usize;
+    let mut out = std::collections::HashMap::new();
+    for t in 0..164 {
+        let mut p = rd(0x20 + t * 4);
+        if p == 0 {
+            continue;
+        }
+        let n = u16::from_le_bytes([d77[p + 4], d77[p + 5]]) as usize;
+        for _ in 0..n {
+            let size = u16::from_le_bytes([d77[p + 14], d77[p + 15]]) as usize;
+            out.insert((d77[p], d77[p + 1], d77[p + 2]), d77[p + 16..p + 16 + size].to_vec());
+            p += 16 + size;
+        }
+    }
+    out
+}
+
+#[test]
+fn the_system_disk_is_in_the_f_basic_format() {
+    let s = sectors(&emu_modules::fm7_system_disk());
+    assert_eq!(s.len(), 80 * 16);
+    assert_eq!(s[&(0, 0, 3)][0], b'S');
+    let fat = &s[&(1, 0, 1)];
+    assert_eq!(fat[0], 0);
+    assert!(fat[5..5 + 152].iter().all(|&b| b == 0xFF));
+    assert!(s[&(1, 0, 4)].iter().all(|&b| b == 0xFF));
+    // the boot sector checks the ROM it was made for
+    assert_eq!(&s[&(0, 0, 1)][..2], &[0xFC, 0xFB]);
+}
+
+#[test]
+fn the_system_disk_boots_the_disk_basic() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "files\nprint dskf(0)\n", 2);
+    assert!(t.contains("152 Clusters Free"), "{}", t);
+    assert!(t.contains("\n 152\nReady"), "{}", t);
+    // the disk BASIC's words are reserved and listed
+    let t = run_basic(&mut m, "cls\n10 field #1,2 as a$:lset a$=mki$(loc(1)):name \"a\" as \"b\"\nlist\n", 1);
+    assert!(t.contains("10 FIELD #1,2 AS A$:LSET A$=MKI$(LOC(1)):NAME \"a\" AS \"b\""), "{}", t);
+    // without the system disk: the ROM mode
+    let mut r = basic();
+    let t = run_basic(&mut r, "files\n", 1);
+    assert!(!t.contains("Clusters"), "{}", t);
+}
+
+/// SAVE / LOAD in binary and ascii, FILES, NAME, KILL, and the files on the disk
+/// in the F-BASIC format
+#[test]
+fn disk_basic_saves_loads_names_and_kills_programs() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "10 print 6*7
+20 a$=\"disk\":print a$
+save \"PROG\"
+save \"0:ASC\",a
+cls
+files
+", 4);
+    assert!(t.contains("PROG     0 B S 1\nASC      0 A S 1\n\n150 Clusters Free"), "{}", t);
+    let t = run_basic(&mut m, "cls\nnew\nload \"PROG\"\nrun\n", 3);
+    assert!(t.contains(" 42\ndisk"), "binary: {}", t);
+    let t = run_basic(&mut m, "cls\nnew\nload \"ASC\"\nlist\n", 3);
+    assert!(t.contains("10 PRINT 6*7\n20 A$=\"disk\":PRINT A$"), "ascii: {}", t);
+    let t = run_basic(&mut m, "cls\nname \"PROG\" as \"P2\"\nkill \"ASC\"\n", 3);
+    assert!(t.contains("Are you sure(Y or N)?"), "{}", t);
+    let t = run_basic(&mut m, "y\nfiles\nload \"PROG\"\n", 3);
+    assert!(t.contains("P2       0 B S 1\n\n151 Clusters Free"), "{}", t);
+    assert!(t.contains("File Not Found"), "{}", t);
+    let d = m.save_media("fdd0").expect("a disk");
+    let s = sectors(&d);
+    let dir = &s[&(1, 0, 4)];
+    assert_eq!(&dir[..16], b"P2      \0\0\0\0\0\0\0\0");
+    assert_eq!(dir[32], 0, "ASC is deleted");
+    let fat = &s[&(1, 0, 1)];
+    assert_eq!((fat[5], fat[6]), (0xC0, 0xFF));
+    let prog = &s[&(2, 0, 1)];
+    assert_eq!((prog[0], prog[3], prog[4]), (0xFF, 0x00, 0x0A), "FFh, then the text");
+}
+
+/// Sequential files over more than a cluster, append, EOF, LOF, INPUT$
+#[test]
+fn disk_basic_reads_and_writes_data_files() {
+    let mut m = disk_basic();
+    // (a line at a time: keys typed while the disk is busy are lost)
+    run_basic(&mut m, "open \"o\",#1,\"DAT\":for i=1 to 600:print #1,i:next:close\n", 10);
+    run_basic(&mut m, "open \"a\",#2,\"DAT\":print #2,\"end\":close\n", 3);
+    run_basic(&mut m, "open \"i\",#1,\"DAT\":s=0:for i=1 to 600:input #1,a:s=s+a:next:input #1,e$:print s;e$;eof(1);lof(1):close\n", 15);
+    let t = run_basic(&mut m, "open \"DAT\" for input as #3:print input$(5,#3);\"/\":close\n", 3);
+    assert!(t.contains(" 180300 end-1  17"), "{}", t);
+    assert!(t.contains("\n 1\n\n/\nReady"), "INPUT$ takes CR LF too: {}", t);
+    let t = run_basic(&mut m, "cls\nfiles\n", 2);
+    assert!(t.contains("DAT      1 A S 3"), "{}", t);
+}
+
+/// Random files: FIELD, LSET / RSET, PUT / GET, MKx$ / CVx, LOC, LOF
+#[test]
+fn disk_basic_reads_and_writes_random_files() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "open \"r\",#1,\"RND\":field #1,2 as a$,4 as b$,8 as c$,5 as d$
+lset a$=mki$(-1234):lset b$=mks$(1.5):lset c$=mkd$(1/3#):rset d$=\"ab\":put #1,3:lset d$=\"xyz\":put #1:close
+open \"r\",#1,\"RND\":field #1,2 as a$,4 as b$,8 as c$,5 as d$
+get #1,3:print cvi(a$);cvs(b$);cvd(c$);\"[\";d$;\"]\";loc(1);lof(1):get #1:print d$;loc(1):close
+", 10);
+    assert!(t.contains("-1234  1.5  .3333333333333333 [   ab] 3  4\nxyz   4"), "{}", t);
+    let t = run_basic(&mut m, "cls\nfiles\n", 2);
+    assert!(t.contains("RND      1 B R 1"), "{}", t);
+}
+
+/// DSKINI formats a blank disk; DSKI$ / DSKO$ read and write sectors through
+/// FIELD #0
+#[test]
+fn dskini_formats_a_blank_disk_and_dski_dsko_reach_sectors() {
+    let mut m = disk_basic();
+    m.media_command("fdd1", MediaCmd::NewBlank).unwrap();
+    let t = run_basic(&mut m, "dskini 1\n", 1);
+    assert!(t.contains("Are you sure(Y or N)?"), "{}", t);
+    let t = run_basic(&mut m, "y\nprint dskf(1)\n", 40);
+    assert!(t.contains(" 152"), "{}", t);
+    let t = run_basic(&mut m, "cls\nsave \"1:ONE\"\nfiles \"1:\"\n", 3);
+    assert!(t.contains("ONE      0 B S 1\n\n151 Clusters Free"), "{}", t);
+    let t = run_basic(&mut m, "cls\nfield #0,1 as s$,255 as r$:a$=dski$(0,0,3):print s$
+lset r$=\"hello\":dsko$ 1,39,32:lset r$=\"\":a$=dski$(1,39,32):print left$(r$,5)
+", 3);
+    assert!(t.contains("\nS\nReady") && t.contains("\nhello\nReady"), "{}", t);
+    let s = sectors(&m.save_media("fdd1").expect("a disk"));
+    assert_eq!(s.len(), 80 * 16);
+    assert_eq!(&s[&(39, 1, 16)][1..6], b"hello");
+    assert_eq!(&s[&(0, 0, 1)][..4], &[0x4F, 0x7E, 0x84, 0x8B]);
+}

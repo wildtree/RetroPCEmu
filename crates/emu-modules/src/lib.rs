@@ -40,6 +40,53 @@ pub fn builtin_machines() -> Vec<(&'static str, String)> {
     v
 }
 
+/// FM-7-COMPAT's built-in ROMs under the file names the FM-7 uses (fm7.toml), so
+/// they can serve as the FM-7's ROM files: (name, image).
+pub fn fm7_compat_roms() -> Vec<(&'static str, &'static [u8])> {
+    ["boot_bas.rom", "boot_dos.rom", "fbasic30.rom", "subsys_c.rom", "KANJI.ROM"]
+        .into_iter()
+        .map(|f| (f, builtin_file(&format!("roms/fm7/{}", f)).expect("built in")))
+        .collect()
+}
+
+/// A Fake-BASIC system disk for FM-7-COMPAT (a .d77 image, 2D): booted with the
+/// built-in F-BASIC compatible ROM it starts the disk BASIC
+/// (machines/roms/fm7/fbboot.asm and fbdisk.asm). The disk is in the F-BASIC
+/// format with no files: the boot sector, the ID sector ("S"), the disk BASIC in
+/// the system sectors of cylinder 0, an empty FAT and directory on cylinder 1.
+pub fn fm7_system_disk() -> Vec<u8> {
+    use emu_chips::d88::{Disk, Sector, Track};
+    let boot = builtin_file("roms/fm7/fbboot.rom").expect("fbboot.asm is built in");
+    let sys = builtin_file("roms/fm7/fbdisk.rom").expect("fbdisk.asm is built in");
+    let mut disk = Disk::blank(0x00);
+    disk.name = "FAKE-BASIC".into();
+    disk.tracks.truncate(80);
+    for (t, track) in disk.tracks.iter_mut().enumerate() {
+        *track = Track {
+            sectors: (1..=16)
+                .map(|r| Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n: 1, density: 0, deleted: false, status: 0, data: vec![0; 256] })
+                .collect(),
+        };
+    }
+    let mut put = |t: usize, r: usize, data: &[u8]| disk.tracks[t].sectors[r - 1].data[..data.len()].copy_from_slice(data);
+    put(0, 1, boot);
+    put(0, 3, b"S");
+    // the system sectors: side 0 sectors 2, 4-16, then side 1
+    let places = std::iter::once((0, 2)).chain((4..=16).map(|r| (0, r))).chain((1..=16).map(|r| (1, r)));
+    for (chunk, (t, r)) in sys.chunks(256).zip(places) {
+        put(t, r, chunk);
+    }
+    let mut fat = [0xFFu8; 256];
+    fat[0] = 0;
+    put(2, 1, &fat);
+    put(2, 2, &[0xFF; 256]);
+    put(2, 3, &[0xFF; 256]);
+    for (t, r) in (4..=16).map(|r| (2, r)).chain((1..=16).map(|r| (3, r))) {
+        put(t, r, &[0xFF; 256]);
+    }
+    disk.to_d88()
+}
+
 /// `[machine] name` of a definition file, if it is one.
 pub fn machine_name(toml_text: &[u8]) -> Option<String> {
     let t: toml::Table = toml::from_str(std::str::from_utf8(toml_text).ok()?).ok()?;
