@@ -605,6 +605,24 @@ fn the_timer_counts_and_test_copies_memory() {
     assert_eq!((0..8).map(|i| m.peek("sub", 0xD100 + i).unwrap()).collect::<Vec<_>>(), glyph(b'A'));
 }
 
+/// The gamepad works as a joystick (the default) or as the ten-key's 2 4 6 8 and
+/// the space bar, which reach the sub system as those keys
+#[test]
+fn the_gamepad_can_be_the_ten_key_2468_and_space() {
+    let mut m = ready();
+    assert!(m.joysticks() > 0);
+    let g = m.gamepad_keys().iter().find(|g| g.up == "Numpad8").cloned().expect("a 2468 assignment");
+    assert_eq!((g.down.as_str(), g.left.as_str(), g.right.as_str(), g.buttons[0].as_str()), ("Numpad2", "Numpad4", "Numpad6", "Space"));
+    for (k, c) in [(&g.up, b'8'), (&g.down, b'2'), (&g.left, b'4'), (&g.right, b'6'), (&g.buttons[0], b' ')] {
+        m.key_event(key_code(k).unwrap(), true);
+        m.run_for(30 * MS);
+        m.key_event(key_code(k).unwrap(), false);
+        m.run_for(30 * MS);
+        let r = send(&mut m, &[0, 0x29, 0]);
+        assert_eq!(&r[3..5], &[c, 1], "{}", k);
+    }
+}
+
 /// TEST (93h) calling an address of Fujitsu's ROM
 fn call_rom(m: &mut Machine, a: u16) -> u8 {
     let mut c = vec![0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0x93];

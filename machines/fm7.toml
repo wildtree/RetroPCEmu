@@ -30,6 +30,18 @@ keyboard = "fm7_keyboard.toml"   # on-screen keyboard
 key = "F12"
 action = "reset"
 
+# Gamepad -> keyboard, for software that reads the keys instead of the FM sound card's
+# joystick ports (menu 設定 > ゲームパッド; "as joystick" stays the default).
+# Buttons: A, B, X, Y, L, R, Select, Start.
+[[gamepad]]
+label = "Ten-key 2468 + Space"
+label_ja = "テンキー 2468 + スペース"
+up = "Numpad8"
+down = "Numpad2"
+left = "Numpad4"
+right = "Numpad6"
+buttons = ["Space", "KeyX", "KeyZ", "Enter", "ShiftLeft", "Escape", "Escape", "KeyP"]
+
 # The main / sub handshake needs the two CPUs close together in time.
 [scheduler]
 quantum_us = 10
