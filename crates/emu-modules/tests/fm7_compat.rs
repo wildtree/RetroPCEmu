@@ -935,7 +935,7 @@ fn graphics_functions_are_words() {
 connect(10,10)-(20,10)-(20,20),7,pset
 connect(10,10)-(15,10),7,xor
 pset(30,30),4,pset:pset(30,30),4,xor:pset(31,30),2
-symbol(100,100),\"A\",1,1,6,pset
+symbol(100,100),\"A\",1,1,6,0,pset
 ",
         3,
     );
@@ -947,6 +947,14 @@ symbol(100,100),\"A\",1,1,6,pset
     assert_eq!(dot(&mut m, 31, 30), 2);
     let a = (100..108).flat_map(|y| (100..108).map(move |x| (x, y))).filter(|&(x, y)| dot(&mut m, x, y) == 6).count();
     assert!(a > 10, "no A: {}", a);
+    // SYMBOL: the colour, the angle, then the function (as the manual has them)
+    let t = run_basic(&mut m, "symbol(200,100),\"A\",1,1,6,,xor:symbol(200,100),\"A\",1,1,6,,xor:symbol(300,100),\"A\",2,2,5,1,pset\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    let n = |m: &mut Machine, x0: u32, y0: u32, c: u8| (y0 - 20..y0 + 20).flat_map(|y| (x0 - 20..x0 + 20).map(move |x| (x, y))).filter(|&(x, y)| dot(m, x, y) == c).count();
+    assert_eq!(n(&mut m, 200, 100, 6), 0, "XORed twice");
+    assert!(n(&mut m, 300, 100, 5) > 20, "turned A");
+    let t = run_basic(&mut m, "symbol(300,100),\"A\",1,1,5,4\n", 2);
+    assert!(t.contains("Illegal Function Call"), "{}", t);
     // CIRCLE: the function after the ratio, the start, the end and F / N
     let t = run_basic(&mut m, "circle(300,100),20,5,1,0,0,n,pset:circle(400,100),20,3,1,,,,xor\n", 2);
     assert!(!t.contains("Error"), "{}", t);

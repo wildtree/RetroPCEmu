@@ -534,7 +534,7 @@ s_paint:
         lbsr gcmd
         lbra nxtstt
 
-; SYMBOL (x, y), string, width, height[, colour[, function[, angle]]]
+; SYMBOL (x, y), string, width, height[, [colour][, [angle][, function]]]
 s_symbol:
         lbsr getxy
         ldb #','
@@ -565,14 +565,16 @@ s_symbol:
         clr LBUF+4
         clr LBUF+5
         lbsr nxtarg
-        bcs .f
-        stb LBUF+3
-.f:     lbsr fnarg
         bcs .a
-        stb LBUF+4
-.a:     lbsr nxtarg
-        bcs .s
+        stb LBUF+3
+.a:     lbsr nxtarg             ; 0-3: 90 degrees to the left each
+        bcs .f
+        cmpb #3
+        lbhi fcerr
         stb LBUF+5
+.f:     lbsr fnarg
+        bcs .s
+        stb LBUF+4
 .s:     ldd GX
         std LBUF+8
         ldd GY
