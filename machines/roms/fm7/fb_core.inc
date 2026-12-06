@@ -50,6 +50,8 @@ cold:   orcc #50h
         std RNDSEED
         std RNDSEED+2
         lbsr scrini
+        ldx #pfrom              ; the PF keys (the disk BASIC sets its own)
+        lbsr pfset
         puls b,y
         tstb
         beq .rom

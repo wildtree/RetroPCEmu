@@ -1169,6 +1169,34 @@ fn disk_basic_with(drives: &str, files: &str) -> Machine {
     m
 }
 
+/// The PF keys' strings in the sub system (D2C0h: 16 bytes each, its length first)
+fn pf_keys(m: &mut Machine) -> Vec<String> {
+    (0..10u32)
+        .map(|k| {
+            let a = 0xD2C0 + k * 16;
+            let n = m.mem_read("sub", a).unwrap() as u32;
+            (1..=n).map(|i| m.mem_read("sub", a + i).unwrap() as char).collect()
+        })
+        .collect()
+}
+
+/// The PF keys start as the FM-7's manual has them, in ROM mode and in DISK mode
+#[test]
+fn the_pf_keys_start_as_the_manual_has_them() {
+    let rom = ["AUTO ", "LIST\r", "RUN\r", "CONT\r", "LLIST\r", "LOAD\r", "SAVE\"", "?DATE$,TIME$\r", "SCREEN 7,7\r", "HARDC\r"];
+    let disk = ["AUTO", "LIST\r", "RUN\r", "CONT\r", "LLIST\r", "LOAD\"", "SAVE\"", "FILES", "SCREEN 7,7\r", "HARDC\r"];
+    assert_eq!(pf_keys(&mut basic()), rom);
+    let mut m = disk_basic();
+    assert_eq!(pf_keys(&mut m), disk);
+    // PF2 types LIST and RETURN
+    run_basic(&mut m, "10 rem pf\n", 1);
+    m.key_event(key_code("F2").unwrap(), true);
+    m.run_for(50 * MS);
+    m.key_event(key_code("F2").unwrap(), false);
+    m.run_for(SEC);
+    assert!(text(&m).contains("LIST\n10 REM pf\nReady"), "{}", text(&m));
+}
+
 /// The free bytes of the banner
 fn bytes_free(t: &str) -> u32 {
     let l = t.lines().find(|l| l.ends_with(" Bytes Free")).expect("Bytes Free");

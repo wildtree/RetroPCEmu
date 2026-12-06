@@ -88,6 +88,8 @@ install:
         blo .c
         lda #0FFh
         sta DIRK
+        ldx #pfdsk              ; DISK mode's PF keys
+        jsr 86CFh
         ldx #mver-1
         lbsr strout1
 .dr:    ldx #mdrv               ; drives: 1-4
@@ -187,6 +189,36 @@ mfil:   fcc "How many disk files(0-15)?"
 
 dvtab:  fdb dvopen, dvclose, dvgetc, dvputc, dvpeek, dveof, dvlof, dvfiles
         fdb dvkill, dvget, dvput, dvdrop
+
+; DISK mode's PF keys (the FM-7 manual's table), for 86CFh
+pfdsk:  fcb 4
+        fcc "AUTO"
+        fcb 5
+        fcc "LIST"
+        fcb 0Dh
+        fcb 4
+        fcc "RUN"
+        fcb 0Dh
+        fcb 5
+        fcc "CONT"
+        fcb 0Dh
+        fcb 6
+        fcc "LLIST"
+        fcb 0Dh
+        fcb 5
+        fcc "LOAD"
+        fcb 22h
+        fcb 5
+        fcc "SAVE"
+        fcb 22h
+        fcb 5
+        fcc "FILES"
+        fcb 11
+        fcc "SCREEN 7,7"
+        fcb 0Dh
+        fcb 6
+        fcc "HARDC"
+        fcb 0Dh
 
 dstw:   fcc "DSKIN","I"|80h         ; E8
         fcc "DSKO","$"|80h

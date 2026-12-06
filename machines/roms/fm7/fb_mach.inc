@@ -186,9 +186,67 @@ tabset: ldx #TABSTOP
         ldb #13
         lbra subcmd
 
-; Not in this ROM: the PF key table (86CFh), the palette (C80Ah), the memory page
-; (EB77h), the clock setting (E2E9h)
-pfset:
+; The PF keys from X (86CFh): ten strings, PF1 to PF10, each its length (0-15)
+; and its characters (DEFPF 2Ah for each)
+pfset:  pshs d,x,y,u
+        ldb #1
+.k:     stb LBUF+3
+        lda ,x+
+        sta LBUF+4
+        ldu #LBUF+5
+        tsta
+        beq .s
+.c:     ldb ,x+
+        stb ,u+
+        deca
+        bne .c
+.s:     lda #2Ah
+        sta LBUF+2
+        ldb LBUF+4
+        addb #5
+        pshs x
+        lda LBUF+3
+        pshs a
+        lbsr gcmd
+        puls b,x
+        incb
+        cmpb #10
+        bls .k
+        puls d,x,y,u,pc
+
+; ROM mode's (the FM-7 manual's table)
+pfrom:  fcb 5
+        fcc "AUTO "
+        fcb 5
+        fcc "LIST"
+        fcb 0Dh
+        fcb 4
+        fcc "RUN"
+        fcb 0Dh
+        fcb 5
+        fcc "CONT"
+        fcb 0Dh
+        fcb 6
+        fcc "LLIST"
+        fcb 0Dh
+        fcb 5
+        fcc "LOAD"
+        fcb 0Dh
+        fcb 5
+        fcc "SAVE"
+        fcb 22h
+        fcb 13
+        fcc "?DATE$,TIME$"
+        fcb 0Dh
+        fcb 11
+        fcc "SCREEN 7,7"
+        fcb 0Dh
+        fcb 6
+        fcc "HARDC"
+        fcb 0Dh
+
+; Not in this ROM: the palette (C80Ah), the memory page (EB77h), the clock
+; setting (E2E9h)
 palset:
 mpage:
 clkset: rts

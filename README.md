@@ -419,7 +419,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   (整数・単精度・倍精度) は本物の F-BASIC と同じにしてあり、資料にある作業領域とルーチンの番地も同じです。
   * 起動すると「Fake-BASIC Version 3.0」(F-BASIC の偽物なので)、次の行に「Copyright (c) 2026 WILDTREE/CLAUDE」、
     空きバイト数、Ready が出て、画面エディタで直接命令とプログラムを入力できます。
-    AUTO・LIST・RUN・NEW・CONT・DELETE・RENUM・EDIT、TRON / TROFF
+    AUTO・LIST・RUN・NEW・CONT・DELETE・RENUM・EDIT、TRON / TROFF。PF キーは FM-7 のマニュアルの表どおりの
+    初期値で始まります (ROM モードと DISK モードで別。86CFh で表から設定)
   * 変数と配列 (整数・単精度・倍精度・文字列)、演算子と関数、IF〜THEN〜ELSE・FOR〜NEXT・WHILE〜WEND・
     GOSUB・ON〜GOTO/GOSUB、DATA / READ、DEF FN、INPUT・LINE INPUT、PRINT USING、ON ERROR / RESUME、
     PEEK / POKE・EXEC・DEF USR / USR、TIME$ / DATE$、INKEY$
