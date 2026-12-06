@@ -314,6 +314,7 @@ TK_DSK9 equ 0EDh
 FN_DSK1 equ 0ABh            ; the disk BASIC's functions: FFh ABh-B3h
 FN_DSK9 equ 0B3h
 TK_FUNC equ 0FFh            ; functions: FFh, then 80h-B4h
+TK_CON  equ 0FEh            ; a number in the text: FEh, its type, its value
 FN_INPUT equ 0A6h
 FN_MID  equ 9Eh
 FN_TIME equ 0A9h

@@ -273,17 +273,35 @@ linum:  clra
 
 ; ---------------------------------------------------------------- tokenizer
         org auto
-; The line at X -> tokens at U (0 at the end). U after the 0.
-crunch: clr LISTQ               ; 1: in DATA
+; The line at X -> tokens at U (0 at the end). U after the 0. A number is FEh, its
+; type and its value as in memory (01h a byte and 02h a word for an integer, 04h
+; single, 08h double); a line number after GOTO, GOSUB, THEN, ELSE, RESTORE, RESUME
+; and RUN (and the list of ON ... GO) is FEh F2h and the number. ELSE is kept as
+; ":" ELSE. &H, &O, DATA, REM and strings stay as they are typed.
+crunch: clr LISTQ               ; bit 0: in DATA, 1: line numbers, 2/3: GO now/last
 .lp:    lda ,x
         lbeq .end
         cmpa #'"'
         lbeq .str
-        tst LISTQ
+        ldb LISTQ
+        bitb #01h
         lbne .data
         cmpa #' '
         lbeq .cp
-        cmpa #'?'
+        cmpa #','               ; a list of line numbers goes on after a comma
+        beq .lk
+        bitb #02h
+        beq .ls1
+        lbsr isdigit
+        bcc .lk
+.ls1:   andb #04h               ; anything else ends it; GO is remembered once
+        lslb
+        pshs b
+        ldb LISTQ
+        andb #0F1h
+        orb ,s+
+        stb LISTQ
+.lk:    cmpa #'?'
         bne .n1
         lda #TK_PRINT
         leax 1,x
@@ -353,10 +371,12 @@ crunch: clr LISTQ               ; 1: in DATA
         leas 2,s                ; matched
         lda ,y+
         sta ,u+
+        lbsr .mark
         cmpa #87h
         bne .lp2
         lda ,y
         sta ,u+
+        lbsr .mark
 .lp2:   lbra .lp
 .abn3:  lda ,y+
         cmpa #87h
@@ -395,14 +415,24 @@ crunch: clr LISTQ               ; 1: in DATA
 .nc:    sta ,u+
         leax 1,x
         bra .name
-.tok:   sta ,u+
+.tok:   cmpa #TK_ELSE           ; ":" ELSE
+        bne .tk1
+        ldb -1,u
+        cmpb #':'
+        beq .tk1
+        ldb #':'
+        stb ,u+
+.tk1:   sta ,u+
+        lbsr .mark
         cmpa #TK_REM
         beq .rest
         cmpa #TK_REM2
         beq .rest
         cmpa #TK_DATA
         lbne .lp
-        inc LISTQ
+        ldb LISTQ
+        orb #01h
+        stb LISTQ
         lbra .lp
 .rest:  lda ,x+                 ; REM: the rest as it is
         sta ,u+
@@ -446,48 +476,85 @@ crunch: clr LISTQ               ; 1: in DATA
 .a3:    sta ,u+
         leax 1,x
         bra .a2
-        ; a number: digits, ".", an exponent, a type character
-.num:   lda ,x
-        cmpa #'.'
-        beq .nd
+        ; a number: as fin reads it, in its type; a line number: F2h
+.num:   ldb LISTQ
+        bitb #02h
+        beq .nv
         lbsr isdigit
-        bcs .ne
-.nd:    sta ,u+
-        leax 1,x
-        bra .num
-.ne:    lbsr upcase
-        cmpa #'E'
-        beq .ex
-        cmpa #'D'
-        bne .nt
-.ex:    ldb 1,x                 ; only with a digit or a sign after it
-        cmpb #'+'
-        beq .ex2
-        cmpb #'-'
-        beq .ex2
-        cmpb #'0'
-        blo .nt
-        cmpb #'9'
-        bhi .nt
-.ex2:   sta ,u+
-        stb ,u+
-        leax 2,x
-.ed:    lda ,x
-        lbsr isdigit
-        bcs .nt
-        sta ,u+
-        leax 1,x
-        bra .ed
-.nt:    lda ,x
-        cmpa #'%'
-        beq .nt2
-        cmpa #'!'
-        beq .nt2
-        cmpa #'#'
-        lbne .lp
-.nt2:   sta ,u+
-        leax 1,x
+        bcs .nv
+        lbsr linum
+        pshs d
+        ldd #0FEF2h
+        std ,u++
+        puls d
+        std ,u++
         lbra .lp
+.nv:    ldd TP
+        pshs d,u
+        stx TP
+        lbsr fin
+        ldx TP
+        puls d,u
+        std TP
+        lda #TK_CON
+        sta ,u+
+        lda FAC1T
+        cmpa #2
+        bne .nr
+        ldd FAC1+2
+        tsta
+        bne .nw
+        lda #1
+        sta ,u+
+        stb ,u+
+        bra .np
+.nw:    pshs d
+        lda #2
+        sta ,u+
+        puls d
+        std ,u++
+.np:    lda -1,x                ; a "%" typed stays after it
+        cmpa #'%'
+        lbne .lp
+        sta ,u+
+        lbra .lp
+.nr:    sta ,u+
+        pshs x
+        tfr u,x
+        lbsr movmf
+        puls x
+        ldb FAC1T
+        leau b,u
+        lbra .lp
+
+; Token A was put: GO, and the words a line number follows (TO / SUB after GO).
+; Everything kept.
+.mark:  pshs d
+        ldb LISTQ
+        cmpa #TK_GO
+        bne .m1
+        orb #04h
+        bra .ms
+.m1:    cmpa #TK_TO
+        beq .m2
+        cmpa #TK_SUB
+        bne .m3
+.m2:    bitb #0Ch
+        beq .mr
+        bra .on
+.m3:    cmpa #TK_THEN
+        beq .on
+        cmpa #TK_ELSE
+        beq .on
+        cmpa #8Ah               ; RESTORE
+        beq .on
+        cmpa #9Ch               ; RESUME
+        beq .on
+        cmpa #88h               ; RUN
+        bne .mr
+.on:    orb #02h
+.ms:    stb LISTQ
+.mr:    puls d,pc
 
 ; Look the word at X up in the table at Y (A = its first token): carry clear and
 ; A = the token, X after the word; carry set if none matches.
@@ -542,14 +609,85 @@ relink: pshs d,x,u
 .l:     ldd ,x
         beq .end
         leau 4,x
-.s:     tst ,u+
-        bne .s
+        bsr lnend
         stu ,x
         tfr u,x
         bra .l
 .end:   leax 2,x
         stx VARTAB
         puls d,x,u,pc
+
+; U in a line's text: U after its 0 (strings, REM, DATA and the numbers are
+; stepped over: they may hold any byte). D lost.
+lnend:  lda ,u+
+        beq .r
+        cmpa #'"'
+        beq .q
+        cmpa #TK_REM
+        beq .rm
+        cmpa #TK_REM2
+        beq .rm
+        cmpa #TK_DATA
+        beq .dt
+        cmpa #TK_FUNC
+        beq .f
+        cmpa #TK_CON
+        bne lnend
+        ldb ,u+
+        andb #0Fh
+        leau b,u
+        bra lnend
+.f:     leau 1,u
+        bra lnend
+.q:     lda ,u+
+        beq .r
+        cmpa #'"'
+        bne .q
+        bra lnend
+.rm:    tst ,u+
+        bne .rm
+.r:     rts
+.dt:    lda ,u+                 ; DATA: to ":" or the end
+        beq .r
+        cmpa #':'
+        beq lnend
+        cmpa #'"'
+        bne .dt
+.dq:    lda ,u+
+        beq .r
+        cmpa #'"'
+        bne .dq
+        bra .dt
+
+; X at a number's type (after its FEh): X after the number. Everything else kept.
+conskp: pshs b
+        ldb ,x+
+        andb #0Fh
+        abx
+        puls b,pc
+
+; X at a number (its FEh): D = its value if it is an integer or a line number
+; (carry clear), carry set if it is not; X after it
+conint: ldb 1,x
+        cmpb #1
+        beq .b
+        cmpb #2
+        beq .w
+        cmpb #0F2h
+        beq .w
+        leax 1,x
+        bsr conskp
+        orcc #01h
+        rts
+.b:     ldb 2,x
+        clra
+        leax 3,x
+        andcc #0FEh
+        rts
+.w:     ldd 2,x
+        leax 4,x
+        andcc #0FEh
+        rts
 
 ; Move D bytes from X to U (either way). D, X, U lost.
 bmove:  std TMP4
@@ -593,8 +731,7 @@ inslnx: std TMP3
 .new:   tst KBUF
         beq .done
         ldu #KBUF               ; the size: 4 + the tokens and the 0
-.len:   tst ,u+
-        bne .len
+        lbsr lnend
         tfr u,d
         subd #KBUF-4
         std TMP2
@@ -615,10 +752,14 @@ inslnx: std TMP3
         ldd TMP3
         std 2,u
         leau 4,u
+        ldd TMP2
+        addd #KBUF-4
+        std TMP4
         ldx #KBUF
 .c:     lda ,x+
         sta ,u+
-        bne .c
+        cmpx TMP4
+        blo .c
 .done:  lbra relink
 
 ; Out of Memory unless D (an address the variables or arrays reach) leaves room
@@ -861,7 +1002,7 @@ chrget: pshs x
         leax 1,x
         bra chrg2
 ; A = the character at TP after the spaces (TP moves to it). Z set at the end of
-; a statement (0, ":", ELSE, '), carry set for a digit. X kept.
+; a statement (0, ":", ELSE, '), carry set for a digit or a number (FEh). X kept.
 chrgot: pshs x
         ldx TP
 chrg2:  lda ,x
@@ -878,9 +1019,14 @@ chrg2:  lda ,x
         beq .z
         cmpa #0
         beq .z
+        cmpa #TK_CON
+        beq .c
         cmpa #'0'
         blo .nd
         cmpa #':'               ; carry set for 0-9, Z clear
+        puls x,pc
+.c:     andcc #0FBh
+        orcc #01h
         puls x,pc
 .nd:    andcc #0FAh
 .z:     puls x,pc
@@ -910,11 +1056,16 @@ linget: lbsr chrgot
         ldd DOTLN
         andcc #0FEh
         rts
-.n:     lbsr isdigit
+.n:     ldx TP
+        cmpa #TK_CON
+        bne .a
+        lbsr conint
         bcs .no
-        ldx TP
+        bra .got
+.a:     lbsr isdigit
+        bcs .no
         lbsr linum
-        stx TP
+.got:   stx TP
         pshs d
         lbsr chrgot
         puls d
@@ -961,8 +1112,12 @@ datskp: ldx TP
         beq .e
         leax 1,x
         cmpa #TK_FUNC
-        bne .q
+        bne .c
         leax 1,x
+        bra .l
+.c:     cmpa #TK_CON
+        bne .q
+        lbsr conskp
         bra .l
 .q:     cmpa #'"'
         bne .l
@@ -1223,10 +1378,10 @@ listln: ldd 2,x
         leax 4,x
         clr LISTQ               ; bit 0 quotes, bit 1 REM, bit 2 DATA
 .l:     lda ,x+
-        beq .end
+        lbeq .end
         ldb LISTQ
         bitb #02h
-        bne .out
+        lbne .out
         cmpa #'"'
         bne .nq
         eorb #01h
@@ -1240,8 +1395,15 @@ listln: ldd 2,x
         bne .out
         clr LISTQ
         bra .out
-.t:     tsta
+.t:     cmpa #':'               ; the ":" of ":" ELSE is not shown
+        bne .t1
+        ldb ,x
+        cmpb #TK_ELSE
+        beq .l
+.t1:    tsta
         bpl .out
+        cmpa #TK_CON
+        lbeq .con
         cmpa #TK_FUNC
         beq .fn
         cmpa #TK_REM
@@ -1264,7 +1426,7 @@ listln: ldd 2,x
         bhi .wp
         ldy DSKSTW              ; the disk BASIC's word
         suba #TK_DSK1-80h
-.wp:    bsr pword
+.wp:    lbsr pword
         bra .l
 .fn:    lda ,x+
         beq .end
@@ -1279,8 +1441,71 @@ listln: ldd 2,x
         suba #FN_DSK1-80h
         bra .wp
 .out:   lbsr outchr
-        bra .l
+        lbra .l
 .end:   lbra crdo
+        ; a number: an integer or a line number as it is; a real as PRINT shows
+        ; it, with "!" or "#" when it would be read back as another type
+.con:   ldb ,x                  ; the type
+        cmpb #4
+        beq .cr
+        cmpb #8
+        beq .cr
+        leax -1,x
+        lbsr conint
+        lbcs .l
+        pshs x
+        lbsr outdec
+        puls x
+        lbra .l
+.cr:    stb FAC1T
+        leax 1,x
+        pshs x
+        lbsr movfm
+        ldb FAC1T
+        lda FAC1
+        pshs d                  ; its exponent and type
+        lbsr fout
+        lda ,x
+        cmpa #' '
+        bne .c1
+        leax 1,x
+.c1:    clrb                    ; the digits; bit 6: ".", bit 7: anything else
+.c2:    lda ,x+
+        beq .c4
+        lbsr outchr
+        cmpa #'.'
+        beq .cd
+        cmpa #'0'
+        blo .c3
+        cmpa #'9'
+        bhi .c3
+        incb
+        bra .c2
+.cd:    orb #40h
+        bra .c2
+.c3:    orb #80h
+        bra .c2
+.c4:    tstb
+        bmi .c6
+        lda 1,s
+        cmpa #8
+        bne .c5
+        andb #3Fh
+        cmpb #7                 ; double: 8 digits read back as one
+        bhi .c6
+        lda #'#'
+        bra .c7
+.c5:    bitb #40h               ; single: with a "." it is read back as one
+        bne .c6
+        lda ,s                  ; below 32768 it is read back as an integer
+        cmpa #90h
+        bhs .c6
+        lda #'!'
+.c7:    lbsr outchr
+.c6:    puls d
+        puls x
+        abx
+        lbra .l
 
 ; Print the word for token A (80h-) from the table at Y
 pword:  pshs x

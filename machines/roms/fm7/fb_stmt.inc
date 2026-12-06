@@ -322,6 +322,8 @@ s_if:   lbsr frmevl
         beq .eol2
         cmpa #TK_IF
         beq .if
+        cmpa #TK_CON
+        beq .fe
         cmpa #TK_ELSE
         bne .l
         tst CNT1
@@ -329,6 +331,8 @@ s_if:   lbsr frmevl
         dec CNT1
         bra .l
 .if:    inc CNT1
+        bra .l
+.fe:    lbsr conskp
         bra .l
 .ff:    leax 1,x
         bra .l
@@ -635,6 +639,8 @@ forskp: clr CNT1
         beq .data
         cmpa #TK_FOR
         beq .for
+        cmpa #TK_CON
+        beq .fe
         cmpa #TK_NEXT
         bne .l
 .nx:    dec CNT1                ; each variable of NEXT closes one
@@ -658,6 +664,8 @@ forskp: clr CNT1
         lbra nextc
 .for:   inc CNT1
         bra .l
+.fe:    lbsr conskp
+        bra .l
 .ff:    leax 1,x
         bra .l
 .q:     lda ,x+
@@ -670,7 +678,7 @@ forskp: clr CNT1
 .rem:   tst ,x+
         bne .rem
         leax -1,x
-        bra .l
+        lbra .l
 .data:  stx TP
         lbsr datskp
         ldx TP
@@ -754,6 +762,8 @@ s_while:
         beq .rem
         cmpa #TK_WHILE
         beq .w
+        cmpa #TK_CON
+        beq .fe
         cmpa #TK_WEND
         bne .l
         dec CNT1
@@ -761,6 +771,8 @@ s_while:
         stx TP
         lbra nxtstt
 .w:     inc CNT1
+        bra .l
+.fe:    lbsr conskp
         bra .l
 .ff:    leax 1,x
         bra .l
@@ -1655,9 +1667,13 @@ datnxt: ldx DATPTR
         beq .rem
         cmpa #TK_REM2
         beq .rem
+        cmpa #TK_CON
+        beq .fe
         cmpa #TK_FUNC
         bne .scan
         leax 1,x
+        bra .scan
+.fe:    lbsr conskp
         bra .scan
 .str:   lda ,x+
         beq .eol
@@ -1777,9 +1793,13 @@ s_def:  cmpa #TK_USR
 .usr:   clrb                    ; DEF USR[n] = address
         lbsr chrget
         bcc .p
+        cmpa #TK_CON
+        beq .c
         suba #'0'
         tfr a,b
         lbsr chrget
+        bra .p
+.c:     lbsr usrnum
 .p:     pshs b
         ldb #TK_EQ
         lbsr synchr
@@ -2017,6 +2037,8 @@ s_renum:
         beq .dat
         cmpa #TK_FUNC
         beq .fn
+        cmpa #TK_CON
+        beq .con
         cmpa #TK_TO             ; GO TO, GO SUB: a list (ON ... GO)
         beq .lst
         cmpa #TK_SUB
@@ -2033,6 +2055,14 @@ s_renum:
         beq .one
         bra .sc
 .fn:    leax 1,x
+        bra .sc
+.con:   ldb ,x                  ; a line number (F2h) changes in place
+        cmpb #0F2h
+        beq .ref
+        lbsr conskp
+        bra .sc
+.ref:   leax 1,x
+        lbsr rnf2
         bra .sc
 .str:   lda ,x+
         beq .ln
@@ -2062,10 +2092,10 @@ s_renum:
         leax 1,x
         bra .num
 .n1:    lbsr isdigit
-        bcs .sc
+        lbcs .sc
         lbsr rnref              ; the number at X changed, X after it
         tst CNT2
-        beq .sc
+        lbeq .sc
 .n2:    lda ,x
         cmpa #' '
         bne .n3
@@ -2087,6 +2117,28 @@ s_renum:
 .done:  lbsr relink
         lbsr clrvar
         lbra ready
+
+; The line number at X (F2h's two bytes): its new number. X after it.
+rnf2:   ldd ,x
+        pshs x
+        lbsr fndlin             ; not a line, or before old: left alone
+        bcc .k
+        cmpx TMP6
+        blo .k
+        stx TMP4
+        ldx TMP6
+        ldd RNEW
+.ix:    cmpx TMP4
+        beq .g
+        addd RSTEP
+        ldx ,x
+        bra .ix
+.g:     puls x
+        std ,x++
+        rts
+.k:     puls x
+        leax 2,x
+        rts
 
 ; The line number in the text at X: changed to its new number (the text moves
 ; when its length changes). X after it.

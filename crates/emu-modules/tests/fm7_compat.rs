@@ -712,7 +712,7 @@ fn basic_starts_with_its_banner_and_prints() {
 }
 
 /// SAVE / LOAD of a program in binary and in ascii, and a data file, on the tape
-/// (this ROM's own tape format: see fb_mach.inc).
+/// (the format: see fb_mach.inc).
 #[test]
 fn basic_saves_and_loads_on_the_tape() {
     let mut m = basic();
@@ -748,6 +748,219 @@ list
 open \"i\",#1,\"DAT\":input #1,a,b$,c$:print a;b$;c$;eof(1):close
 ", 6);
     assert!(t.contains(" 12.5 x yz-1"), "data: {}", t);
+}
+
+/// The bytes as a .t77 image: each byte a start bit (0), the bits from bit 0 and two
+/// stop bits (1); a bit is a cycle, high then low, of 51 (0) or 102 (1) units.
+fn t77(bytes: &[u8]) -> Vec<u8> {
+    let mut v = b"XM7 TAPE IMAGE 0".to_vec();
+    let mut cycle = |one: bool| {
+        let (h, l): (u16, u16) = if one { (51, 51) } else { (26, 25) };
+        v.extend_from_slice(&(0x8000 | h).to_be_bytes());
+        v.extend_from_slice(&l.to_be_bytes());
+    };
+    for &b in bytes {
+        cycle(false);
+        for i in 0..8 {
+            cycle(b >> i & 1 != 0);
+        }
+        cycle(true);
+        cycle(true);
+    }
+    v
+}
+
+/// The bytes on a .t77 image (the cycles longer than 76 units are 1s)
+fn t77_bytes(d: &[u8]) -> Vec<u8> {
+    let w: Vec<u16> = d[16..].chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let mut bits = vec![];
+    let mut i = 0;
+    while i + 1 < w.len() {
+        if w[i] & 0x8000 != 0 && w[i + 1] & 0x8000 == 0 {
+            bits.push((w[i] & 0x7FFF) + w[i + 1] > 76);
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = vec![];
+    let mut i = 0;
+    while i + 9 <= bits.len() {
+        if bits[i] {
+            i += 1;
+            continue;
+        }
+        out.push((0..8).fold(0u8, |a, k| a | (bits[i + 1 + k] as u8) << k));
+        i += 9;
+        while i < bits.len() && bits[i] {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A block of the tape: 01h 3Ch, the type, the length, the data, the checksum
+fn tape_block(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xFF; 20];
+    v.extend_from_slice(&[0x01, 0x3C, kind, data.len() as u8]);
+    v.extend_from_slice(data);
+    v.push(data.iter().fold(kind.wrapping_add(data.len() as u8), |a, &b| a.wrapping_add(b)));
+    v.extend_from_slice(&[0xFF; 4]);
+    v
+}
+
+/// Program text at 0790h from its lines (the line number and the tokens, without
+/// the link and the 0): the links filled in, the end mark after them
+fn program_text(lines: &[&[u8]]) -> Vec<u8> {
+    let mut text = vec![];
+    let mut at = 0x0790u16;
+    for l in lines {
+        at += l.len() as u16 + 3;
+        text.extend_from_slice(&at.to_be_bytes());
+        text.extend_from_slice(l);
+        text.push(0);
+    }
+    text.extend_from_slice(&[0, 0]);
+    text
+}
+
+/// The published tape format of a BASIC program in binary: the header block (the
+/// name, type 0, binary), a data block of FFh (not protected), the UNLIST line
+/// (FFFFh: none) and the text as it is in memory, the end block. SAVE writes it and
+/// LOAD reads it. The program is one DumpListEditor wrote (its numbers FEh, the
+/// type and the value).
+#[test]
+fn basic_programs_on_the_tape_are_in_the_published_format() {
+    // 100 CLS / 110 FOR C=0 TO 7 / 120  LINE(80*C,0)-(80*C+79,199),C,BF / 130 NEXT
+    let l110: &[u8] = b"\x00\x6E\x81 C\xE6\xFE\x01\x00 \xCD \xFE\x01\x07";
+    let l120 = b"\xB6(\xFE\x01\x50\xDBC,\xFE\x01\x00)\xDA(\xFE\x01\x50\xDBC\xD9\xFE\x01\x4F,\xFE\x01\xC7),C,BF";
+    let l120s = [b"\x00\x78  ".as_slice(), l120].concat();
+    let l120t = [b"\x00\x78".as_slice(), l120].concat();
+    let text = program_text(&[&[0x00, 0x64, 0xA4], l110, &l120s, &[0x00, 0x82, 0x82]]);
+    let mut head = b"BASIC   ".to_vec();
+    head.resize(20, 0);
+    let mut data = vec![0xFF, 0xFF, 0xFF];
+    data.extend_from_slice(&text);
+    let mut tape = vec![0xFF; 100];
+    tape.extend(tape_block(0, &head));
+    tape.extend(tape_block(1, &data));
+    tape.extend(tape_block(0xFF, &[]));
+    let mut m = basic();
+    m.insert_media("tape", t77(&tape), "prog.t77").unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "load\nlist\n", 6);
+    assert!(t.contains("100 CLS\n110 FOR C=0 TO 7\n120   LINE(80*C,0)-(80*C+79,199),C,BF\n130 NEXT"), "{}", t);
+    // it runs: eight bars 80 dots wide in colours 0-7 (blue, red, green planes)
+    let t = run_basic(&mut m, "run\n", 3);
+    assert!(t.trim_end().ends_with("Ready") && !t.contains("Error"), "{}", t);
+    for c in 0..8u32 {
+        let a = 100 * 80 + c * 10 + 5;
+        let planes: Vec<u8> = (0..3).map(|p| m.mem_read("sub", p * 0x4000 + a).unwrap()).collect();
+        let want: Vec<u8> = (0..3).map(|p| if c >> p & 1 != 0 { 0xFF } else { 0 }).collect();
+        assert_eq!(planes, want, "colour {}", c);
+    }
+    // a protected program is not read
+    let mut prot = data.clone();
+    prot[0] = 0xFE;
+    let mut tape2 = vec![0xFF; 100];
+    tape2.extend(tape_block(0, &head));
+    tape2.extend(tape_block(1, &prot));
+    tape2.extend(tape_block(0xFF, &[]));
+    m.insert_media("tape", t77(&tape2), "prot.t77").unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls\nload\n", 6);
+    assert!(t.contains("Bad File Mode"), "{}", t);
+    // SAVE writes the same blocks
+    let mut m = basic();
+    m.media_command("tape", MediaCmd::NewBlank).unwrap();
+    m.media_command("tape", MediaCmd::Record).unwrap();
+    let t = run_basic(&mut m, "100 cls\n110 for c=0 to 7\n120 line(80*c,0)-(80*c+79,199),c,bf\n130 next\nsave \"BASIC\"\n", 6);
+    assert!(t.trim_end().ends_with("Ready"), "{}", t);
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    let got = t77_bytes(&m.save_media("tape").expect("recording"));
+    let mut blocks = vec![];
+    let mut i = 0;
+    while let Some(k) = got[i..].windows(2).position(|w| w == [0x01, 0x3C]) {
+        let b = i + k + 2;
+        let (kind, n) = (got[b], got[b + 1] as usize);
+        blocks.push((kind, got[b + 2..b + 2 + n].to_vec(), got[b + 2 + n]));
+        i = b + 3 + n;
+    }
+    let block = |kind: u8, d: &[u8]| (kind, d.to_vec(), d.iter().fold(kind.wrapping_add(d.len() as u8), |a, &b| a.wrapping_add(b)));
+    let mut data = vec![0xFF, 0xFF, 0xFF];
+    data.extend(program_text(&[&[0x00, 0x64, 0xA4], l110, &l120t, &[0x00, 0x82, 0x82]]));
+    assert_eq!(blocks, [block(0, &head), block(1, &data), block(0xFF, &[])]);
+}
+
+/// The program's text (0790h up to VARTAB)
+fn text_bytes(m: &mut Machine) -> Vec<u8> {
+    let end = u16::from_be_bytes([m.mem_read("main", 0x35).unwrap(), m.mem_read("main", 0x36).unwrap()]) as u32;
+    (0x790..end).map(|a| m.mem_read("main", a).unwrap()).collect()
+}
+
+/// Numbers in the text are kept as F-BASIC keeps them (and as DumpListEditor
+/// writes them): FEh, then 01h and a byte or 02h and a word for an integer, 04h and
+/// a single, 08h and a double, as in memory; F2h and the number for a line number
+/// after GOTO, GOSUB, THEN and ELSE; ELSE is ":" ELSE. Hex and octal, DATA, REM
+/// and strings stay as typed. LIST shows them again, and they run.
+#[test]
+fn numbers_in_the_text_are_kept_in_binary() {
+    let mut m = basic();
+    let prog = "10 A=0:A=255:A=256:A=32767:A=-1
+20 A=1.5:A=3.14159:A=1E10:A=1.23456789#:A=12345678
+30 A=&H1F:A=&HFFFF:A=&O17:A=1%:A=1!
+40 GOTO 10:GOSUB 20:IF A THEN 10 ELSE 20
+50 DATA 1,2,3:PRINT \"12\":REM 123
+";
+    run_basic(&mut m, prog, 1);
+    let l10 = b"\x00\x0AA\xE6\xFE\x01\x00:A\xE6\xFE\x01\xFF:A\xE6\xFE\x02\x01\x00:A\xE6\xFE\x02\x7F\xFF:A\xE6\xDA\xFE\x01\x01";
+    // (3.14159 and 1.23456789 rounded to the nearest, as F-BASIC's own reading does)
+    let l20 = b"\x00\x14A\xE6\xFE\x04\x81\x40\x00\x00:A\xE6\xFE\x04\x82\x49\x0F\xD0:A\xE6\xFE\x04\xA2\x15\x02\xF9:\
+A\xE6\xFE\x08\x81\x1E\x06\x52\x14\x1E\xF0\xDC:A\xE6\xFE\x08\x98\x3C\x61\x4E\x00\x00\x00\x00";
+    let l30 = b"\x00\x1EA\xE6&H1F:A\xE6&HFFFF:A\xE6&O17:A\xE6\xFE\x01\x01%:A\xE6\xFE\x04\x81\x00\x00\x00";
+    let l40 = b"\x00\x28\x87\xCD \xFE\xF2\x00\x0A:\x87\xCE \xFE\xF2\x00\x14:\x89 A \xD6 \xFE\xF2\x00\x0A :\x8F \xFE\xF2\x00\x14";
+    let l50 = b"\x00\x32\x83 1,2,3:\xB9 \"12\":\x8C 123";
+    assert_eq!(text_bytes(&mut m), program_text(&[l10, l20, l30, l40, l50]));
+    let t = run_basic(&mut m, "cls\nlist\n", 2);
+    assert!(
+        t.contains(
+            "10 A=0:A=255:A=256:A=32767:A=-1
+20 A=1.5:A=3.14159:A=1E+10:A=1.23456789:A=12345678
+30 A=&H1F:A=&HFFFF:A=&O17:A=1%:A=1!
+40 GOTO 10:GOSUB 20:IF A THEN 10 ELSE 20
+50 DATA 1,2,3:PRINT \"12\":REM 123"
+        ),
+        "{}",
+        t
+    );
+    // a double that looks like a short number, a single like an integer: "#" / "!"
+    let t = run_basic(&mut m, "new\n10 a=2#:b=3!:c=40000:d=1.5#\ncls\nlist\n", 2);
+    assert!(t.contains("10 A=2#:B=3!:C=40000:D=1.5#"), "{}", t);
+    // they run: GOTO / GOSUB / IF ... ELSE / ON ... GOTO, FOR, WHILE, READ
+    let t = run_basic(
+        &mut m,
+        "new
+10 a=0:gosub 100:on a goto 20,30
+20 print \"no\":end
+30 if a=2 then 40 else 20
+40 for i=1 to 3:s=s+i*1.5:next:print s;
+50 while a<5:a=a+1:wend:print a;
+60 read x,y$:print x;y$;&h10;
+70 if a=0 then print \"no\" else print 1e3
+80 end
+90 data 7,ok
+100 a=a+2:return
+cls
+run
+",
+        3,
+    );
+    assert!(t.contains(" 9  5  7 ok 16  1000\n"), "{}", t);
+    // RENUM moves the line numbers in the text (they keep their size)
+    let t = run_basic(&mut m, "renum 1000,10,5\ncls\nlist 1000-1020\n", 3);
+    assert!(t.contains("1000 A=0:GOSUB 1045:ON A GOTO 1005,1010\n1005 PRINT \"no\":END\n1010 IF A=2 THEN 1015 ELSE 1005"), "{}", t);
+    let t = run_basic(&mut m, "cls\nrun\n", 3);
+    assert!(t.contains(" 9  5  7 ok 16  1000\n"), "{}", t);
 }
 
 // ---------------------------------------------------------------- disk BASIC
@@ -881,7 +1094,8 @@ files
     let fat = &s[&(1, 0, 1)];
     assert_eq!((fat[5], fat[6]), (0xC0, 0xFF));
     let prog = &s[&(2, 0, 1)];
-    assert_eq!((prog[0], prog[3], prog[4]), (0xFF, 0x00, 0x0A), "FFh, then the text");
+    assert_eq!(&prog[..3], &[0xFF, 0xFF, 0xFF], "FFh (not protected), the UNLIST line (none)");
+    assert_eq!((prog[5], prog[6]), (0x00, 0x0A), "then the text");
 }
 
 /// Sequential files over more than a cluster, append, EOF, LOF, INPUT$

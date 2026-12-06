@@ -1,13 +1,12 @@
 ; F-BASIC: the machine's statements (screen, graphics, sound) and the cassette files
 ; (included by fbasic30.asm).
 ;
-; Cassette files (CAS0:). The analysis manual documents the routines but not the
-; recording, so this format is this ROM's own guess and is not checked against real
-; tapes: a leader of FFh bytes, then blocks of 01h 3Ch, the type (00h header, 01h
-; data, FFh end), the length, the data and a checksum (the sum of the type, the
-; length and the data). The header holds the name (8), the file type (0 BASIC,
-; 1 data, 2 machine code) and the ascii flag (FFh), then zeros (20 bytes). A BASIC
-; program in binary is FFh and the text; machine code is 00h, the length, the
+; Cassette files (CAS0:): a leader of FFh bytes, then blocks of 01h 3Ch, the type
+; (00h header, 01h data, FFh end), the length, the data and a checksum (the sum of
+; the type, the length and the data). The header holds the name (8), the file type
+; (0 BASIC, 1 data, 2 machine code) and the ascii flag (FFh), then zeros (20
+; bytes). A BASIC program in binary is FFh (FEh: protected), the UNLIST line (FFFFh:
+; none) and the text as it is in memory; machine code is 00h, the length, the
 ; address and the bytes, then FFh 00h 00h and the start address. One file can be
 ; open at a time.
 
@@ -2058,7 +2057,11 @@ savbas: clr FTYPE
         lbsr fopen
         tst FASCII
         bne .asc
-        lda #0FFh
+        lda #0FFh               ; not protected
+        lbsr cputb
+        lda UNLIST
+        lbsr cputb
+        lda UNLIST+1
         lbsr cputb
         ldx TXTTAB
 .b:     cmpx VARTAB
@@ -2183,8 +2186,16 @@ loadpg: clr CURFN
         tst FASCII
         bne .asc
         ldx TXTTAB
-        lbsr cgetb              ; FFh
+        lbsr cgetb              ; FFh (FEh: protected, not read here)
         bcs .e
+        cmpa #0FFh
+        bne .bm
+        lbsr cgetb              ; the UNLIST line
+        bcs .e
+        sta UNLIST
+        lbsr cgetb
+        bcs .e
+        sta UNLIST+1
 .b:     lbsr cgetb
         bcs .e
         sta ,x+
@@ -2195,6 +2206,11 @@ loadpg: clr CURFN
         clr 1,x
         lbsr fclos1
         lbra relink
+.bm:    clr ,x
+        clr 1,x
+        lbsr fclos1
+        ldb #51                 ; Bad File Mode
+        lbra error
 .asc:   bsr mergea
         lbra fclos1
 

@@ -150,8 +150,11 @@ unary:  lbsr chrgot
 primary:
         lbsr chrgot
         lbeq moerr
-        bcs .num
-        cmpa #'.'
+        bcc .nn
+        cmpa #TK_CON            ; a number in the text, or digits
+        beq .con
+        bra .num
+.nn:    cmpa #'.'
         beq .num
         cmpa #'&'
         beq .num
@@ -166,9 +169,9 @@ primary:
         cmpa #TK_USR
         lbeq usrfn
         cmpa #TK_ERL
-        beq .erl
+        lbeq .erl
         cmpa #TK_ERR
-        beq .err
+        lbeq .err
         lbsr isalpha
         lbcs snerr
         lbsr ptrrd              ; a variable
@@ -180,6 +183,32 @@ primary:
 .sv:    stx FAC1+2
         rts
 .num:   lbra fin
+.con:   ldx TP                  ; a number in the text
+        lbsr conint
+        bcs .real
+        stx TP
+        lbsr givd
+        lda ,x                  ; (a "%" after an integer)
+        cmpa #'%'
+        bne .cr
+        leax 1,x
+        stx TP
+.cr:    rts
+.real:  ldx TP
+        ldb 1,x
+        cmpb #4
+        beq .r4
+        cmpb #8
+        lbne snerr
+.r4:    stb FAC1T
+        leax 2,x
+        pshs x
+        lbsr movfm
+        puls x
+        ldb FAC1T
+        abx
+        stx TP
+        rts
 .par:   lbsr chrget
         lbsr frmevl
         ldb #')'
@@ -1999,9 +2028,13 @@ fncall: lbsr chrget
 usrfn:  clrb
         lbsr chrget
         bcc .p
+        cmpa #TK_CON
+        beq .c
         suba #'0'
         tfr a,b
         lbsr chrget
+        bra .p
+.c:     lbsr usrnum
 .p:     pshs b
         lbsr parn
         puls b
@@ -2009,3 +2042,12 @@ usrfn:  clrb
         ldx #USRAD
         jsr [b,x]
         rts
+
+; The number after USR as a number in the text: B (0-9), TP after it
+usrnum: ldx TP
+        lbsr conint
+        lbcs snerr
+        cmpd #9
+        lbhi fcerr
+        stx TP
+        lbra chrgot
