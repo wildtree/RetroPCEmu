@@ -52,6 +52,31 @@ nxtarg: lbsr chrgot
         andcc #0FEh
         rts
 
+; "," and an optional function (PSET, PRESET, OR, AND, XOR, NOT, or its code as
+; a number): carry set if it is left out, else B = its code
+fnarg:  lbsr chrgot
+        beq argno
+        cmpa #','
+        lbne snerr
+        lbsr chrget
+        beq argno
+        cmpa #','
+        beq argno
+        ldx #fnwtab
+        clrb
+.l:     cmpa b,x
+        beq .w
+        incb
+        cmpb #6
+        blo .l
+        lbsr frmint
+        andcc #0FEh
+        rts
+.w:     lbsr chrget             ; (B kept)
+        andcc #0FEh
+        rts
+fnwtab: fcb 0A6h, 0A7h, TK_OR, TK_AND, TK_XOR, TK_NOT ; PSET PRESET OR AND XOR NOT
+
 ; Send the command at LBUF (B bytes) and wait for it (A = the error)
 gcmd:   lbsr outfl
         clr LBUF
@@ -330,7 +355,7 @@ pset0:  stb LBUF+9
         lbsr nxtarg
         bcs .f
         stb LBUF+8
-.f:     lbsr nxtarg
+.f:     lbsr fnarg
         bcs .go
         stb LBUF+9
 .go:    ldd GX
@@ -345,7 +370,7 @@ pset0:  stb LBUF+9
         lbsr gcmd
         lbra nxtstt
 
-; LINE [(x1, y1)]-(x2, y2)[, [function][, [colour][, B | BF]]]
+; LINE [@][(x1, y1)]-(x2, y2)[, [function][, [colour][, B | BF]]]
 ; LINE INPUT: lininp
 s_line: cmpa #TK_FUNC
         bne .g
@@ -357,7 +382,10 @@ s_line: cmpa #TK_FUNC
         stx TP
         lbsr chrget
         lbra lininp
-.g:     ldd LINEX               ; from the last point
+.g:     cmpa #'@'               ; (LINE@ is the same)
+        bne .g0
+        lbsr chrget
+.g0:    ldd LINEX               ; from the last point
         std LBUF+5
         ldd LINEY
         std LBUF+7
@@ -389,7 +417,7 @@ s_line: cmpa #TK_FUNC
         beq .go
         cmpa #','
         beq .c
-        ldx #.fns               ; a function word, else the colour
+        ldx #fnwtab             ; a function word, else the colour
         clrb
 .fl:    cmpa b,x
         beq .fn
@@ -424,7 +452,6 @@ s_line: cmpa #TK_FUNC
         ldb #14
         lbsr gcmd
         lbra nxtstt
-.fns:   fcb 0A6h, 0A7h, TK_OR, TK_AND, TK_XOR, TK_NOT ; PSET PRESET OR AND XOR NOT
 
 ; CONNECT (x, y)-(x, y)[-...][, colour[, function]]
 s_connect:
@@ -458,7 +485,7 @@ s_connect:
         lbsr nxtarg
         bcs .f
         stb LBUF+3
-.f:     lbsr nxtarg
+.f:     lbsr fnarg
         bcs .s
         stb LBUF+4
 .s:     lda #16h
@@ -540,7 +567,7 @@ s_symbol:
         lbsr nxtarg
         bcs .f
         stb LBUF+3
-.f:     lbsr nxtarg
+.f:     lbsr fnarg
         bcs .a
         stb LBUF+4
 .a:     lbsr nxtarg
@@ -559,9 +586,10 @@ s_symbol:
         lbsr gcmd
 .r:     lbra nxtstt
 
-; CIRCLE (x, y), r[, colour[, ratio]] (the rest is not drawn: a whole ellipse)
+; CIRCLE (x, y), r[, colour[, ratio[, start[, end[, F | N[, function]]]]]]
+; (start, end and F / N are read but not drawn: a whole ellipse)
 ; WRK: +0 x, +2 y, +4 d, +6 r, +8 colour, +9 points waiting, +10 the x scale,
-; +12 the y scale (8.8; 256: none)
+; +12 the y scale (8.8; 256: none), +14 the function
 s_circle:
         lbsr getxy
         ldb #','
@@ -572,6 +600,7 @@ s_circle:
         std WRK+6
         lda FORECOL
         sta WRK+8
+        clr WRK+14
         ldd #256
         std WRK+10
         std WRK+12
@@ -612,7 +641,25 @@ s_circle:
         lbsr udiv16
         ldd TMP1
         std WRK+10
-.skip:  lbsr datskp
+.skip:  lbsr nxtarg             ; the start and the end
+        lbsr nxtarg
+        lbsr chrgot             ; F or N
+        beq .go
+        cmpa #','
+        lbne snerr
+        lbsr chrget
+        beq .go
+        cmpa #','
+        beq .fn
+        lbsr upcase
+        cmpa #'F'
+        beq .fn1
+        cmpa #'N'
+        lbne snerr
+.fn1:   lbsr chrget
+.fn:    lbsr fnarg              ; the function
+        bcs .go
+        stb WRK+14
 .go:    clr WRK+9
         clra
         clrb
@@ -628,10 +675,13 @@ s_circle:
         ldd WRK
         ldx WRK+2
         bsr plot4
+        ldd WRK                 ; (at 45 degrees they are the same points)
+        cmpd WRK+2
+        beq .np
         ldd WRK+2
         ldx WRK
         bsr plot4
-        ldd WRK+4
+.np:    ldd WRK+4
         bpl .dp
         ldd WRK                 ; d += 2x + 3
         lslb
@@ -657,7 +707,7 @@ s_circle:
 .end:   lbsr ptflush
         lbra nxtstt
 
-; The four points (GX +- D, GY +- X), scaled
+; The four points (GX +- D, GY +- X), scaled; each once (XOR)
 plot4:  pshs x
         ldx WRK+10
         bsr scal
@@ -668,28 +718,23 @@ plot4:  pshs x
         std TMP4
         ldd GY
         addd TMP4
-        tfr d,x
-        ldd GX
-        addd TMP3
-        bsr ptadd
-        ldd GY
-        addd TMP4
-        tfr d,x
-        ldd GX
-        subd TMP3
-        bsr ptadd
+        bsr .two
+        ldd TMP4
+        beq .r
         ldd GY
         subd TMP4
-        tfr d,x
+.two:   tfr d,x                 ; (GX +- TMP3, X)
         ldd GX
         addd TMP3
+        pshs x
         bsr ptadd
-        ldd GY
-        subd TMP4
-        tfr d,x
+        puls x
+        ldd TMP3
+        beq .r
         ldd GX
         subd TMP3
         bra ptadd
+.r:     rts
 
 ; D * X / 256 (X < 256; else D)
 scal:   cmpx #256
@@ -719,7 +764,8 @@ ptadd:  pshs d,x
         stx 2,u
         lda WRK+8
         sta 4,u
-        clr 5,u
+        lda WRK+14
+        sta 5,u
         inc WRK+9
         lda WRK+9
         cmpa #20
@@ -1988,14 +2034,381 @@ s_kill: ldb #DV_KILL
 s_get:  ldb #DV_GET
         bra dskgp
 s_put:  ldb #DV_PUT
-dskgp:  cmpa #'@'               ; GET@ / PUT@ (graphics): not in this ROM
-        lbeq fcerr
+dskgp:  cmpa #'@'               ; GET@ / PUT@: the screen
+        lbeq gpat
 dskst:  ldx DSKVEC
         beq .no
         abx
         jmp [,x]
 .no:    ldb #60                 ; Device Unavailable
         lbra error
+
+        org auto
+; GET@ / PUT@ [A] (x1, y1)-(x2, y2), array[, G[, colours...] | , function[, colour]
+; | , colour]: the screen's characters (with their attributes: @A) or dots (G or
+; a function; the three planes: @A) to an array and back, through the sub
+; system's GCBLK1/2, PCBLK1/2, GGBLK1/2 and PGBLK1/2, in the manual's layout.
+; WRK: +0 X1, +2 Y1, +4 X2, +6 Y2, +8 bit 0 @A, bit 1 dots, bit 7 PUT, +9 the
+; colour, +10 the function, +11 the array's elements, +13 their bytes, +15 the
+; colours GET@ G looks for
+gpat:   clr WRK+8
+        cmpb #DV_PUT
+        bne .g
+        lda #80h
+        sta WRK+8
+.g:     lbsr chrget             ; after the "@"
+        lbsr upcase
+        cmpa #'A'
+        bne .xy
+        inc WRK+8
+        lbsr chrget
+.xy:    lbsr getxy
+        ldd GX
+        std WRK
+        ldd GY
+        std WRK+2
+        ldb #TK_MINUS
+        lbsr synchr
+        lbsr getxy
+        ldd GX
+        std WRK+4
+        ldd GY
+        std WRK+6
+        ldb #','
+        lbsr synchr
+        lbsr aryget
+        stx WRK+11
+        std WRK+13
+        lda FORECOL
+        sta WRK+9
+        clr WRK+10
+        tst WRK+8
+        lbmi gput
+        ; GET@: G and the colours
+        clr WRK+15
+        lbsr chrgot
+        beq .go
+        ldb #','
+        lbsr synchr
+        lbsr upcase
+        cmpa #'G'
+        lbne snerr
+        lda WRK+8
+        ora #02h
+        sta WRK+8
+        lbsr chrget
+        lda WRK+8               ; (GET@A: no colours)
+        bita #01h
+        bne .go
+.cl:    lbsr nxtarg             ; up to 8
+        bcs .cd
+        lda WRK+15
+        cmpa #8
+        lbhs fcerr
+        ldx #LBUF+12
+        andb #7
+        stb a,x
+        inc WRK+15
+        bra .cl
+.cd:    tst WRK+15              ; none: all but the background
+        bne .go
+        ldx #LBUF+12
+        clrb
+.ca:    cmpb BACKCOL
+        beq .cn
+        lda WRK+15
+        stb a,x
+        inc WRK+15
+.cn:    incb
+        cmpb #8
+        blo .ca
+.go:    lbsr endchk
+        lbsr gpsize             ; room for it
+        cmpd WRK+13
+        lbhi fcerr
+        lbsr gpbox
+        lda WRK+8
+        anda #03h
+        ldx #.cmds
+        lda a,x
+        sta LBUF+2
+        cmpa #1Bh               ; GGBLK1: the colours
+        bne .s
+        lda WRK+15
+        sta LBUF+11
+        addb WRK+15
+        incb
+.s:     lbsr gcmd
+        tsta
+        lbne fcerr
+        ldu WRK+11
+        ldy WRK+13
+.rx:    ldx #SUBBUF+4           ; the block's bytes to the array
+        ldb SUBBUF+3
+        beq .nx
+.c:     cmpy #0
+        lbeq fcerr              ; the array is too small
+        leay -1,y
+        lda ,x+
+        sta ,u+
+        decb
+        bne .c
+.nx:    lda SUBBUF+1            ; more: CONT
+        bpl .end
+        lda #64h
+        sta LBUF+2
+        ldb #3
+        pshs y,u
+        lbsr gcmd
+        puls y,u
+        tsta
+        lbne fcerr
+        bra .rx
+.end:   lbra nxtstt
+.cmds:  fcb 06h, 08h, 1Bh, 1Dh  ; GCBLK1, GCBLK2, GGBLK1, GGBLK2
+
+; PUT@: a colour (characters), or a function and a colour (dots)
+gput:   lbsr chrgot
+        beq .n
+        ldb #','
+        lbsr synchr
+        ldx #fnwtab
+        clrb
+.f:     cmpa b,x
+        beq .fn
+        incb
+        cmpb #6
+        blo .f
+        lda WRK+8               ; a colour: PUT@ only
+        bita #01h
+        lbne snerr
+        lbsr frmint
+        andb #7
+        stb WRK+9
+        bra .n
+.fn:    stb WRK+10
+        lda WRK+8
+        ora #02h
+        sta WRK+8
+        lbsr chrget
+        lda WRK+8               ; (PUT@A: no colour)
+        bita #01h
+        bne .n
+        lbsr nxtarg
+        bcs .n
+        andb #7
+        stb WRK+9
+.n:     lbsr endchk
+        lbsr gpsize             ; the bytes it takes
+        cmpd WRK+13
+        lbhi fcerr
+        std WRK+13
+        lbsr outfl
+        lbsr gpbox
+        lda WRK+8
+        anda #03h
+        ldx #.cmds
+        lda a,x
+        sta LBUF+2
+        lda WRK+8
+        bita #02h
+        bne .d
+        lda WRK+9               ; PCBLK1 / 2: +7 the attribute, +8 B
+        sta LBUF+7
+        ldu #LBUF+8
+        lda #119
+        bra .s
+.d:     lda WRK+9               ; PGBLK1 / 2: +B the colour, +C F, +D B
+        sta LBUF+11
+        lda WRK+10
+        sta LBUF+12
+        ldu #LBUF+13
+        lda #114
+.s:     bsr gpblk
+.l:     ldd WRK+13              ; the rest: CONT
+        beq .end
+        lda #64h
+        sta LBUF+2
+        ldu #LBUF+3
+        lda #120
+        bsr gpblk
+        bra .l
+.end:   lbra nxtstt
+.cmds:  fcb 07h, 09h, 1Ch, 1Eh  ; PCBLK1, PCBLK2, PGBLK1, PGBLK2
+
+; The block at LBUF with its count at U and up to A of the bytes left (WRK+13,
+; from WRK+11) after it; S' set while more are left. A sub system error is an
+; Illegal Function Call.
+gpblk:  pshs a
+        ldd WRK+13
+        tsta
+        bne .m
+        cmpb ,s
+        bls .k
+.m:     ldb ,s
+.k:     stb ,s                  ; the count
+        stb ,u+
+        ldd WRK+13
+        subb ,s
+        sbca #0
+        std WRK+13
+        ldx WRK+11
+        ldb ,s+
+        beq .e
+.c:     lda ,x+
+        sta ,u+
+        decb
+        bne .c
+.e:     stx WRK+11
+        clr LBUF
+        clr LBUF+1
+        ldd WRK+13
+        beq .snd
+        lda #80h
+        sta LBUF+1
+.snd:   tfr u,d
+        subd #LBUF
+        ldu #LBUF
+        lbsr subsnd
+        lbsr subrcv
+        tsta
+        lbne fcerr
+        rts
+
+; The box (WRK) to LBUF+3: characters as bytes (B = 7), dots as words (B = 11)
+gpbox:  lda WRK+8
+        bita #02h
+        bne .d
+        lda WRK                 ; characters: 0-255
+        ora WRK+2
+        ora WRK+4
+        ora WRK+6
+        lbne fcerr
+        lda WRK+1
+        sta LBUF+3
+        lda WRK+3
+        sta LBUF+4
+        lda WRK+5
+        sta LBUF+5
+        lda WRK+7
+        sta LBUF+6
+        ldb #7
+        rts
+.d:     ldx #WRK
+        ldu #LBUF+3
+        ldb #8
+.c:     lda ,x+
+        sta ,u+
+        decb
+        bne .c
+        ldb #11
+        rts
+
+; The bytes PUT@ takes for the box (WRK) in D: a byte a character (two with
+; @A), a bit a dot ((dots + 7) / 8, three times with @A)
+gpsize: ldd WRK+4               ; width
+        subd WRK
+        bpl .w
+        coma
+        comb
+        addd #1
+.w:     addd #1
+        cmpd #640
+        lbhi fcerr
+        std TMP1
+        ldd WRK+6               ; height
+        subd WRK+2
+        bpl .h
+        coma
+        comb
+        addd #1
+.h:     addd #1
+        cmpd #200
+        lbhi fcerr
+        tfr d,y
+        clr CNT2                ; width x height in CNT2:D
+        clra
+        clrb
+.m:     addd TMP1
+        bcc .mc
+        inc CNT2
+.mc:    leay -1,y
+        bne .m
+        pshs a
+        lda WRK+8
+        bita #02h
+        puls a
+        bne .dt
+        pshs a                  ; characters
+        lda WRK+8
+        bita #01h
+        puls a
+        beq .r
+        lslb
+        rola
+.r:     rts
+.dt:    addd #7                 ; dots: (n + 7) / 8
+        bcc .d1
+        inc CNT2
+.d1:    lsr CNT2
+        rora
+        rorb
+        lsr CNT2
+        rora
+        rorb
+        lsr CNT2
+        rora
+        rorb
+        pshs a
+        lda WRK+8
+        bita #01h
+        puls a
+        beq .r
+        std TMP1                ; x 3
+        lslb
+        rola
+        addd TMP1
+        rts
+
+; The numeric array named at TP: X = its first element, D = the bytes of its
+; elements. Not there: Illegal Function Call; a string array: Type Mismatch.
+aryget: lbsr getnam
+        lda VALTYP
+        cmpa #3
+        lbeq tmerr
+        ldx ARYTAB
+.f:     cmpx ARYEND
+        lbhs fcerr
+        lda ,x
+        cmpa VALTYP
+        bne .nx
+        ldb 1,x
+        cmpb NAMLEN
+        bne .nx
+        leau 2,x
+        ldy #NAME
+.c:     lda ,u+
+        cmpa ,y+
+        bne .nx
+        decb
+        bne .c
+        ldd ,u++                ; found: its end
+        leay d,u
+        ldb ,u+                 ; the subscripts
+        clra
+        lslb
+        rola
+        leax d,u                ; the first element
+        pshs x
+        tfr y,d
+        subd ,s++
+        rts
+.nx:    ldb 1,x
+        leax 2,x
+        abx
+        ldd ,x++
+        leax d,x
+        bra .f
 
 ; MOTOR [ON | OFF]
 s_motor:

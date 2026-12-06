@@ -197,6 +197,12 @@ reset:  orcc #50h
         rts
         org 0EDE3h
         rts
+        org 0FD9Eh              ; empty the key buffer (what was typed ahead is
+        pshs cc,a               ; dropped; DP not used)
+        orcc #50h
+        lda KEYW
+        sta KEYR
+        puls cc,a,pc
 
 ; ---------------------------------------------------------------- command loop
         org auto

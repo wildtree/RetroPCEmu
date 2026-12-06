@@ -605,6 +605,38 @@ fn the_timer_counts_and_test_copies_memory() {
     assert_eq!((0..8).map(|i| m.peek("sub", 0xD100 + i).unwrap()).collect::<Vec<_>>(), glyph(b'A'));
 }
 
+/// TEST (93h) calling an address of Fujitsu's ROM
+fn call_rom(m: &mut Machine, a: u16) -> u8 {
+    let mut c = vec![0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0x93];
+    c.extend_from_slice(&a.to_be_bytes());
+    c.push(0x90);
+    c.resize(20, 0);
+    send(m, &c)[0]
+}
+
+/// Addresses of Fujitsu's ROM that software calls through TEST (93h): they come
+/// back, and the sub system goes on. FD9Eh empties the key buffer.
+#[test]
+fn test_can_call_the_known_rom_addresses() {
+    let mut m = ready();
+    for a in [0xE3C3u16, 0xE3DC, 0xE787, 0xEA7F, 0xEDE3, 0xFD9E] {
+        assert_eq!(call_rom(&mut m, a), 0, "{:04X}", a);
+    }
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+    // keys typed ahead wait for INKEY 29h, until FD9Eh drops them
+    for k in ["KeyA", "KeyB"] {
+        m.key_event(key_code(k).unwrap(), true);
+        m.run_for(30 * MS);
+        m.key_event(key_code(k).unwrap(), false);
+        m.run_for(30 * MS);
+    }
+    let r = send(&mut m, &[0, 0x29, 0]);
+    assert_eq!(&r[3..5], &[b'a', 1]);
+    assert_eq!(call_rom(&mut m, 0xFD9E), 0);
+    let r = send(&mut m, &[0, 0x29, 0]);
+    assert_eq!(&r[3..5], &[0, 0], "the B was dropped");
+}
+
 #[test]
 fn an_unknown_command_is_error_46h() {
     let mut m = ready();
@@ -890,6 +922,129 @@ fn basic_programs_on_the_tape_are_in_the_published_format() {
     let mut data = vec![0xFF, 0xFF, 0xFF];
     data.extend(program_text(&[&[0x00, 0x64, 0xA4], l110, &l120t, &[0x00, 0x82, 0x82]]));
     assert_eq!(blocks, [block(0, &head), block(1, &data), block(0xFF, &[])]);
+}
+
+/// The function of PSET, CONNECT and SYMBOL is a word (PSET, PRESET, OR, AND,
+/// XOR, NOT), as in the manual
+#[test]
+fn graphics_functions_are_words() {
+    let mut m = basic();
+    let t = run_basic(
+        &mut m,
+        "cls
+connect(10,10)-(20,10)-(20,20),7,pset
+connect(10,10)-(15,10),7,xor
+pset(30,30),4,pset:pset(30,30),4,xor:pset(31,30),2
+symbol(100,100),\"A\",1,1,6,pset
+",
+        3,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!(dot(&mut m, 12, 10), 0, "XORed off");
+    assert_eq!(dot(&mut m, 17, 10), 7);
+    assert_eq!(dot(&mut m, 20, 15), 7);
+    assert_eq!(dot(&mut m, 30, 30), 0);
+    assert_eq!(dot(&mut m, 31, 30), 2);
+    let a = (100..108).flat_map(|y| (100..108).map(move |x| (x, y))).filter(|&(x, y)| dot(&mut m, x, y) == 6).count();
+    assert!(a > 10, "no A: {}", a);
+    // CIRCLE: the function after the ratio, the start, the end and F / N
+    let t = run_basic(&mut m, "circle(300,100),20,5,1,0,0,n,pset:circle(400,100),20,3,1,,,,xor\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!(dot(&mut m, 320, 100), 5);
+    // each dot once: XOR leaves no holes (on the axes, at 45 degrees), and twice clears
+    let ring = |m: &mut Machine| [(420, 100), (380, 100), (400, 120), (400, 80), (414, 114), (386, 86)].map(|(x, y)| dot(m, x, y));
+    assert_eq!(ring(&mut m), [3; 6]);
+    run_basic(&mut m, "circle(400,100),20,3,1,,,,xor\n", 2);
+    assert_eq!(ring(&mut m), [0; 6], "XORed twice");
+    let t = run_basic(&mut m, "circle(500,100),20,3,,,,,pset\ncircle(500,100),20,3,1,0,0,x\n", 2);
+    assert_eq!(dot(&mut m, 520, 100), 3);
+    assert!(t.contains("Syntax Error"), "{}", t);
+}
+
+/// GET@ / PUT@: the screen's characters (with their attributes: @A), its dots
+/// (G or a function) and its three planes (@A ... G) to arrays and back
+#[test]
+fn get_and_put_at_copy_the_screen() {
+    let mut m = basic();
+    // characters: a byte each, row by row
+    let t = run_basic(
+        &mut m,
+        "cls:dim a%(4):locate 0,10:print \"HELLO\";:locate 0,11:print \"WORLD\";:get@(0,10)-(4,11),a%:put@(20,12)-(24,13),a%:locate 0,15:print a%(0);a%(4)
+",
+        3,
+    );
+    let l = lines(&m);
+    assert_eq!(&l[12], "                    HELLO", "{}", t);
+    assert_eq!(&l[13], "                    WORLD", "{}", t);
+    assert!(l[15].starts_with(" 18501  19524"), "HE, LD: {}", t);
+    // @A: the attribute before each, and PUT@A puts the colours back
+    let t = run_basic(&mut m, "cls:dim b%(1):color 2:locate 3,3:print \"RG\";:color 7:get@a(3,3)-(4,3),b%:put@a(30,5)-(31,5),b%:locate 0,8:print b%(0)\n", 3);
+    assert_eq!(&lines(&m)[5], "                              RG", "{}", t);
+    assert!(lines(&m)[8].starts_with(&format!(" {}", 2 * 256 + 82)), "{}", t);
+    assert!((0..8).any(|r| dot(&mut m, 30 * 8 + 2, 5 * 8 + r) == 2), "red R");
+    // a colour for PUT@
+    run_basic(&mut m, "put@(40,5)-(41,5),a%,6\n", 2);
+    assert_eq!(&lines(&m)[5][40..42], "HE");
+    assert!((0..8).any(|r| dot(&mut m, 40 * 8 + 2, 5 * 8 + r) == 6), "yellow H");
+    // the whole screen: in blocks of 119 and more (CONT both ways)
+    let t = run_basic(&mut m, "cls:dim z%(999):locate 70,20:print \"END\";:get@(0,0)-(79,24),z%:cls:put@(0,0)-(79,24),z%\n", 4);
+    assert_eq!(&lines(&m)[20], &format!("{}END", " ".repeat(70)), "{}", t);
+
+    // dots: a bit each, the colours asked for (none: all but the background)
+    let t = run_basic(
+        &mut m,
+        "cls:dim c%(7),d%(7),e%(7):line(16,50)-(31,57),pset,2,bf:pset(16,50),4
+get@(16,50)-(31,57),c%,g:get@(16,50)-(31,57),d%,g,4:get@(16,50)-(31,57),e%,g,1,4
+put@(100,50)-(115,57),c%,pset,5:put@(200,50)-(215,57),d%,pset,3:locate 0,10:print c%(0);d%(0);e%(0);c%(7)
+",
+        4,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    assert!(lines(&m)[10].starts_with("-1 -32768 -32768 -1"), "{}", t);
+    assert_eq!(dot(&mut m, 100, 50), 5);
+    assert_eq!(dot(&mut m, 115, 57), 5);
+    assert_eq!(dot(&mut m, 200, 50), 3);
+    assert_eq!(dot(&mut m, 201, 50), 0, "PSET puts the 0s too");
+    // XOR twice clears; a long line goes in blocks (CONT)
+    let t = run_basic(
+        &mut m,
+        "cls:dim g%(479):line(0,100)-(639,111),pset,7,b:get@(0,100)-(639,111),g%,g:cls:put@(0,100)-(639,111),g%,pset:put@(0,140)-(639,151),g%,xor,1:put@(0,140)-(639,151),g%,xor,1
+",
+        5,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!([dot(&mut m, 0, 100), dot(&mut m, 639, 111), dot(&mut m, 320, 111), dot(&mut m, 320, 105)], [7, 7, 7, 0]);
+    assert_eq!([dot(&mut m, 0, 140), dot(&mut m, 320, 151)], [0, 0], "XORed twice");
+
+    // @A ... G: blue, red and green, each from a new byte; the colours come back
+    let t = run_basic(
+        &mut m,
+        "cls:dim p%(14):line@(200,100)-(209,107),pset,6,bf:pset(200,100),1
+get@a(200,100)-(209,107),p%,g:put@a(300,100)-(309,107),p%,pset:locate 0,20:print p%(0);p%(5);p%(10)
+",
+        4,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    // 80 dots, 10 bytes a plane: blue only the first dot, red and green all but it
+    assert!(lines(&m)[20].starts_with("-32768  32767  32767"), "{}", t);
+    assert_eq!([dot(&mut m, 300, 100), dot(&mut m, 301, 100), dot(&mut m, 309, 107), dot(&mut m, 310, 107)], [1, 6, 6, 0]);
+    run_basic(&mut m, "put@a(300,100)-(309,107),p%,xor\n", 2);
+    assert_eq!([dot(&mut m, 300, 100), dot(&mut m, 305, 104)], [0, 0], "XORed with itself");
+
+    // too small, not an array, a string array; a colour after PUT@A
+    let t = run_basic(
+        &mut m,
+        "cls:dim s%(1),s$(9):get@(0,0)-(79,0),s%
+get@(0,0)-(1,0),q%
+get@(0,0)-(1,0),s$
+put@a(0,0)-(1,0),s%,3
+put@(0,0)-(639,0),s%,pset
+",
+        4,
+    );
+    assert_eq!(t.matches("Illegal Function Call").count(), 3, "{}", t);
+    assert!(t.contains("Type Mismatch"), "{}", t);
+    assert!(t.contains("Syntax Error"), "{}", t);
 }
 
 /// The program's text (0790h up to VARTAB)

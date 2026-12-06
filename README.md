@@ -400,7 +400,7 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   あります。
 * 表示サブシステム ROM (`subsys_c.asm`): メインとのハンドシェイク (HALT / BUSY / READY の要求 / エラーコード) と、
   資料にある次のコマンド。ほかの番号はエラー 46h を返します。ソフトが呼ぶことのある固定番地 (E3C3h など) には
-  RTS を置いています。
+  RTS を、FD9Eh にはキーの先行入力を捨てるルーチンを置いています。
   * コンソール: INIT 01h (40/80 桁、20/25 行)、ERASE 02h・ERASE2 0Dh、PUT 03h (制御コードとエスケープ順序、
     色・反転・保護・フィールドの属性、スクロール、ページモード)、GET 04h・GETC 05h (画面エディタでの行入力:
     挿入・削除・行削除・DUP・TAB・単語とフィールドの移動、PF キーの文字列)、文字ブロック 06h〜09h、
@@ -424,7 +424,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     GOSUB・ON〜GOTO/GOSUB、DATA / READ、DEF FN、INPUT・LINE INPUT、PRINT USING、ON ERROR / RESUME、
     PEEK / POKE・EXEC・DEF USR / USR、TIME$ / DATE$、INKEY$
   * 画面とグラフィック (表示サブシステム経由): CLS・LOCATE・COLOR・WIDTH・CONSOLE・KEY、PSET・PRESET・LINE・
-    CONNECT・PAINT・SYMBOL・CIRCLE・POINT
+    CONNECT・PAINT・SYMBOL・CIRCLE・POINT・GET@・PUT@ (機能は PSET・PRESET・OR・AND・XOR・NOT の語で指定。
+    GET@・PUT@ は文字、属性付きの文字 (@A)、ドット (G)、3 プレーン (@A … G) を配列とやりとり)
   * 音: BEEP・SOUND・PLAY (PSG)
   * カセット: SAVE・LOAD (バイナリとアスキー)・MERGE・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
     OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
