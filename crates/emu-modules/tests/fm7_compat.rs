@@ -701,7 +701,7 @@ fn the_sub_rom_has_its_documented_entry_points() {
     let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
     assert_eq!((s(&mut m, 0xD140), s(&mut m, 0xD141)), (0x33, 0xCC), "A5h's bits doubled");
     assert_eq!(s(&mut m, 0xD142), b'a', "the key");
-    assert_eq!((s(&mut m, 0xD07C), s(&mut m, 0xD07D)), (0x02, 0x81), "PF10, PF8 and PF1 interrupt");
+    assert_eq!((s(&mut m, 0xD070), s(&mut m, 0xD071)), (0x02, 0x81), "PF10, PF8 and PF1 interrupt");
     for p in [0u32, 0x4000, 0x8000] {
         let v: Vec<u8> = (0x0F..0x15).map(|a| vram(&mut m, p + a)).collect();
         assert_eq!(v, [0x5A, 0, 0, 0, 0, 0x5A], "plane {:04X}", p);
@@ -714,6 +714,218 @@ fn the_sub_rom_has_its_documented_entry_points() {
         assert_ne!(e(&mut m, c), bad, "{:02X}", c);
     }
     // and the sub system goes on
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+}
+
+/// GETENA (EA7Fh) puts the cursor on the cell of the attribute buffer address in Y;
+/// CBADR (E3C3h) gives the cursor's character address in X and attribute address
+/// in Y. PUT then writes there.
+#[test]
+fn getena_and_cbadr_move_the_cursor_by_its_buffer_address() {
+    let mut m = ready();
+    let code = [
+        0x10, 0x8E, 0xC8, 0xC5, // LDY #C8C5h: line 3, column 5 of the attributes
+        0xBD, 0xEA, 0x7F, // JSR GETENA
+        0x10, 0x8E, 0xC0, 0x00, // LDY #C000h: not an attribute address
+        0xBD, 0xEA, 0x7F, // JSR GETENA: the cursor stays
+        0xBD, 0xE3, 0xC3, // JSR CBADR
+        0xBF, 0xD1, 0x40, // STX D140h
+        0x10, 0xBF, 0xD1, 0x42, // STY D142h
+        0x39, // RTS
+    ];
+    let mut c = vec![0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0];
+    c.extend_from_slice(&[0x91, 0xD3, 0x96, 0xD1, 0x00, 0x00, code.len() as u8, 0x93, 0xD1, 0x00, 0x90]);
+    c.extend_from_slice(&code);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
+    assert_eq!((s(&mut m, 0xD058), s(&mut m, 0xD059)), (3, 5), ".CY, .CX");
+    let w = |m: &mut Machine, a: u32| u16::from_be_bytes([s(m, a), s(m, a + 1)]);
+    assert_eq!((w(&mut m, 0xD140), w(&mut m, 0xD142)), (0xC0F5, 0xC8C5), "X, Y");
+    assert_eq!((w(&mut m, 0xD05A), w(&mut m, 0xD05C)), (0xC0F5, 0xC8C5), ".CBAD, .CAAD");
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+    assert_eq!(s(&mut m, 0xC0F5), b'Z');
+}
+
+/// Sub system code (from D100h) run through TEST: copied there from the command
+/// block and called.
+fn run_sub(m: &mut Machine, src: &str) -> u8 {
+    let code = emu_asm::assemble(&format!("        cpu 6809\n        org 0D100h\n{}", src)).expect("the code assembles").bytes;
+    let mut c = vec![0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0];
+    c.extend_from_slice(&[0x91, 0xD3, 0x96, 0xD1, 0x00, 0x00, code.len() as u8, 0x93, 0xD1, 0x00, 0x90]);
+    c.extend_from_slice(&code);
+    assert!(c.len() < 128, "{} bytes of code", code.len());
+    send(m, &c)[0]
+}
+
+fn word(m: &mut Machine, a: u32) -> u16 {
+    u16::from_be_bytes([m.peek("sub", a).unwrap(), m.peek("sub", a + 1).unwrap()])
+}
+
+/// The sub ROM's routines for addresses and checks, at Fujitsu's addresses: BADR
+/// E20Ch, BVAD E225h, CFADR E3B7h, GADDR E3DCh, GXOFF E3F2h, LSRD3 E3FBh, FUNADR
+/// FE3Dh, CAXCR E3D5h
+#[test]
+fn the_documented_address_routines_work() {
+    let mut m = ready();
+    let r = run_sub(
+        &mut m,
+        "
+        lda #3
+        ldb #5
+        jsr 0E20Ch
+        stx 0D170h
+        sty 0D172h
+        lda #3
+        ldb #5
+        jsr 0E225h
+        std 0D174h
+        lda #41h
+        jsr 0E3B7h
+        stx 0D176h
+        ldx #100
+        ldy #10
+        jsr 0E3DCh
+        stu 0D178h
+        stb 0D17Ah
+        ldd #0123h
+        jsr 0E3F2h
+        stx 0D17Bh
+        stb 0D17Dh
+        ldd #0100h
+        jsr 0E3FBh
+        std 0D17Eh
+        ldb #1
+        jsr 0FE3Dh
+        stx 0D180h
+        lda #80
+        clrb
+        jsr 0E3D5h
+        tfr cc,a
+        sta 0D182h
+        clra
+        clrb
+        jsr 0E3D5h
+        tfr cc,a
+        sta 0D183h
+        rts
+",
+    );
+    assert_eq!(r, 0);
+    assert_eq!((word(&mut m, 0xD170), word(&mut m, 0xD172)), (0xC0F5, 0xC8C5), "BADR: line 3, column 5");
+    assert_eq!(word(&mut m, 0xD174), 3 * 640 + 5, "BVAD");
+    assert_eq!(word(&mut m, 0xD176), 0xD800 + 0x41 * 8, "CFADR");
+    assert_eq!((word(&mut m, 0xD178), m.peek("sub", 0xD17A).unwrap()), (10 * 80 + 12, 0x08), "GADDR: dot 100, 10");
+    assert_eq!((word(&mut m, 0xD17B), m.peek("sub", 0xD17D).unwrap()), (0x24, 3), "GXOFF");
+    assert_eq!(word(&mut m, 0xD17E), 0x20, "LSRD3");
+    assert_eq!(word(&mut m, 0xD180), 0xD2C0, "FUNADR: PF1");
+    assert_eq!(m.peek("sub", 0xD182).unwrap() & 1, 0, "CAXCR: column 80 is off the console");
+    assert_eq!(m.peek("sub", 0xD183).unwrap() & 1, 1, "CAXCR: 0, 0 is on it");
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+}
+
+/// Erasing and VRAM bytes: ERSARA E348h, CLRARA FE34h, LNOR F094h, LNEOR F0A3h,
+/// ERSV E368h (a plane each), ERSVRM E2D3h (the lines .CVTOP up to .CVTOP+1)
+#[test]
+fn the_documented_erasing_routines_work() {
+    let mut m = ready();
+    for a in 0xD160..0xD16A {
+        m.mem_write("sub", a, 0x55).unwrap();
+    }
+    for p in [0u32, 0x4000, 0x8000] {
+        for a in (0x10..0x26).chain(0x500..0x502).chain(0xA00..0xA02) {
+            m.mem_write("sub", p + a, 0x5A).unwrap();
+        }
+    }
+    let r = run_sub(
+        &mut m,
+        "
+        ldx #0D160h
+        ldu #0D165h
+        lda #77h
+        jsr 0E348h
+        ldx #0D166h
+        ldb #3
+        jsr 0FE34h
+        ldu #0010h
+        ldb #2
+        jsr 0F094h
+        ldu #0012h
+        clrb
+        jsr 0F0A3h
+        ldx #0020h
+        ldu #0024h
+        lda #5
+        jsr 0E368h
+        jsr 0E368h
+        jsr 0E368h
+        ldd #0204h
+        std 0D07Dh
+        jsr 0E2D3h
+        rts
+",
+    );
+    assert_eq!(r, 0);
+    let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
+    let v: Vec<u8> = (0xD160..0xD16A).map(|a| s(&mut m, a)).collect();
+    assert_eq!(v, [0x77, 0x77, 0x77, 0x77, 0x77, 0x55, 0, 0, 0, 0x55], "ERSARA, CLRARA");
+    let v: Vec<u8> = (0x10..0x14).map(|a| vram(&mut m, a)).collect();
+    assert_eq!(v, [0xFF, 0xFF, 0x00, 0x5A], "LNOR 3 bytes, LNEOR the last");
+    assert_eq!(vram(&mut m, 0x4010), 0x5A, "one plane");
+    for (p, b) in [(0u32, 0xFF), (0x4000, 0), (0x8000, 0xFF)] {
+        let v: Vec<u8> = (0x20..0x26).map(|a| vram(&mut m, p + a)).collect();
+        assert_eq!(v, [b, b, b, b, 0x5A, 0x5A], "ERSV plane {:04X}", p);
+        assert_eq!(vram(&mut m, p + 0x500), 0, "ERSVRM: line 2, plane {:04X}", p);
+        assert_eq!(vram(&mut m, p + 0xA00), 0x5A, "line 4 stays");
+    }
+    assert_eq!(put(&mut m, b"Z")[0], 0);
+}
+
+/// CSR EA44h / CSL EA60h move the cursor on and back in its area (.MDRG), carry set
+/// when they wrap; CURSTP EE01h stops the blink (.CURSR bit 7), CURGO EE07h starts it.
+#[test]
+fn the_documented_cursor_routines_work() {
+    let mut m = ready();
+    let r = run_sub(
+        &mut m,
+        "
+        lda 0D04Eh
+        deca
+        sta 0D058h
+        lda #79
+        sta 0D059h
+        jsr 0EA44h
+        tfr cc,a
+        sta 0D170h
+        ldd 0D058h
+        std 0D171h
+        jsr 0EA60h
+        tfr cc,a
+        sta 0D173h
+        ldd 0D058h
+        std 0D174h
+        clr 0D059h
+        jsr 0EA44h
+        tfr cc,a
+        sta 0D176h
+        ldd 0D058h
+        std 0D177h
+        jsr 0EE01h
+        lda 0D01Ch
+        sta 0D179h
+        jsr 0EE07h
+        lda 0D01Ch
+        sta 0D17Ah
+        rts
+",
+    );
+    assert_eq!(r, 0);
+    let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
+    let (top, end) = (s(&mut m, 0xD04D), s(&mut m, 0xD04E));
+    assert!(top < end, ".MDRG {} {}", top, end);
+    assert_eq!((s(&mut m, 0xD170) & 1, s(&mut m, 0xD171), s(&mut m, 0xD172)), (1, top, 0), "CSR past the end: the top");
+    assert_eq!((s(&mut m, 0xD173) & 1, s(&mut m, 0xD174), s(&mut m, 0xD175)), (1, end - 1, 79), "CSL before the start: the end");
+    assert_eq!((s(&mut m, 0xD176) & 1, s(&mut m, 0xD177), s(&mut m, 0xD178)), (0, end - 1, 1), "CSR");
+    assert_eq!((s(&mut m, 0xD179), s(&mut m, 0xD17A)), (0x80, 0), "CURSTP, CURGO");
     assert_eq!(put(&mut m, b"Z")[0], 0);
 }
 

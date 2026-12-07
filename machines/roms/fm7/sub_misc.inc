@@ -24,6 +24,7 @@ keypush:
 .r:     puls a,x,pc
 
 ; A key from the buffer in B; carry set if there is none.
+        org auto
 keyget: pshs cc,a,x
         orcc #50h
         lda KEYR
@@ -141,6 +142,7 @@ inkey:  lda SH_DAT
         rts
 
 ; PF key A (1-10) -> U = its string's entry
+        org auto
 pfent:  tsta
         beq .bad
         cmpa #10
@@ -155,6 +157,7 @@ pfent:  tsta
         lbra cmderr
 
 ; DEFPF 2A: +3 the key (1-10), +4 N (0-15), +5 the string
+        org auto
 defpf:  lda SH_DAT
         lbsr pfent
         ldb SH_DAT+1
@@ -171,6 +174,7 @@ defpf:  lda SH_DAT
 .sh:    lbra pfshow
 
 ; GETPF 2B: +3 the key; returns +3 the key, +4 N, +5 the string
+        org auto
 getpf:  lda SH_DAT
         lbsr pfent
         ldb ,u+
@@ -185,12 +189,14 @@ getpf:  lda SH_DAT
 .r:     rts
 
 ; INTCTL 2C: +3 bit 1 PF10, bit 0 PF9, +4 bits 7-0 PF8-PF1: these keys interrupt
+        org auto
 intctl: ldd SH_DAT
         std PFIH
         rts
 
 ; SETIME 3D: +3 which (bit 0 TC, 1 T1, 2 T1-I, 3 T2, 4 T2-D), +4 TC, +5 T1,
 ; +9 T1-I, +D T2, +11 T2-D (the same order as in the work area from TC)
+        org auto
 setime: inc TACC
         lda SH_DAT
         sta TMP
@@ -218,6 +224,7 @@ setime: inc TACC
         rts
 
 ; GETIME 3E: returns +4 TC, +5 T1, +9 T1-I, +D T2, +11 T2-D
+        org auto
 getime: inc TACC
         ldx #TC
         ldu #SH_DAT+1
@@ -231,6 +238,7 @@ getime: inc TACC
 
 ; TEST 3F: from +11: 91h src dst count (copy, 0 = 64KB), 92h addr (jump),
 ; 93h addr (call), 90h the end
+        org auto
 test:   ldu #SH_DAT+8
 .l:     lda ,u+
         cmpa #90h
@@ -267,6 +275,7 @@ test:   ldu #SH_DAT+8
 
 ; CONT 64: the rest of the last command's data. Output: +1 S', +3 N, +4 the data.
 ; Input: returns +1 S', +3 N, +4 the data.
+        org auto
 cont:   lda XFDIR
         cmpa #1
         beq .out
@@ -274,13 +283,10 @@ cont:   lda XFDIR
         beq .in
         lda #45h
         lbra cmderr
-.out:   ldx XFFN
-        pshs x
-        ldx #SH_DAT+1
+.out:   ldx #SH_DAT+1
         ldb SH_DAT
-        jsr [,s]
-        puls x
-        lbra contout
+        ldu XFFN
+        lbra eachgo
 .in:    ldx #SH_DAT+1
         ldb #123
         lbra sendout

@@ -63,9 +63,22 @@ T1      equ 0D00Ch          ; clock: hour, minute, second, 20ms
 T1I     equ 0D010h          ; alarm time
 T2      equ 0D014h          ; 20ms down counter (32 bits)
 T2D     equ 0D018h          ; its reload value
+CURSR   equ 0D01Ch          ; bit 7: the cursor's blink stopped (CURSTP)
 VOFS    equ 0D01Fh          ; VRAM offset (word)
 CCOL    equ 0D023h          ; attribute of the characters written
+TABS    equ 0D024h          ; 10 bytes: tab stops, bit 7 of the first = column 0
 EKEY    equ 0D034h          ; GET's end key
+INSMD   equ 0D033h          ; insert mode (GET)
+LNC     equ 0D036h          ; columns (as NCOL)
+DNL     equ 0D037h          ; lines (as NLIN)
+VCU     equ 0D039h          ; VRAM bytes a column (word)
+VLU     equ 0D03Bh          ; VRAM bytes a line (word)
+BPY     equ 0D045h          ; the buffer pointer: line, column,
+BPX     equ 0D046h
+BPAD    equ 0D047h          ;   character address, attribute address,
+BAAD    equ 0D049h
+BVAD    equ 0D04Bh          ;   VRAM address
+MDRG    equ 0D04Dh          ; the cursor's area: first line, last line + 1, 1 scroll / 2 page 1 / 3 page 2
 GTTOPC  equ 0D050h          ; the cursor's mode area: first character address
 GTBTMC  equ 0D052h          ;   last character address
 GTTOPA  equ 0D054h          ;   first attribute address
@@ -74,6 +87,7 @@ CY      equ 0D058h          ; cursor row
 CX      equ 0D059h          ; cursor column
 CBAD    equ 0D05Ah          ; its character address
 CAAD    equ 0D05Ch          ; its attribute address
+CVAD    equ 0D05Eh          ; its VRAM address
 
 BCOL    equ 0D060h          ; background colour
 NCOL    equ 0D061h          ; columns (40 / 80)
@@ -86,16 +100,12 @@ CFLG    equ 0D067h          ; console control (CNSCTL)
 CHH     equ 0D068h          ; dots a character row (8 / 10)
 LINEB   equ 0D069h          ; VRAM bytes a character row (word)
 KLOCK   equ 0D06Bh          ; keyboard locked
-INSMD   equ 0D06Ch          ; insert mode (GET)
 CURON   equ 0D06Dh          ; cursor drawn
 BLINK   equ 0D06Eh          ; NMI ticks for the cursor blink
 LASTR   equ 0D06Fh          ; last console line (NL-1, or NL-3 with the PF keys shown)
-TABS    equ 0D070h          ; 10 bytes: tab stops, bit 7 of the first = column 0
 KEYR    equ 0D07Ah          ; key buffer read index
 KEYW    equ 0D07Bh          ; key buffer write index
-PFIH    equ 0D07Ch          ; PF keys that interrupt: bit 1 PF10, bit 0 PF9
-PFIL    equ 0D07Dh          ;   bit 7 PF8 .. bit 0 PF1
-PAUSE   equ 0D07Eh          ; ESC pressed with the ESC pause on
+CVTOP   equ 0D07Dh          ; lines ERSVRM, ERSSUB, ERSBUF erase: first, last + 1
 SFCELL  equ 0D080h          ; attribute address of the last SF (0: none)
 AREAT   equ 0D082h          ; the cursor's mode area: first line
 AREAB   equ 0D083h          ;   last line
@@ -139,6 +149,10 @@ FILLA   equ 0D0D9h          ; attribute of erased cells
 SOPTR   equ 0D0DAh          ; sendout: where the data goes
 SOCNT   equ 0D0DCh          ;   bytes so far
 SOMAX   equ 0D0DDh          ;   room
+PFIH    equ 0D070h          ; PF keys that interrupt: bit 1 PF10, bit 0 PF9
+PFIL    equ 0D071h          ;   bit 7 PF8 .. bit 0 PF1
+PAUSE   equ 0D072h          ; ESC pressed with the ESC pause on
+HBYTV   equ 0D073h          ; hline: the routine for each byte (A its dots, X the byte)
 
         setdp 0D0h
 
@@ -197,46 +211,6 @@ cmdtab: fdb badcmd,  init,    erase,   put,     get,     getc,    gcblk1,  pcblk
         org 0E25Eh              ; ERSALL: the whole screen cleared
         jmp clsall
 
-; ERSVRM (from E302h): VRAM X up to U (not U) erased to the background colour
-; in each plane; X and U 0-4000h (the VRAM offset is the hardware's)
-        org 0E302h
-ersvrm: pshs d,x,y,u
-        ldd #0001h              ; the plane's base, its bit in BCOL
-.p:     pshs d                  ; ,s base; 1,s bit; 4,s X; 8,s U
-        clra
-        andb BCOL
-        beq .z
-        lda #0FFh
-.z:     tfr a,b
-        tfr d,y
-        lda ,s
-        clrb
-        addd 4,s
-        tfr d,x
-        lda ,s
-        clrb
-        addd 8,s
-        pshs d                  ; the end
-.w:     cmpx ,s
-        bhs .pe
-        sty ,x++
-        bra .w
-.pe:    leas 2,s
-        puls d
-        adda #40h
-        lslb
-        cmpb #8
-        blo .p
-        puls d,x,y,u,pc
-
-        org 0E3C3h
-        rts
-        org 0E3DCh
-        rts
-        org 0E787h
-        rts
-        org 0EA7Fh
-        rts
         org 0EDE3h              ; CUROFF: the cursor is not shown
         jmp curdis
         org 0E50Bh              ; BITEXT: bits 3-0 of A each doubled into B
@@ -319,29 +293,34 @@ mainlp: lds #STACK
         lbsr curoff
         clr SH_ERR
         lda SH_CMD
-        bsr docmd
+        lbsr docmd
         bra mainlp
 
 ; A = command
+        org auto
 docmd:  cmpa #7Fh
         bne .n7f
         jmp SH_DAT              ; machine code in the shared RAM
 .n7f:   cmpa #64h
         lbeq cont
         cmpa #40h
-        bhs badcmd
+        lbhs badcmd
         clr XFDIR               ; anything but CONT ends a transfer
         ldx #cmdtab
         lsla
         jmp [a,x]
 
+        org auto
 badcmd: lda #46h
 ; A = error code: the command ends here
 cmderr: sta SH_ERR
         lbra mainlp
 
 ; Between commands and while waiting for keys: blink the cursor.
-idle:   lda BLINK
+        org auto
+idle:   tst CURSR
+        bmi .r
+        lda BLINK
         cmpa #16
         blo .r
         clr BLINK
@@ -364,8 +343,9 @@ nmi:    lda #0D0h
         lbsr timer
 .r:     rti
 
+        org auto
 ; FIRQ: a key (the main CPU lets the sub CPU have the keyboard).
-firq:   pshs d,x,dp
+firq:   pshs d,x,u,dp
         lda #0D0h
         tfr a,dp
         lda KEYH
@@ -382,7 +362,7 @@ firq:   pshs d,x,dp
         inc PAUSE               ; ESC pauses the output
         bra .out
 .put:   lbsr keyput
-.out:   puls d,x,dp
+.out:   puls d,x,u,dp
         rti
 .pf:    decb                    ; 0-9
         cmpb #10
@@ -405,22 +385,17 @@ firq:   pshs d,x,dp
         bra .out
 .str:   tst KLOCK
         bne .out
-        lda #16                 ; the key's string into the key buffer
-        mul
-        addd #PFTBL
-        tfr d,x
+        incb                    ; the key's string into the key buffer
+        lbsr funadr
         ldb ,x+
-        beq .out
-.ch:    pshs b
-        ldb ,x+
-        lbsr keypush
-        puls b
-        decb
-        bne .ch
+        ldu #keypush
+        lbsr eachb
         bra .out
 
+        org auto
 pfbit:  fcb 01h,02h,04h,08h,10h,20h,40h,80h,01h,02h
 
+        org auto
 ; IRQ: CANCEL from the main CPU stops GET and GRAPHIC CURSOR.
 irq:    lda CANACK
         lda #1
@@ -428,11 +403,13 @@ irq:    lda CANACK
         rti
 
 ; RTI for the software interrupts
+        org auto
 swi:    rti
 
         include "sub_con.inc"
         include "sub_gfx.inc"
         include "sub_misc.inc"
+        include "sub_doc.inc"
 
 ; ---------------------------------------------------------------- vectors
         org 0FFF0h
