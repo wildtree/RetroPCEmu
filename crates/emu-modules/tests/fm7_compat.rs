@@ -633,13 +633,17 @@ fn call_rom(m: &mut Machine, a: u16) -> u8 {
 }
 
 /// Addresses of Fujitsu's ROM that software calls through TEST (93h): they come
-/// back, and the sub system goes on. FD9Eh empties the key buffer.
+/// back, and the sub system goes on. FD9Eh empties the key buffer; CUROFF
+/// (EDE3h) turns the cursor off and keeps it off.
 #[test]
 fn test_can_call_the_known_rom_addresses() {
     let mut m = ready();
+    assert_eq!(m.peek("sub", 0xD067).unwrap() & 1, 1, "the cursor is on");
     for a in [0xE3C3u16, 0xE3DC, 0xE787, 0xEA7F, 0xEDE3, 0xFD9E] {
         assert_eq!(call_rom(&mut m, a), 0, "{:04X}", a);
     }
+    assert_eq!(m.peek("sub", 0xD067).unwrap() & 1, 0, "CUROFF");
+    assert_eq!(m.peek("sub", 0xD06D), Some(0), "not drawn");
     assert_eq!(put(&mut m, b"Z")[0], 0);
     // keys typed ahead wait for INKEY 29h, until FD9Eh drops them
     for k in ["KeyA", "KeyB"] {
@@ -653,6 +657,64 @@ fn test_can_call_the_known_rom_addresses() {
     assert_eq!(call_rom(&mut m, 0xFD9E), 0);
     let r = send(&mut m, &[0, 0x29, 0]);
     assert_eq!(&r[3..5], &[0, 0], "the B was dropped");
+}
+
+/// Routines at the addresses of Fujitsu's sub ROM's table, as a game uses them
+/// from its own code in the sub system: BITEXT E50Bh, ERSVRM E302h (erases to the
+/// background colour; Y is not its data), KEYIN FD74h, PFINT FE61h, and the
+/// commands' addresses at E077h
+#[test]
+fn the_sub_rom_has_its_documented_entry_points() {
+    let mut m = ready();
+    let code = [
+        0x86, 0xA5, // LDA #A5h
+        0xBD, 0xE5, 0x0B, // JSR BITEXT: bits 3-0
+        0xF7, 0xD1, 0x40, // STB D140h
+        0xBD, 0xE5, 0x0B, // JSR BITEXT: bits 7-4
+        0xF7, 0xD1, 0x41, // STB D141h
+        0x8E, 0x00, 0x10, // LDX #0010h
+        0xCE, 0x00, 0x14, // LDU #0014h
+        0x10, 0x8E, 0x12, 0x34, // LDY #1234h
+        0xBD, 0xE3, 0x02, // JSR ERSVRM
+        0x4F, // CLRA: no wait
+        0xBD, 0xFD, 0x74, // JSR KEYIN
+        0xB7, 0xD1, 0x42, // STA D142h
+        0xBD, 0xFE, 0x61, // JSR PFINT (D383h-D384h as INTCTL's)
+        0x39, // RTS
+    ];
+    for p in [0u32, 0x4000, 0x8000] {
+        for a in 0x0F..0x15 {
+            m.mem_write("sub", p + a, 0x5A).unwrap();
+        }
+    }
+    for k in ["KeyA"] {
+        m.key_event(key_code(k).unwrap(), true);
+        m.run_for(30 * MS);
+        m.key_event(key_code(k).unwrap(), false);
+        m.run_for(30 * MS);
+    }
+    // TEST: the code (from D396h) copied to D100h and called
+    let mut c = vec![0, 0x3F, 0x02, 0x81, 0, 0, 0, 0, 0, 0];
+    c.extend_from_slice(&[0x91, 0xD3, 0x96, 0xD1, 0x00, 0x00, code.len() as u8, 0x93, 0xD1, 0x00, 0x90]);
+    c.extend_from_slice(&code);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
+    assert_eq!((s(&mut m, 0xD140), s(&mut m, 0xD141)), (0x33, 0xCC), "A5h's bits doubled");
+    assert_eq!(s(&mut m, 0xD142), b'a', "the key");
+    assert_eq!((s(&mut m, 0xD07C), s(&mut m, 0xD07D)), (0x02, 0x81), "PF10, PF8 and PF1 interrupt");
+    for p in [0u32, 0x4000, 0x8000] {
+        let v: Vec<u8> = (0x0F..0x15).map(|a| vram(&mut m, p + a)).collect();
+        assert_eq!(v, [0x5A, 0, 0, 0, 0, 0x5A], "plane {:04X}", p);
+    }
+    // the commands by number: LINE 15h and PGBLK1 1Ch are there, 0Eh is not
+    let e = |m: &mut Machine, c: u32| u16::from_be_bytes([s(m, 0xE077 + 2 * c), s(m, 0xE078 + 2 * c)]);
+    let bad = e(&mut m, 0);
+    assert_eq!(e(&mut m, 0x0E), bad);
+    for c in [1, 0x15, 0x16, 0x18, 0x1C, 0x20] {
+        assert_ne!(e(&mut m, c), bad, "{:02X}", c);
+    }
+    // and the sub system goes on
+    assert_eq!(put(&mut m, b"Z")[0], 0);
 }
 
 #[test]
@@ -798,6 +860,68 @@ list
 open \"i\",#1,\"DAT\":input #1,a,b$,c$:print a;b$;c$;eof(1):close
 ", 6);
     assert!(t.contains(" 12.5 x yz-1"), "data: {}", t);
+}
+
+/// Machine code saved and loaded through the documented entries, as a game does:
+/// CE1Bh with the addresses on the stack, CF77h with the LOADM flag (2F0h) clear;
+/// the device at 2E6h, the name at 2DDh-2E5h
+#[test]
+fn machine_code_saves_and_loads_through_ce1b_and_cf77() {
+    let mut m = basic();
+    m.media_command("tape", MediaCmd::NewBlank).unwrap();
+    m.media_command("tape", MediaCmd::Record).unwrap();
+    let w = |m: &mut Machine, a: u32, b: &[u8]| {
+        for (i, v) in b.iter().enumerate() {
+            m.mem_write("main", a + i as u32, *v).unwrap();
+        }
+    };
+    let data: Vec<u8> = (0..16u8).map(|i| i * 3 + 1).collect();
+    w(&mut m, 0x7000, &data);
+    // LDX #700Fh (the last byte), LDU #7000h (the first), LDD #7000h (the entry),
+    // PSHS D,X,U, JMP CE1Bh: it returns to EXEC's caller
+    w(&mut m, 0x6000, &[0x8E, 0x70, 0x0F, 0xCE, 0x70, 0x00, 0xCC, 0x70, 0x00, 0x34, 0x56, 0x7E, 0xCE, 0x1B]);
+    // JSR CF77h, RTS
+    w(&mut m, 0x6010, &[0xBD, 0xCF, 0x77, 0x39]);
+    w(&mut m, 0x02DC, &[0, 4]);
+    w(&mut m, 0x02DE, b"DATA    ");
+    w(&mut m, 0x02E6, &[0x02]);
+    let t = run_basic(&mut m, "exec &h6000\n", 6);
+    assert!(t.trim_end().ends_with("exec &h6000\nReady"), "{}", t);
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    w(&mut m, 0x7000, &[0; 16]);
+    w(&mut m, 0x02DC, &[0, 4]);
+    w(&mut m, 0x02DE, b"DATA    ");
+    w(&mut m, 0x02E6, &[0x02]);
+    w(&mut m, 0x02EE, &[0, 0, 0, 0, 0]);
+    let t = run_basic(&mut m, "cls:exec &h6010\n", 6);
+    assert!(t.trim_end().ends_with("Ready"), "{}", t);
+    let back: Vec<u8> = (0..16u32).map(|i| m.mem_read("main", 0x7000 + i).unwrap()).collect();
+    assert_eq!(back, data);
+}
+
+/// CE4Bh closes the file whose number is at BFh, and only that one; CE81h closes
+/// them all
+#[test]
+fn ce4b_closes_one_file_and_ce81_all() {
+    let mut m = basic();
+    m.media_command("tape", MediaCmd::NewBlank).unwrap();
+    m.media_command("tape", MediaCmd::Record).unwrap();
+    // LDA #n, STA BFh, JSR CE4Bh, RTS (n = 2 at 6010h, 1 at 6020h); JSR CE81h, RTS
+    for (a, n) in [(0x6010u32, 2u8), (0x6020, 1)] {
+        for (i, v) in [0x86, n, 0xB7, 0x00, 0xBF, 0xBD, 0xCE, 0x4B, 0x39].iter().enumerate() {
+            m.mem_write("main", a + i as u32, *v).unwrap();
+        }
+    }
+    for (i, v) in [0xBD, 0xCE, 0x81, 0x39].iter().enumerate() {
+        m.mem_write("main", 0x6030 + i as u32, *v).unwrap();
+    }
+    let t = run_basic(&mut m, "open \"o\",#1,\"DAT\":exec &h6010:print #1,\"a\"\n", 3);
+    assert!(t.trim_end().ends_with("Ready") && !t.contains("Error"), "file 2 closed, 1 stays open: {}", t);
+    let t = run_basic(&mut m, "cls:exec &h6020:print #1,\"a\"\n", 10);
+    assert!(t.contains("File Not Open"), "{}", t);
+    let t = run_basic(&mut m, "cls:open \"o\",#1,\"DAT2\":exec &h6030:print #1,\"a\"\n", 10);
+    assert!(t.contains("File Not Open"), "{}", t);
 }
 
 /// The bytes as a .t77 image: each byte a start bit (0), the bits from bit 0 and two

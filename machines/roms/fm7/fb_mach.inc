@@ -1415,7 +1415,21 @@ fclos1: clr INPDEV
         ldb CURFN
         jmp [DV_CLOSE,x]
 
-; Close every file (CE4Bh)
+; Close file [DEVNUM] (CE4Bh): 1-16; 17, BASIC's own, is file 0 here
+fclosd: ldb DEVNUM
+        cmpb #17
+        bne .n
+        clrb
+.n:     cmpb #16
+        bhi .bn
+        stb CURFN
+        lbsr fclos1
+        clr CURFN
+        rts
+.bn:    ldb #50                 ; Bad File Number
+        lbra error
+
+; Close every file (CE81h)
 fclose: clrb
 .l:     stb CURFN
         pshs b
@@ -2608,6 +2622,19 @@ savmac: lda #2
         tfr b,a
         lbra cputb
 
+; Save machine code (CE1Bh), as documented: on the stack the start address
+; (entry), the last byte, the first byte, then where to return; the name FNAME
+; (FNLEN) on device FDEV
+dsavem: puls d
+        std WRK2+4
+        puls d
+        std WRK2+2
+        puls d
+        std WRK2
+        lda FDEV
+        sta FDRV
+        lbra savmac
+
 ; ", R" at TP: RFLAG
 getr:   clr RFLAG
         lbsr chrgot
@@ -2794,7 +2821,12 @@ loadm:  lbsr chrget
         lda #1
         sta RFLAG
 .go:    lbsr endchk
-        clr CURFN
+        bsr ldmac
+        lbra nxtstt
+
+; Load machine code: the file FNAME on FDRV, WRK2 added to its addresses; with
+; RFLAG it is run
+ldmac:  clr CURFN
         lda #1
         lbsr fopen
         lda FTYPE
@@ -2828,9 +2860,30 @@ loadm:  lbsr chrget
         jsr [EXECAD]
         clra
         tfr a,dp
-.n:     lbra nxtstt
+.n:     rts
 .wd:    lbsr fgetc
         pshs a
         lbsr fgetc
         tfr a,b
         puls a,pc
+
+; Load (CF77h), as documented: LDMFLG 0 machine code (LDMOFS added to its
+; addresses; this returns), else a BASIC program (to the command level);
+; RUNFLG 3 runs it. The name FNAME (FNLEN) on device FDEV.
+dload:  lda FDEV
+        sta FDRV
+        clr RFLAG
+        lda RUNFLG
+        cmpa #3
+        bne .f
+        inc RFLAG
+.f:     tst LDMFLG
+        bne .bas
+        ldd LDMOFS
+        std WRK2
+        bra ldmac
+.bas:   lbsr loadpg
+        lbsr clrvar
+        tst RFLAG
+        lbne runprg
+        lbra ready

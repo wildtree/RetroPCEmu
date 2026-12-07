@@ -149,7 +149,14 @@ SOMAX   equ 0D0DDh          ;   room
 ; ---------------------------------------------------------------- reset
         pool 0E000h, 0FFEFh
 
-        org 0E000h
+; Fujitsu's ROM has some routines at fixed addresses, and software calls them
+; (FM-7 user's manual, the sub system's table): here is what they do.
+        org 0E000h              ; RESTAR
+        jmp reset
+        org 0E034h              ; CMDCTL: the command loop
+        jmp mainlp
+
+        org auto
 reset:  orcc #50h
         lds #STACK
         lda #0D0h
@@ -177,16 +184,51 @@ reset:  orcc #50h
         andcc #0AFh
         lbra mainlp
 
-; Some software calls these addresses of Fujitsu's ROM; here they do nothing.
-        org 0E077h              ; the command table's ranges
-        fcb 00h,20h
-        fdb cmdtab
-        fcb 29h,2Ch
-        fdb cmdtab+29h*2
-        fcb 3Dh,3Fh
-        fdb cmdtab+3Dh*2
-        fcb 40h,7Fh
-        fdb nothing
+        org 0E077h              ; the commands' addresses, by number
+cmdtab: fdb badcmd,  init,    erase,   put,     get,     getc,    gcblk1,  pcblk1
+        fdb gcblk2,  pcblk2,  gbadr,   tabset,  cnsctl,  erase2,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  line,    chain,   point
+        fdb paint,   symbol,  ccolor,  ggblk1,  pgblk1,  ggblk2,  pgblk2,  gcurs
+        fdb cline,   badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  inkey,   defpf,   getpf,   intctl,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
+        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  setime,  getime,  test
+
+        org 0E25Eh              ; ERSALL: the whole screen cleared
+        jmp clsall
+
+; ERSVRM (from E302h): VRAM X up to U (not U) erased to the background colour
+; in each plane; X and U 0-4000h (the VRAM offset is the hardware's)
+        org 0E302h
+ersvrm: pshs d,x,y,u
+        ldd #0001h              ; the plane's base, its bit in BCOL
+.p:     pshs d                  ; ,s base; 1,s bit; 4,s X; 8,s U
+        clra
+        andb BCOL
+        beq .z
+        lda #0FFh
+.z:     tfr a,b
+        tfr d,y
+        lda ,s
+        clrb
+        addd 4,s
+        tfr d,x
+        lda ,s
+        clrb
+        addd 8,s
+        pshs d                  ; the end
+.w:     cmpx ,s
+        bhs .pe
+        sty ,x++
+        bra .w
+.pe:    leas 2,s
+        puls d
+        adda #40h
+        lslb
+        cmpb #8
+        blo .p
+        puls d,x,y,u,pc
+
         org 0E3C3h
         rts
         org 0E3DCh
@@ -195,7 +237,43 @@ reset:  orcc #50h
         rts
         org 0EA7Fh
         rts
-        org 0EDE3h
+        org 0EDE3h              ; CUROFF: the cursor is not shown
+        jmp curdis
+        org 0E50Bh              ; BITEXT: bits 3-0 of A each doubled into B
+        lsra                    ; (A is shifted right 4)
+        rorb
+        asrb
+        lsra
+        rorb
+        asrb
+        lsra
+        rorb
+        asrb
+        lsra
+        rorb
+        asrb
+        rts
+
+; KEYGET waits for a key; KEYIN waits when A is not 0. A = the key with Z
+; clear, or 0 with Z set.
+        org 0FD6Eh              ; KEYGET
+keyin:  bra .get
+        bra .in                 ; FD70h KEYIN
+        bra .in
+        bra .in
+        bra .in                 ; FD76h KEYIN0
+.get:   lda #1
+.in:    pshs b
+.w:     lbsr keyget
+        bcc .k
+        tsta
+        bne .w
+        puls b
+        clra
+        rts
+.k:     tfr b,a
+        puls b
+        andcc #0FBh
         rts
         org 0FD9Eh              ; empty the key buffer (what was typed ahead is
         pshs cc,a               ; dropped; DP not used)
@@ -203,6 +281,19 @@ reset:  orcc #50h
         lda KEYW
         sta KEYR
         puls cc,a,pc
+        org 0FE61h              ; PFINT: what INTCTL does
+        jmp intctl
+
+        org auto
+; CUROFF (EDE3h): the cursor goes and stays off (CNSCTL's cursor bit cleared)
+curdis: pshs cc,a,dp
+        lda #0D0h
+        tfr a,dp
+        lda CFLG
+        anda #0FEh
+        sta CFLG
+        lbsr curoff
+        puls cc,a,dp,pc
 
 ; ---------------------------------------------------------------- command loop
         org auto
@@ -248,18 +339,6 @@ badcmd: lda #46h
 ; A = error code: the command ends here
 cmderr: sta SH_ERR
         lbra mainlp
-
-nothing:
-        rts
-
-cmdtab: fdb badcmd,  init,    erase,   put,     get,     getc,    gcblk1,  pcblk1
-        fdb gcblk2,  pcblk2,  gbadr,   tabset,  cnsctl,  erase2,  badcmd,  badcmd
-        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  line,    chain,   point
-        fdb paint,   symbol,  ccolor,  ggblk1,  pgblk1,  ggblk2,  pgblk2,  gcurs
-        fdb cline,   badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
-        fdb badcmd,  inkey,   defpf,   getpf,   intctl,  badcmd,  badcmd,  badcmd
-        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  badcmd
-        fdb badcmd,  badcmd,  badcmd,  badcmd,  badcmd,  setime,  getime,  test
 
 ; Between commands and while waiting for keys: blink the cursor.
 idle:   lda BLINK

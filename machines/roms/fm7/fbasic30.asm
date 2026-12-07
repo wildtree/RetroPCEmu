@@ -115,6 +115,9 @@ FASCII  equ 02DCh           ; 00 binary, FFh ascii
 FNLEN   equ 02DDh           ; file name length
 FNAME   equ 02DEh           ; file name (8, spaces)
 FDEV    equ 02E6h           ; physical device
+RUNFLG  equ 02EEh           ; CF77h: 3 runs what is loaded
+LDMFLG  equ 02F0h           ; CF77h: 0 LOADM, else LOAD
+LDMOFS  equ 02F1h           ; CF77h: LOADM's offset
 LINES   equ 030Dh           ; screen lines
 SCRL1   equ 030Eh
 SCRL2   equ 030Fh
@@ -429,15 +432,17 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         org 0CDD1h
         jmp savbas              ; save the BASIC program
         org 0CE1Bh
-        jmp savmac              ; save machine code
+        jmp dsavem              ; save machine code
         org 0CE4Bh
-        jmp fclose
+        jmp fclosd              ; close file [BFh]
+        org 0CE81h
+        jmp fclose              ; close every file
         org 0CEDCh
         jmp fopenr
         org 0CEDFh
         jmp fopenw
         org 0CF77h
-        jmp loadpg
+        jmp dload
         org 0D072h
         jmp inchr               ; character from device [BFh]
         org 0D0BEh
