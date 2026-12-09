@@ -52,13 +52,13 @@ quantum_us = 10
 hz = 1794000
 
 [clock.sub]
-hz = 2000000
+hz = 2018250
 
 [clock.psg]
 hz = 1228800
 
 [clock.z80]
-hz = 4000000
+hz = 4036500
 
 # ======================================================================= switches
 
@@ -323,7 +323,7 @@ type = "z80"
 clock = "z80"
 space = "main"
 iospace = "z80_io"
-inputs = { busreq = "!z80_run" }
+inputs = { busreq = "!z80_run", m1_wait = 1 }
 
 [[device]]
 name = "subcpu"
