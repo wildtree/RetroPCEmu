@@ -1,0 +1,35 @@
+FONT.ROM in this folder
+=======================
+
+The PC-9801's character generator in the layout PC-9801 emulators use (46800h
+bytes), made by tools/make_pc98_font.py from the PC-8801 font ROMs in
+../pc8801fh-ipl (see FONTS.txt there). It contains no data from NEC's ROMs.
+
+  0000h  8x8 characters (256 x 8 bytes)
+  0800h  8x16 characters (256 x 16 bytes)
+  1800h  16x16 characters, JIS row j1 (21h-7Ch) and column j2 (21h-7Eh) at
+         ((j1 - 21h) * 96 + (j2 - 21h)) * 32: 16 bytes of the left half, then
+         16 of the right
+
+Filled: the 8x8 and 8x16 characters; JIS rows 21h-28h and the level-1 and
+level-2 kanji (30h-74h); rows 29h and 2Ah, the PC-9801's half-width characters,
+from the 8x16 characters (29h: ASCII 21h-7Eh, 2Ah: kana A1h-DFh), left half only.
+NEC's own rows (2Bh-2Fh, 79h-7Ch) are blank.
+
+Glyphs:
+  * Misaki Gothic (美咲ゴシック) by Num Kadoma: the 8x8 characters.
+    https://littlelimit.net/misaki.htm
+    License: "These fonts are free software. Unlimited permission is granted to
+    use, copy, and distribute them, with or without modification, either
+    commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
+    WARRANTY."
+  * Shinonome (東雲フォント) 0.9.11 by The Electronic Font Open Laboratory: the
+    8x16 characters and the 16x16 kanji. http://openlab.ring.gr.jp/efont/shinonome/
+    License: public domain.
+
+To make it again (after tools/make_font_roms.py has made the PC-8801 ROMs):
+  python tools/make_pc98_font.py --src machines/roms/pc8801fh-ipl --out machines/roms/pc98
+
+bios.rom (assembled from bios.asm when the emulator is built) and romdump.rom
+(romdump.asm, the ROM dump disk's boot sector and program) are the emulator's
+own code.

@@ -1,0 +1,413 @@
+# NEC PC-9801VM2 hardware, shared by pc9801vm2.toml (NEC's ROMs) and
+# pc9801vm2_compat.toml (the built-in compatible BIOS and font). The including
+# file gives [machine] and the two ROM regions:
+#   bios   18000h bytes, E8000h-FFFFFh (the BIOS and N88-BASIC(86))
+#   font   46800h bytes, the character generator (FONT.ROM layout)
+# The port map and the rest are described in pc9801vm2.toml.
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+[scheduler]
+quantum_us = 20
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = "clock10 ? 9984000 : 7987200"
+
+[clock.timer]
+hz = "clock10 ? 2457600 : 1996800"
+
+# ======================================================================= switches
+
+[[switch]]
+name = "clock10"
+label = "CPU clock"
+label_ja = "CPUクロック"
+default = 1
+reset = true
+choices = [
+  { label = "8MHz", label_ja = "8MHz", value = 0 },
+  { label = "10MHz", label_ja = "10MHz", value = 1 },
+]
+
+[[switch]]
+name = "color16"
+label = "16-colour board"
+label_ja = "16色ボード"
+default = 1
+reset = true
+choices = [
+  { label = "Off (8 colours)", label_ja = "なし (8色)", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
+name = "board26k"
+label = "PC-9801-26K sound board"
+label_ja = "サウンドボード PC-9801-26K"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
+name = "snd_int"
+label = "26K interrupt"
+label_ja = "26K 割り込み"
+default = 2
+reset = true
+choices = [
+  { label = "INT0 (IR3)", label_ja = "INT0 (IR3)", value = 0 },
+  { label = "INT41 (IR10)", label_ja = "INT41 (IR10)", value = 1 },
+  { label = "INT5 (IR12)", label_ja = "INT5 (IR12)", value = 2 },
+  { label = "INT6 (IR13)", label_ja = "INT6 (IR13)", value = 3 },
+]
+
+[[switch]]
+name = "mouse_int"
+label = "Mouse interrupt"
+label_ja = "マウス割り込み"
+default = 3
+reset = true
+choices = [
+  { label = "INT0 (IR3)", label_ja = "INT0 (IR3)", value = 0 },
+  { label = "INT1 (IR5)", label_ja = "INT1 (IR5)", value = 1 },
+  { label = "INT2 (IR6)", label_ja = "INT2 (IR6)", value = 2 },
+  { label = "INT6 (IR13)", label_ja = "INT6 (IR13)", value = 3 },
+]
+
+[[switch]]
+name = "ems_banks"
+label = "I/O bank memory (EMS)"
+label_ja = "I/Oバンクメモリ (EMS)"
+default = 0
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "512KB", label_ja = "512KB", value = 4 },
+  { label = "1MB", label_ja = "1MB", value = 8 },
+  { label = "2MB", label_ja = "2MB", value = 16 },
+]
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0xA0000
+
+[[region]]
+name = "tvram"
+size = 0x4000
+
+[[region]]
+name = "gvram"
+size = 0x40000
+
+[[space]]
+name = "main"
+addr_bits = 20
+page_bits = 8
+unmapped = 0xFF
+
+[[iospace]]
+name = "io"
+mask = 0xFFFF
+unmapped = 0xFF
+
+# the DMA controller's side of the bus: channel n's acknowledge is port n
+[[iospace]]
+name = "dack"
+mask = 0x3
+
+[[map]]
+space = "main"
+range = [0x00000, 0x9FFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0xA0000, 0xA3FFF]
+rw = "tvram"
+
+[[map]]
+space = "main"
+range = [0xA4000, 0xA4FFF]
+rw = "@video"
+
+[[map]]
+space = "main"
+range = [0xA8000, 0xBFFFF]
+rw = "gvram"
+offset = "gaccess * 0x20000"
+
+[[map]]
+space = "main"
+range = [0xE0000, 0xE7FFF]
+rw = "gvram"
+offset = "gaccess * 0x20000 + 0x18000"
+when = "color16"
+
+# the GRCG (7Ch bit 7) takes the CPU's accesses to the graphic VRAM
+[[map]]
+space = "main"
+range = [0xA8000, 0xBFFFF]
+rw = "@video"
+offset = 0x10000
+when = "grcg"
+
+[[map]]
+space = "main"
+range = [0xE0000, 0xE7FFF]
+rw = "@video"
+offset = 0x28000
+when = "grcg && color16"
+
+[[map]]
+space = "main"
+range = [0xE8000, 0xFFFFF]
+read = "bios"
+write = "none"
+
+# ======================================================================= CPU and interrupts
+
+[[device]]
+name = "cpu"
+type = "v30"
+clock = "cpu"
+space = "main"
+iospace = "io"
+int_ack = "pic"
+inputs = { intr = "pic_int" }
+
+[[device]]
+name = "pic"
+type = "i8259"
+io = [{ space = "io", base = 0x00, reg = 0, count = 1 },
+      { space = "io", base = 0x02, reg = 1, count = 1 }]
+slaves = { "7" = "pic2" }
+inputs = { ir0 = "timer_out0", ir1 = "kb_int", ir2 = "crtv", ir3 = "int0", ir5 = "int1", ir6 = "int2", ir7 = "pic2_int" }
+outputs = { int = "pic_int" }
+
+[[device]]
+name = "pic2"
+type = "i8259"
+io = [{ space = "io", base = 0x08, reg = 0, count = 1 },
+      { space = "io", base = 0x0A, reg = 1, count = 1 }]
+inputs = { ir2 = "int41", ir3 = "int42", ir4 = "int5", ir5 = "int6" }
+outputs = { int = "pic2_int" }
+
+# the expansion bus's interrupt lines
+[[signal]]
+name = "int0"
+expr = "(snd_int == 0 && snd_irq) || (mouse_int == 0 && mouse_irq)"
+
+[[signal]]
+name = "int1"
+expr = "mouse_int == 1 && mouse_irq"
+
+[[signal]]
+name = "int2"
+expr = "mouse_int == 2 && mouse_irq"
+
+[[signal]]
+name = "int41"
+expr = "(fdc_int && !fdmode[1]) || (snd_int == 1 && snd_irq)"
+
+[[signal]]
+name = "int42"
+expr = "fdc_int && fdmode[1]"
+
+[[signal]]
+name = "int5"
+expr = "snd_int == 2 && snd_irq"
+
+[[signal]]
+name = "int6"
+expr = "(snd_int == 3 && snd_irq) || (mouse_int == 3 && mouse_irq)"
+
+# ======================================================================= DMA
+
+[[device]]
+name = "dma"
+type = "i8237"
+space = "main"
+dack_space = "dack"
+io = [
+  { space = "io", base = 0x01, reg = 0, count = 1 }, { space = "io", base = 0x03, reg = 1, count = 1 },
+  { space = "io", base = 0x05, reg = 2, count = 1 }, { space = "io", base = 0x07, reg = 3, count = 1 },
+  { space = "io", base = 0x09, reg = 4, count = 1 }, { space = "io", base = 0x0B, reg = 5, count = 1 },
+  { space = "io", base = 0x0D, reg = 6, count = 1 }, { space = "io", base = 0x0F, reg = 7, count = 1 },
+  { space = "io", base = 0x11, reg = 8, count = 1 }, { space = "io", base = 0x13, reg = 9, count = 1 },
+  { space = "io", base = 0x15, reg = 10, count = 1 }, { space = "io", base = 0x17, reg = 11, count = 1 },
+  { space = "io", base = 0x19, reg = 12, count = 1 }, { space = "io", base = 0x1B, reg = 13, count = 1 },
+  { space = "io", base = 0x1D, reg = 14, count = 1 }, { space = "io", base = 0x1F, reg = 15, count = 1 },
+  # bank registers: 21h ch 1, 23h ch 2, 25h ch 3, 27h ch 0
+  { space = "io", base = 0x21, reg = 17, count = 1 }, { space = "io", base = 0x23, reg = 18, count = 1 },
+  { space = "io", base = 0x25, reg = 19, count = 1 }, { space = "io", base = 0x27, reg = 16, count = 1 },
+]
+inputs = { dreq2 = "fdc_drq && fdmode[1]", dreq3 = "fdc_drq && !fdmode[1]" }
+outputs = { tc = "dma_tc" }
+
+# ======================================================================= system ports
+
+[[latch]]
+name = "cal"
+
+[[io]]
+space = "io"
+port = 0x20
+write = "cal"
+
+[[device]]
+name = "calendar"
+type = "upd1990"
+time_source = "host"
+inputs = { cmd = "cal & 7", stb = "cal[3]", clk = "cal[4]", din = "cal[5]" }
+outputs = { dout = "cal_dout" }
+
+# DIP switch 2 (read on 31h; 1 = off)
+[[signal]]
+name = "dipsw2"
+expr = "0xFF"
+
+# Port B (33h): bits 7-5 the RS-232C CI / CS / CD (1 = off), bit 3 a 24kHz
+# (400-line) monitor, bits 2-1 no parity errors, bit 0 the calendar's data.
+# MS-DOS picks 8-line text rows for a 200-line monitor when bit 3 is 0.
+[[device]]
+name = "sysport"
+type = "i8255"
+sync = "none"
+io = [{ space = "io", base = 0x31, reg = 0, count = 1 }, { space = "io", base = 0x33, reg = 1, count = 1 },
+      { space = "io", base = 0x35, reg = 2, count = 1 }, { space = "io", base = 0x37, reg = 3, count = 1 }]
+inputs = { pa = "dipsw2", pb = "0xE8 | cal_dout" }
+outputs = { pc = "sys_pc" }
+
+# Port B (42h): bits 7-6 the system type (10), bit 5 the 8MHz system clock (the
+# timer at 1.9968MHz), bit 4 DIP SW 1-3 (1 = an RGB monitor, 0 = a plasma display),
+# bit 3 DIP SW 1-8 (0 = the 16-colour mode allowed), bit 2 the printer not busy.
+# Games pick a two-level palette for a plasma display when bit 4 is 0.
+[[device]]
+name = "prnport"
+type = "i8255"
+sync = "none"
+io = [{ space = "io", base = 0x40, reg = 0, count = 1 }, { space = "io", base = 0x42, reg = 1, count = 1 },
+      { space = "io", base = 0x44, reg = 2, count = 1 }, { space = "io", base = 0x46, reg = 3, count = 1 }]
+inputs = { pb = "0x94 | (clock10 ? 0 : 0x20) | (color16 ? 0 : 0x08)" }
+
+[[device]]
+name = "keyboard"
+type = "pc98_keyboard"
+keymap = "pc98_keymap.toml"
+io = [{ space = "io", base = 0x41, reg = 0, count = 1 }, { space = "io", base = 0x43, reg = 1, count = 1 }]
+outputs = { int = "kb_int" }
+
+# the bus mouse interface (8255 at 7FD9h-7FDFh, the interrupt rate at BFDBh)
+[[device]]
+name = "mouse"
+type = "pc98_mouse"
+io = [{ space = "io", base = 0x7FD9, reg = 0, count = 1 }, { space = "io", base = 0x7FDB, reg = 1, count = 1 },
+      { space = "io", base = 0x7FDD, reg = 2, count = 1 }, { space = "io", base = 0x7FDF, reg = 3, count = 1 },
+      { space = "io", base = 0xBFDB, reg = 4, count = 1 }]
+outputs = { int = "mouse_irq" }
+
+[[device]]
+name = "timer"
+type = "i8253"
+clocks = ["timer", "timer", "timer"]
+audio = 1
+volume = 0.4
+io = [{ space = "io", base = 0x71, reg = 0, count = 1 }, { space = "io", base = 0x73, reg = 1, count = 1 },
+      { space = "io", base = 0x75, reg = 2, count = 1 }, { space = "io", base = 0x77, reg = 3, count = 1 }]
+inputs = { sound1 = "!sys_pc[3]" }
+outputs = { out0 = "timer_out0" }
+
+# ======================================================================= floppy disks
+
+# BEh bit 1: the interface the drives answer to (1MB / 640KB)
+[[latch]]
+name = "fdmode"
+reset = 0x02
+
+[[io]]
+space = "io"
+port = 0xBE
+latch = "fdmode"
+
+# 94h / CCh: control (bit 7 reset, bit 6 ready, bit 4 DMA, bit 3 motor; latched only)
+[[latch]]
+name = "fdctl"
+
+[[io]]
+space = "io"
+port = [0x94, 0x94]
+write = "fdctl"
+
+[[io]]
+space = "io"
+port = [0xCC, 0xCC]
+write = "fdctl"
+
+[[device]]
+name = "fdc"
+type = "upd765"
+drives = 2
+slot_prefix = "fdd"
+dma = true
+byte_us = 16
+io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 0x92, reg = 1, count = 1 },
+      { space = "io", base = 0xC8, reg = 0, count = 1 }, { space = "io", base = 0xCA, reg = 1, count = 1 },
+      # DMA ch 2 (1MB) and ch 3 (640KB) both reach the data register
+      { space = "dack", base = 2, reg = 4, count = 1 }, { space = "dack", base = 3, reg = 4, count = 1 }]
+inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc" }
+outputs = { int = "fdc_int", drq = "fdc_drq" }
+
+# ======================================================================= video
+
+[[device]]
+name = "video"
+type = "pc98_video"
+tvram = "tvram"
+gvram = "gvram"
+font = "font"
+planes = 4
+io = [
+  { space = "io", base = 0x60, reg = 0, count = 1 }, { space = "io", base = 0x62, reg = 1, count = 1 },
+  { space = "io", base = 0xA0, reg = 2, count = 1 }, { space = "io", base = 0xA2, reg = 3, count = 1 },
+  { space = "io", base = 0x64, reg = 4, count = 1, dir = "w" },
+  { space = "io", base = 0x68, reg = 5, count = 1, dir = "w" }, { space = "io", base = 0x6A, reg = 6, count = 1, dir = "w" },
+  { space = "io", base = 0xA4, reg = 7, count = 1 }, { space = "io", base = 0xA6, reg = 8, count = 1 },
+  { space = "io", base = 0xA8, reg = 9, count = 1 }, { space = "io", base = 0xAA, reg = 10, count = 1 },
+  { space = "io", base = 0xAC, reg = 11, count = 1 }, { space = "io", base = 0xAE, reg = 12, count = 1 },
+  { space = "io", base = 0xA1, reg = 13, count = 1 }, { space = "io", base = 0xA3, reg = 14, count = 1 },
+  { space = "io", base = 0xA5, reg = 15, count = 1 }, { space = "io", base = 0xA9, reg = 16, count = 1 },
+  # the GRCG
+  { space = "io", base = 0x7C, reg = 17, count = 1, dir = "w" }, { space = "io", base = 0x7E, reg = 18, count = 1, dir = "w" },
+]
+inputs = { board16 = "color16" }
+outputs = { crtv = "crtv", vsync = "vsync", access = "gaccess", grcg = "grcg" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+inputs = { vsync = "vsync" }
+layers = [{ device = "video" }]
+
+# ======================================================================= expansion boards
+
+[[module]]
+file = "parts/pc9801_26k.toml"
+prefix = "snd"
+connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq" }
+
+[[module]]
+file = "parts/pc98_iobank.toml"
+prefix = "ems"
+connect = { host_io = "io", host_mem = "main", banks = "ems_banks" }

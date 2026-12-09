@@ -11,6 +11,16 @@ extern "C" {
     fn take_keys_raw() -> Array;
     #[wasm_bindgen(js_name = setCapture)]
     pub fn set_capture(on: bool);
+    /// The machine's mouse: the pointer lock on the canvas, and the motion and
+    /// buttons gathered while it is held.
+    #[wasm_bindgen(js_name = mouseLock)]
+    pub fn mouse_lock();
+    #[wasm_bindgen(js_name = mouseUnlock)]
+    pub fn mouse_unlock();
+    #[wasm_bindgen(js_name = mouseLocked)]
+    pub fn mouse_locked() -> bool;
+    #[wasm_bindgen(js_name = takeMouse)]
+    fn take_mouse_raw() -> Array;
     /// A phone or tablet (the main pointer is a finger).
     #[wasm_bindgen(js_name = touchFirst)]
     pub fn touch_first() -> bool;
@@ -78,6 +88,13 @@ pub struct KeyEv {
     pub repeat: bool,
     /// Ctrl was held (the event's own flag: a Ctrl pressed elsewhere still counts)
     pub ctrl: bool,
+}
+
+/// The pointer-locked mouse's motion since the last call and its buttons
+/// (`MOUSE_*` bits).
+pub fn take_mouse() -> (f64, f64, u32) {
+    let a = take_mouse_raw();
+    (a.get(0).as_f64().unwrap_or(0.0), a.get(1).as_f64().unwrap_or(0.0), a.get(2).as_f64().unwrap_or(0.0) as u32)
 }
 
 pub fn take_keys() -> Vec<KeyEv> {

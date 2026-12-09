@@ -6,8 +6,10 @@
 //!          through a register bit), hd_mode (when connected: bit n = 1 puts drive n
 //!          in 2HD mode, 0 in 2D/2DD mode; a disk of the other density is not read
 //!          (no address mark), and FORMAT records the density in the image)
-//! outputs: int
-//! params:  drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
+//! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
+//!          byte to move raises DRQ instead of INT, and register 4 is the DMA
+//!          acknowledge: the data register for the DMA controller)
+//! params:  dma (false: always non-DMA), drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
 //!          sector_gap_us (100), gap3 (32: gap after each data field when a read runs past
 //!          the end of a sector and the raw track bytes have to be synthesized)
 
@@ -110,6 +112,11 @@ pub struct Upd765 {
     pub(crate) blank_disk: fn() -> Disk,
     /// 80-track (1DD) drives
     pub(crate) dd: bool,
+    /// `dma = true`: SPECIFY may select the DMA mode
+    dma_capable: bool,
+    /// the DMA mode is selected (ND = 0)
+    dma: bool,
+    drq_out: SigId,
 }
 
 const EV_BYTE: u32 = 0;
@@ -206,6 +213,9 @@ impl Upd765 {
             check_density: bc.int("check_density", 1) != 0,
             blank_disk: || Disk::blank(0x00),
             dd: false,
+            dma_capable: bc.bool("dma", false),
+            dma: false,
+            drq_out: bc.output("drq"),
         })
     }
 
@@ -240,6 +250,22 @@ impl Upd765 {
         ctx.set_signal(self.int_out, v as u32);
     }
 
+    /// A byte is ready to move: DRQ in the DMA mode, INT otherwise.
+    fn signal_byte(&mut self, ctx: &mut Ctx) {
+        self.data_ready = true;
+        if self.dma {
+            ctx.set_signal(self.drq_out, 1);
+        } else {
+            self.set_int(true, ctx);
+        }
+    }
+
+    fn clear_byte(&mut self, ctx: &mut Ctx) {
+        if self.dma {
+            ctx.set_signal(self.drq_out, 0);
+        }
+    }
+
     fn ready(&self, us: usize) -> bool {
         self.drives.get(us).is_some_and(|d| d.disk().is_some())
     }
@@ -267,6 +293,8 @@ impl Upd765 {
         match self.phase {
             Phase::Idle => 0x80 | busy,
             Phase::Command => 0x90 | busy,
+            // the DMA mode: the processor sees no request, only busy
+            Phase::ExecRead | Phase::ExecWrite | Phase::ExecFormat if self.dma => 0x10,
             Phase::ExecRead => 0x30 | if self.data_ready { 0xC0 } else { 0 },
             Phase::ExecWrite | Phase::ExecFormat => 0x30 | if self.data_ready { 0x80 } else { 0 },
             Phase::Result => 0xD0,
@@ -279,6 +307,7 @@ impl Upd765 {
         self.result = res;
         self.res_pos = 0;
         self.data_ready = false;
+        self.clear_byte(ctx);
         if self.result.is_empty() {
             self.phase = Phase::Idle;
         } else {
@@ -431,8 +460,7 @@ impl Upd765 {
 
     fn byte_ready(&mut self, ctx: &mut Ctx) {
         if self.byte_time == 0 {
-            self.data_ready = true;
-            self.set_int(true, ctx);
+            self.signal_byte(ctx);
         } else {
             self.data_ready = false;
             ctx.schedule_in(self.id, EV_BYTE, self.byte_time);
@@ -455,6 +483,7 @@ impl Upd765 {
         }
         self.data_ready = false;
         self.set_int(false, ctx);
+        self.clear_byte(ctx);
         if self.tc {
             self.end_normal(ctx);
         } else if self.stop_after {
@@ -516,7 +545,13 @@ impl Upd765 {
     fn execute(&mut self, ctx: &mut Ctx) {
         let us = (self.cmd[1] & 3) as usize;
         match self.cmd[0] & 0x1F {
-            0x03 => self.finish(vec![], ctx), // SPECIFY
+            0x03 => {
+                // SPECIFY
+                if self.dma_capable {
+                    self.dma = self.cmd[2] & 1 == 0;
+                }
+                self.finish(vec![], ctx)
+            }
             0x04 => {
                 // SENSE DRIVE STATUS
                 let hd = (self.cmd[1] >> 2) & 1;
@@ -719,11 +754,21 @@ impl Device for Upd765 {
         self.data_ready = false;
         self.seek_status = vec![None; 4];
         self.set_int(false, ctx);
+        self.dma = false;
+        ctx.set_signal(self.drq_out, 0);
     }
     fn io_regs(&self) -> u32 {
         4
     }
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        if reg == 4 {
+            // DMA acknowledge
+            if self.phase != Phase::ExecRead || !self.data_ready {
+                return 0xFF;
+            }
+            self.clear_byte(ctx);
+            return self.io_read(1, ctx);
+        }
         match reg {
             0 => self.msr(),
             1 => match self.phase {
@@ -758,6 +803,14 @@ impl Device for Upd765 {
         }
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if reg == 4 {
+            // DMA acknowledge
+            if matches!(self.phase, Phase::ExecWrite | Phase::ExecFormat) && self.data_ready {
+                self.clear_byte(ctx);
+                self.io_write(1, v, ctx);
+            }
+            return;
+        }
         match reg {
             1 => match self.phase {
                 Phase::Idle | Phase::Result => {
@@ -799,10 +852,7 @@ impl Device for Upd765 {
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
         match tag {
-            EV_BYTE => {
-                self.data_ready = true;
-                self.set_int(true, ctx);
-            }
+            EV_BYTE => self.signal_byte(ctx),
             EV_NEXT_SECTOR => {
                 let write = self.phase == Phase::ExecWrite;
                 self.advance(write, ctx);
@@ -815,7 +865,7 @@ impl Device for Upd765 {
         (0..self.drives.len()).map(|i| format!("{}{}", self.prefix, i)).collect()
     }
     fn media_info(&self, slot: usize) -> MediaInfo {
-        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into(), "dsk".into()] }
+        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into(), "dsk".into(), "fdi".into(), "hdm".into(), "img".into()] }
     }
     fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, _ctx: &mut Ctx) -> Result<(), String> {
         let raw = Disk::parse_d88(&data).is_err();
@@ -928,6 +978,9 @@ impl Device for Upd765 {
         s.f(&mut self.stop_after);
         s.f(&mut self.tc);
         s.f(&mut self.int);
+        if self.dma_capable {
+            s.f(&mut self.dma);
+        }
     }
 }
 

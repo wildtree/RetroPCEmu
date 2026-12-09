@@ -1,4 +1,4 @@
-//! A small assembler for the Z80 and the MC6809, enough for the replacement ROMs
+//! A small assembler for the Z80, the MC6809 and the 8086 / V30, enough for the replacement ROMs
 //! kept as source under `machines/roms/` (assembled when the program is built).
 //!
 //! Syntax:
@@ -8,7 +8,7 @@
 //!   (numbers and "strings"), `dw`/`defw`/`fdb`, `ds`/`defs`/`rmb count[, fill]`,
 //!   `assert expr[, "message"]`, `include "file"`, `end`; `if expr` / `else` /
 //!   `endif` (nestable) assemble only one side
-//! * `cpu 6809` (or `cpu z80`, the default) picks the instruction set; words are
+//! * `cpu 6809`, `cpu 8086` (or `cpu v30`; or `cpu z80`, the default) picks the instruction set; words are
 //!   stored big-endian for the 6809. `setdp page` lets 6809 addresses in that page
 //!   use the direct mode (`<addr` forces it, `>addr` forces extended).
 //! * `pool lo, hi` declares free space, and `org auto` starts a block that is put in
@@ -26,12 +26,14 @@
 //!   (`.loop` after `read:` is `read.loop`)
 //!
 //! The documented Z80 instruction set is supported, including the IX/IY forms, and
-//! the whole MC6809 instruction set in Motorola syntax (see `m6809.rs`).
+//! the whole MC6809 instruction set in Motorola syntax (see `m6809.rs`), and the
+//! 8086 with the 80186 / V30 additions in Intel syntax (see `x86.rs`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
 
 mod m6809;
+mod x86;
 
 /// The output of [`assemble`].
 pub struct Assembled {
@@ -72,6 +74,7 @@ enum Cpu {
     #[default]
     Z80,
     M6809,
+    X86,
 }
 
 struct Block {
@@ -501,6 +504,7 @@ impl Asm {
                 self.cpu = match args.to_ascii_lowercase().as_str() {
                     "z80" => Cpu::Z80,
                     "6809" | "m6809" | "mc6809" => Cpu::M6809,
+                    "8086" | "8088" | "80186" | "186" | "v30" | "x86" => Cpu::X86,
                     _ => return err(format!("unknown cpu '{}'", args)),
                 };
                 Ok(())
@@ -561,6 +565,11 @@ impl Asm {
             }
             _ if self.cpu == Cpu::M6809 => {
                 let b = m6809::encode(self, w, args)?;
+                self.emit(&b);
+                Ok(())
+            }
+            _ if self.cpu == Cpu::X86 => {
+                let b = x86::encode(self, w, args)?;
                 self.emit(&b);
                 Ok(())
             }

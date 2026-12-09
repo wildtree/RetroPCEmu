@@ -1,5 +1,6 @@
 //! D88 floppy image format (the de-facto standard for Japanese PCs), plus raw
-//! sector dumps (.2d etc.) converted on load.
+//! sector dumps (.2d, .hdm, 1.44MB .img etc.) and FDI images (a raw dump behind a
+//! header giving its geometry) converted on load.
 
 #[derive(Clone, Debug)]
 pub struct Sector {
@@ -27,6 +28,8 @@ pub struct Disk {
     pub media: u8,
     pub tracks: Vec<Track>,
     pub dirty: bool,
+    /// a raw image's header (FDI), written back in front of it by `to_raw`
+    pub header: Vec<u8>,
 }
 
 pub const MAX_TRACKS: usize = 164;
@@ -40,7 +43,7 @@ fn rd32(b: &[u8], o: usize) -> usize {
 
 impl Disk {
     pub fn blank(media: u8) -> Disk {
-        Disk { name: String::new(), write_protect: false, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false }
+        Disk { name: String::new(), write_protect: false, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false, header: vec![] }
     }
 
     /// A disk of 80 tracks per side kept at 2t (a 1DD disk: media byte 10h, as
@@ -125,10 +128,34 @@ impl Disk {
             327_680 => (40, 2, 16, 256, 0x00),
             655_360 => (80, 2, 16, 256, 0x10),
             1_261_568 => (77, 2, 8, 1024, 0x20),
+            1_474_560 => (80, 2, 18, 512, 0x20),
             737_280 => (80, 2, 9, 512, 0x10),
             368_640 => (80, 1, 9, 512, 0x10),
             _ => return None,
         };
+        Self::raw_geometry(data, cyl, heads, secs, size, media)
+    }
+
+    /// An FDI image (Anex86): a header (FDD type at 4, header size at 8, image
+    /// size at 0Ch, sector size at 10h, sectors at 14h, heads at 18h, cylinders at
+    /// 1Ch, little-endian 32-bit words) and a raw dump.
+    pub fn parse_fdi(data: &[u8]) -> Option<Disk> {
+        if data.len() < 0x20 || rd32(data, 0) != 0 {
+            return None;
+        }
+        let (hdr, len) = (rd32(data, 8), rd32(data, 0x0C));
+        let (size, secs, heads, cyl) = (rd32(data, 0x10), rd32(data, 0x14), rd32(data, 0x18), rd32(data, 0x1C));
+        if hdr < 0x20 || hdr + len != data.len() || ![128, 256, 512, 1024].contains(&size) || !(1..=2).contains(&heads) || cyl == 0 || cyl > 84 || secs == 0 || secs > 64 || cyl * heads * secs * size != len {
+            return None;
+        }
+        // FDD type 10h / 30h / 90h: 2HD; otherwise 2DD
+        let media = if rd32(data, 4) & 0x30 == 0x10 || rd32(data, 4) & 0xF0 == 0x90 || rd32(data, 4) & 0xF0 == 0x30 { 0x20 } else { 0x10 };
+        let mut d = Self::raw_geometry(&data[hdr..], cyl, heads, secs, size, media)?;
+        d.header = data[..hdr].to_vec();
+        Some(d)
+    }
+
+    fn raw_geometry(data: &[u8], cyl: usize, heads: usize, secs: usize, size: usize, media: u8) -> Option<Disk> {
         let n = match size {
             128 => 0,
             256 => 1,
@@ -161,13 +188,13 @@ impl Disk {
     pub fn load(data: &[u8]) -> Result<Vec<Disk>, String> {
         match Disk::parse_d88(data) {
             Ok(d) => Ok(d),
-            Err(e) => Disk::parse_raw(data).map(|d| vec![d]).ok_or(e),
+            Err(e) => Disk::parse_fdi(data).or_else(|| Disk::parse_raw(data)).map(|d| vec![d]).ok_or(e),
         }
     }
 
     /// Plain sector dump (tracks in order, sectors sorted by R) for raw-format images.
     pub fn to_raw(&self) -> Vec<u8> {
-        let mut out = vec![];
+        let mut out = self.header.clone();
         for t in &self.tracks {
             let mut secs: Vec<&Sector> = t.sectors.iter().collect();
             secs.sort_by_key(|s| s.r);

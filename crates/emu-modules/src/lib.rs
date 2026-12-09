@@ -3,12 +3,17 @@
 
 pub use emu_core;
 
+mod pc98_romdisk;
+pub use pc98_romdisk::{pc98_romdump_disk, pc98_romdump_files};
+
 pub fn registry() -> emu_core::Registry {
     let mut r = emu_core::Registry::new();
     emu_z80::register(&mut r);
     emu_m6809::register(&mut r);
+    emu_x86::register(&mut r);
     emu_chips::register(&mut r);
     emu_pc88::register(&mut r);
+    emu_pc98::register(&mut r);
     r
 }
 

@@ -1,0 +1,27 @@
+# PC-9801VM2 with the emulator's own compatible BIOS and font (no NEC ROMs needed).
+#
+# The hardware is the same as pc9801vm2.toml (parts/pc9801vm2_hw.toml). The BIOS
+# is roms/pc98/bios.asm, assembled into bios.rom when the emulator is built: the
+# boot from floppy disks and the BIOS calls MS-DOS uses (INT 18h, 1Bh, 1Ch); no
+# ROM BASIC. FONT.ROM is made from free fonts by tools/make_pc98_font.py (see
+# roms/pc98/FONTS.txt).
+
+include = ["parts/pc9801vm2_hw.toml"]
+
+[machine]
+name = "PC-9801VM2-COMPAT"
+rom_dir = "roms/pc98"
+keyboard = "generic_keyboard.toml"
+
+# E8000h-F7FFFh: empty (N88-BASIC(86) in a real machine); F8000h-FFFFFh: bios.rom
+[[region]]
+name = "bios"
+size = 0x18000
+fill = 0xFF
+files = [{ file = "bios.rom", offset = 0x10000 }]
+
+[[region]]
+name = "font"
+size = 0x46800
+fill = 0x00
+files = [{ file = "FONT.ROM", offset = 0 }]

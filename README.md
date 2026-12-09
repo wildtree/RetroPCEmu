@@ -21,6 +21,8 @@
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込み、PC-6031 ディスク (起動・SAVE/LOAD)、拡張 ROM カートリッジ (EXAS コンパイラ、GAME コンパイラ等)、戦士のカートリッジ (XeGrader 体験版) を確認 |
 | NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | SR のメモリ (8KB バンク)・画面 (SR モードと mkII 互換モード)・割り込み、OPN (YM2203)、サブ CPU の日付・TV 予約、PC-6031SR (1D/1DD)。互換 ROM (SYSTEMROM 0.5.3) で起動メニュー・モード 5 の N66 BASIC、PC-6031SR での SAVE/LOAD を確認。SR BASIC・SR の画面モードは実際のソフトでは未確認 |
+| NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30 (10 / 8MHz)、RAM 640KB、uPD7220 x2 (テキスト・グラフィック、GDC の直線・矩形・円弧・文字描画)、テキスト VRAM とアトリビュート・漢字、グラフィック 2 ページ、GRCG (7Ch / 7Eh、TDW / TCR / RMW)、16 色ボード (アナログパレット、スイッチ)、8259 x2 (カスケード)、8237 DMA、8253、キーボード、uPD1990、uPD765A (2HD / 2DD、DMA)、PC-9801-26K (YM2203、割り込みはスイッチで INT0 / INT41 / INT5 / INT6)、I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、512KB〜2MB、スイッチ)、バスマウス (7FD9h〜7FDFh、割り込みはスイッチで INT0 / INT1 / INT2 / INT6、既定は INT6)。手元の BIOS.ROM は実機の BIOS ではない (NP2 の HLE 用スタブ) ため、BIOS・N88-BASIC(86) での起動は未確認。自作の小さな V30 プログラムで割り込み・画面・音源・EMS・DMA の動作をテストしている (`crates/emu-modules/tests/pc98.rs`) |
+| PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 と同じハードウェアに内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで 2HD (1.23MB) / 1.44MB / 2DD のフロッピーから起動する。MS-DOS 3.3 / 5.0 の起動、MS-DOS 5.0 のコマンド入力 (DIR など) を確認。2DD (256 バイトセクタ) のゲーム、200 ライン表示 (INT 18h 42h) のゲーム、MS-DOS 上のゲームのタイトル画面までを確認。ROM BASIC は無い |
 | NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブ (80 トラック) を内蔵した機種。互換 ROM で起動メニュー・モード 5、新規ディスク (1DD) での SAVE/LOAD を確認 |
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
@@ -37,13 +39,15 @@ crates/
                 デバッガ (ブレークポイント・ステップ実行), 状態のスナップショット。GUI 非依存。
   emu-z80       Z80 CPU と逆アセンブラ
   emu-m6809     MC6809 CPU と逆アセンブラ
-  emu-chips     汎用チップ: i8255, i8253, i8251, i8257, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
+  emu-x86       V30 / 8086 CPU (80186 の追加命令と V30 の拡張命令込み) と逆アセンブラ
+  emu-chips     汎用チップ: i8255, i8253, i8251, i8257, i8237, i8259, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
                 YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, Z80 DMA, Z80 SIO, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
                 漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
                 テープ (.t77 も), PCG-8100/8200/8800, PC-6001 サブ CPU・画面, FM-7 のシステム・キーボード・VRAM,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
+  emu-pc98      PC-9801 の画面 (uPD7220 x2、テキスト / グラフィック VRAM、パレット、CG) とキーボード
   emu-modules   全部品を登録したレジストリと、内蔵するマシン定義・互換 ROM (各フロントエンドが共有)
   emu-asm       互換 ROM のソース (machines/roms/*.asm) をビルド時に機械語にする小さな Z80 アセンブラ
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
@@ -361,6 +365,8 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 | PC-6601 | BASICROM.66, VOICEROM.66, KANJIROM.66, CGROM60.66, CGROM66.66 (40 桁表示用のフォント。無ければ CGROM60.66 で代用) (任意: f40.wav〜f44.wav) |
 | PC-6001mkIISR | SYSTEMROM1.64, SYSTEMROM2.64 (64KB ずつ。音声・漢字 ROM は SYSTEMROM2 の中), CGROM68.64 (16KB の文字フォント。無ければ同じフォルダの CGROM60.62 + CGROM60m.62 で代用: 互換モードの文字は正しく出るが、SR モードのテキストは正しくない) (任意: f40.wav〜f44.wav) |
+| PC-9801VM2 | BIOS.ROM (96KB、E8000h〜FFFFFh の BIOS と N88-BASIC(86)), FONT.ROM (288768 バイト: 8x8 / 8x16 ANK と 16x16 漢字) (任意: SOUND.ROM、26K のサウンド BIOS 16KB) |
+| PC-9801VM2-COMPAT | なし (互換 BIOS と FONT.ROM は内蔵) |
 | PC-6601SR | SYSTEMROM1.68, SYSTEMROM2.68, CGROM68.68 (代用は PC-6001mkIISR と同じ) (任意: f40.wav〜f44.wav) |
 
 PC-8801 / PC-8001 / PC-8001mkII の文字 (ANK) は font.rom (2KB の 8x8 フォント) を使い、なければ kanji1.rom の
@@ -505,6 +511,42 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   F-BASIC では、計算・文字列・制御文・配列・PRINT USING・グラフィック・音・カセットへの SAVE / LOAD と
   データファイルの読み書きを確かめています。
 
+### PC-9801VM2-COMPAT (互換 BIOS) と ROM 吸い出しディスク
+PC-9801VM2 (`pc9801vm2.toml`) と同じハードウェア (`machines/parts/pc9801vm2_hw.toml`) を、このエミュレータ独自の
+BIOS で動かします。ソースは `machines/roms/pc98/bios.asm` (V30。`emu-asm` の 8086 / V30 アセンブラでビルド時に
+アセンブル) で、NEC の ROM のコードは含みません。F8000h〜FFFFFh に置き、E8000h〜F7FFFh (N88-BASIC(86) の場所) は空です。
+* 起動: ドライブ 0・1 の順に、1MB 系 (2HD) と 640KB 系 (2DD) のインターフェイスでトラック 0 の ID を読み、
+  1.23MB / 2DD のディスクは 1024 バイトを 1FC0:0000h に、1.44MB (512 バイトセクタの 2HD) は 512 バイトを
+  1FE0:0000h に読んで、DISK_BOOT (0584h) に DA/UA を入れてから実行します。ディスクが無ければ「Insert a system
+  disk.」を出して待ちます。
+* BIOS コール: INT 18h (キーボード 00h〜05h、テキスト画面 0Ah〜1Bh、グラフィック 40h〜43h)、INT 1Bh (フロッピー:
+  シーク・ベリファイ・リード・ライト・ID リード・フォーマット・センス・リキャリブレート。DA 90h / 30h (1.44MB) /
+  10h と 70h / 50h / F0h。ハードディスクは「ノットレディ」)、INT 1Ch (カレンダ時計、インターバルタイマ)、INT 09h
+  (キーボード: キー状態、シフトキー、16 ワードのバッファ、FD80:0E00h のキーコード表 8 面)。INT 19h (RS-232C)・
+  INT 1Ah (プリンタ) は何もしません (MS-DOS が INT 1Ah の入口 + 19h に飛び込むので、実機と同じ並びにしてあります)。
+* 未実装: グラフィック描画の BIOS (INT 18h 45h〜4Ah)、ハードディスク、RS-232C、プリンタ、ROM BASIC (INT 1Eh は
+  「ROM BASIC is not available.」を出して止まります)。
+* FONT.ROM はフリーフォントから作ったものです (`tools/make_pc98_font.py`、出典は `machines/roms/pc98/FONTS.txt`)。
+  NEC 独自の文字 (2Bh〜2Fh 行、79h〜7Ch 行) は空です。
+* ディスクは `.d88` のほか、`.fdi` (Anex86 / NP2 の FDI)、`.hdm` (2HD のベタ)、1.44MB のベタ (`.img` など) が使えます。
+
+**ROM 吸い出しディスク**: 実機 (PC-9801 / PC-9821) を 1.44MB のフロッピーから起動すると、ROM をそのディスクの
+ファイル (FAT12。Windows でそのまま読める) に保存するディスクを作れます。
+```
+cargo run --release -p emu-modules --bin pc98_romdisk -- ROMDUMP.IMG
+```
+できた 1.44MB のイメージを、DD for Windows などでフロッピーにそのまま書きます (Rufus はフロッピーに書けません)。
+起動すると次の順に保存し、1 つ終わるごとに RESULT.TXT (結果と各ファイルの 16 ビット和) も書きます。
+プログラムは `machines/roms/pc98/romdump.asm` です。
+* WORKAREA.BIN (0000:0000〜05FF)、MEMSW.BIN (メモリスイッチ、A3FE0h〜)、BIOS.ROM (E8000h〜FFFFFh を CPU から見た
+  とおり。386 以降の 9821 ではシャドウ RAM の中身のことがあります)、SOUND.ROM (CC000h〜)、FONT.ROM (CG の
+  ポート A1h / A3h / A5h / A9h から読んだ 8x16 ANK と 16x16 文字。8x8 は読めないので 0)、EXTROM.BIN (C0000h〜DFFFFh)
+* BANK0〜7.BIN: 386 以降の CPU のときだけ、最後に。ポート 043Fh (E0h + 2n) でバンクを選び、FFFF8000h (4GB 空間の
+  最上位) から 32KB ずつ読みます。バンク 4 が ITF、5 が N88-BASIC(86)、6・7 が BIOS。最初に見えていたバンクに戻します。
+* 確かめたこと: PC-9801VM2-COMPAT で起動し、ファイルが PC から読める形で書かれ、BIOS.ROM・FONT.ROM が内蔵のものと
+  一致すること (`crates/emu-modules/tests/pc98_compat.rs`)。386 用の部分 (BANK*.BIN) はこのエミュレータ (V30) では
+  動かせないため未確認です。
+
 ### フリーフォントから作るフォント ROM
 `tools/make_font_roms.py` は、フリーのビットマップフォントから NEC の ROM と同じ配置の font.rom (8x8 の
 文字フォント、2KB)・kanji1.rom・kanji2.rom (漢字 ROM、各 128KB) を作ります。NEC の ROM のデータは
@@ -543,6 +585,10 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   バーを隠すだけになります。ホットキーの動作 `fullscreen_bare` でも切り替えられます。
   マウスを画面のいちばん上かいちばん下に 0.5 秒ほど止めても、バーが出ます。こうして出たバーは、マウスが
   バー (と開いたパネル) の外に出ると隠れます。
+* マウスのある機種 (PC-9801VM2 など) では、画面をクリックするとホストのマウスがその機種のマウスになります
+  (カーソルは消え、動きとボタンが機種に渡ります)。メニューキーか Ctrl+F10 (Web 版は Esc も)、
+  ウィンドウからフォーカスが外れると解放されます。このとき全画面 (バーなし) でも画面のクリックではバーは出ないので、
+  バーは画面の上下の端にマウスを止めるかメニューキーで出してください。
 * キーボードだけでもメニューを操作できます (マウスやタッチパネルのない環境向け)。
   メニューキー (右 Ctrl の隣の ≣ キー) か Ctrl+F10 を押すと、ツールバーのボタンが 1 つ選ばれます
   (前回の位置から)。
@@ -877,6 +923,10 @@ F-BASIC の起動・PRINT・USR とカセットへの SAVE / LOAD・データフ
 の起動、ディスクへの SAVE / LOAD・FILES・NAME・KILL、シーケンシャルとランダムのファイル、DSKINI による
 フォーマット、DSKI$ / DSKO$ も確認します
 (`crates/emu-modules/tests/fm7_compat.rs`)。
+PC-9801VM2-COMPAT は内蔵の互換 BIOS で、2HD・1.44MB のテスト用ブートセクタの起動、ディスクが無いときの表示、
+ROM 吸い出しディスクの実行結果を確かめます。MS-DOS のディスク (`DOS5-1.fdi`・`DOS33-1.fdi`・`DOS5WORK.fdi`) が
+環境変数 `PC98_DISKS` のフォルダにあれば、起動とコマンド入力も確かめます (無ければ飛ばします)
+(`crates/emu-modules/tests/pc98_compat.rs`)。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
 ツールを、専用の小さなマシン定義の上で確認します。
 

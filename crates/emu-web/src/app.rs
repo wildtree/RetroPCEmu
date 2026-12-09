@@ -340,6 +340,10 @@ pub struct WebApp {
     pad_sent: HashMap<u32, (u32, u32)>,
     /// what the on-screen pad (the soft keyboard's gamepad page) last sent
     soft_pad: u32,
+    /// the canvas holds the pointer lock: the mouse drives the machine's (a click on
+    /// the screen of a machine that has one; Esc, the menu key or Ctrl+F10 ends it)
+    mouse_locked: bool,
+    mouse_buttons: u32,
     pads: Vec<glue::PadEv>,
     held: HashSet<String>,
     /// when each held key went down, and key events not applied yet
@@ -484,6 +488,8 @@ impl WebApp {
             pad_mode: PadMode::Off,
             pad_sent: HashMap::new(),
             soft_pad: 0,
+            mouse_locked: false,
+            mouse_buttons: 0,
             pads: vec![],
             held: HashSet::new(),
             down_at: HashMap::new(),
@@ -575,6 +581,25 @@ impl WebApp {
         }
     }
 
+    /// The pointer-locked mouse to the machine's.
+    fn mouse(&mut self) {
+        let locked = glue::mouse_locked();
+        let (dx, dy, buttons) = glue::take_mouse();
+        if locked != self.mouse_locked {
+            self.mouse_locked = locked;
+            if locked {
+                self.notify(t("マウスをこの機種で使います (Esc かメニューキーで解放)", "The mouse now drives the machine (Esc or the menu key lets it go)"));
+            }
+        }
+        let buttons = if locked { buttons } else { 0 };
+        if let Some(m) = &mut self.m {
+            if dx != 0.0 || dy != 0.0 || buttons != self.mouse_buttons {
+                m.mouse(dx as i32, dy as i32, buttons);
+            }
+        }
+        self.mouse_buttons = buttons;
+    }
+
     fn notify(&mut self, s: impl Into<String>) {
         let s = s.into();
         log::info!("{}", s);
@@ -625,6 +650,7 @@ impl WebApp {
                     }
                     m.reset();
                 }
+                glue::mouse_unlock();
                 self.m = Some(m);
                 self.soft_pad = 0;
                 self.pad_mode = self.saved_pad_mode();
@@ -1412,7 +1438,12 @@ impl WebApp {
         }
         if emu_ui::is_menu_key(&k.code, &k.key, ctrl) {
             if k.down && !k.repeat {
-                self.menu_key();
+                // with the mouse captured, the menu key only lets it go
+                if self.mouse_locked {
+                    glue::mouse_unlock();
+                } else {
+                    self.menu_key();
+                }
             }
             return;
         }
@@ -1878,7 +1909,8 @@ impl WebApp {
             // buttons) calls them up or puts them away; one that only closes a panel
             // does neither
             let showing = self.tex.is_some() && self.m.as_ref().and_then(|m| m.screen(0)).is_some();
-            if self.bare && showing && !panel_open && !ctx.is_pointer_over_area() {
+            let mouse = self.m.as_ref().is_some_and(|m| m.has_mouse()) && !self.touch;
+            if self.bare && showing && !panel_open && !mouse && !ctx.is_pointer_over_area() {
                 if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| avail.contains(p))) {
                     self.overlay = !self.overlay;
                     self.panel = None;
@@ -1905,6 +1937,13 @@ impl WebApp {
                     };
                     let rect = egui::Rect::from_center_size(avail.center(), size);
                     ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    // a click on the screen of a machine with a mouse captures it (the
+                    // browser still counts the click as the user's gesture next frame)
+                    if mouse && !self.mouse_locked && !panel_open && !ctx.is_pointer_over_area() {
+                        if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
+                            glue::mouse_lock();
+                        }
+                    }
                 }
                 _ => {
                     // scrolls when the ROM list does not fit (a phone held upright)
@@ -2658,6 +2697,7 @@ impl eframe::App for WebApp {
         }
         self.keys();
         self.poll_pads();
+        self.mouse();
         self.step();
         self.autosave();
         self.frames += 1;

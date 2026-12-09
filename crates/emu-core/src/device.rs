@@ -92,6 +92,14 @@ pub trait Device {
         false
     }
 
+    /// The host mouse moved by (`dx`, `dy`) (host pixels, right and down positive)
+    /// and its buttons are now `buttons` (bits: [`crate::host::MOUSE_LEFT`] ...).
+    /// Return true if consumed. A device that takes these sets `World::mouse` when
+    /// it is built.
+    fn mouse_event(&mut self, _dx: i32, _dy: i32, _buttons: u32, _ctx: &mut Ctx) -> bool {
+        false
+    }
+
     /// Removable media (disk drives, tape decks...): one name per slot.
     fn media_slots(&self) -> Vec<String> {
         vec![]
@@ -214,6 +222,8 @@ pub struct World {
     pub char_input: bool,
     /// Number of emulated joystick ports (devices taking `pad_event`).
     pub joysticks: u32,
+    /// Some device takes the host mouse (`mouse_event`).
+    pub mouse: bool,
     /// Host pads whose joystick port reads SELECT and START itself; on the
     /// others they press keys instead (`host::PAD_SELECT_KEY`, `PAD_START_KEY`).
     pub pad_select_start: Vec<u32>,

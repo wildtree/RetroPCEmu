@@ -1,0 +1,597 @@
+//! The PC-9801VM2-COMPAT machine: the emulator's own BIOS (machines/roms/pc98/bios.asm)
+//! and font, built in, so these always run. The boot tests with MS-DOS disks (DOS5-1.fdi,
+//! DOS33-1.fdi, DOS5WORK.fdi) run when they are in the folder $PC98_DISKS names; they
+//! are skipped otherwise.
+
+use emu_modules::emu_core::{self, key_code, FileSystem, Machine, StdFs, MS, SEC};
+use std::path::PathBuf;
+
+/// The stock files from the source tree, the ROMs from the built-in set only.
+struct BuiltinRoms(StdFs);
+
+impl FileSystem for BuiltinRoms {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.read(path)
+    }
+    fn read_rom(&self, _machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        emu_modules::builtin_file(&format!("{}/{}", rom_dir, file)).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not built in", file))
+    }
+}
+
+fn machine() -> Machine {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fs = BuiltinRoms(StdFs::new(root.join("machines")));
+    let mut m = emu_core::build("pc9801vm2_compat.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    m.reset();
+    m
+}
+
+fn rd(m: &Machine, a: u32) -> u8 {
+    m.peek("main", a).unwrap()
+}
+
+fn word(m: &Machine, a: u32) -> u16 {
+    rd(m, a) as u16 | (rd(m, a + 1) as u16) << 8
+}
+
+/// The text screen as lines of ASCII (kanji and the rest as '?').
+fn screen(m: &Machine) -> Vec<String> {
+    (0..25)
+        .map(|y| {
+            (0..80)
+                .map(|x| {
+                    let c = word(m, 0xA0000 + (y * 80 + x) * 2);
+                    match c {
+                        0x20..=0x7E => c as u8 as char,
+                        0 => ' ',
+                        _ => '?',
+                    }
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+fn screen_has(m: &Machine, s: &str) -> bool {
+    screen(m).iter().any(|l| l.contains(s))
+}
+
+/// A 2HD (1.23MB) FDI image: 77 cylinders, 2 heads, 8 sectors of 1024 bytes, with
+/// `boot` in cylinder 0 head 0 sector 1.
+fn fdi_2hd(boot: &[u8]) -> Vec<u8> {
+    let len = 77 * 2 * 8 * 1024;
+    let mut d = vec![0u8; 0x1000 + len];
+    for (o, v) in [(4, 0x90u32), (8, 0x1000), (0x0C, len as u32), (0x10, 1024), (0x14, 8), (0x18, 2), (0x1C, 77)] {
+        d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    d[0x1000..0x1000 + boot.len()].copy_from_slice(boot);
+    d
+}
+
+/// A raw 1.44MB image with `boot` in sector 1.
+fn img_144(boot: &[u8]) -> Vec<u8> {
+    let mut d = vec![0u8; 1_474_560];
+    d[..boot.len()].copy_from_slice(boot);
+    d
+}
+
+/// The boot sector of the tests: writes "OK" to the top-left of the screen, then stops.
+fn boot_sector() -> Vec<u8> {
+    let src = "
+        cpu 8086
+        org 0
+        mov ax, 0A000h
+        mov es, ax
+        mov word [es:0], 'O'
+        mov word [es:2], 'K'
+    stop: hlt
+        jmp stop
+    ";
+    emu_asm::assemble(src).unwrap().bytes
+}
+
+#[test]
+fn the_bios_and_font_are_built_in() {
+    let bios = emu_modules::builtin_file("roms/pc98/bios.rom").expect("bios.rom built in");
+    assert_eq!(bios.len(), 0x8000);
+    assert_eq!((bios[0x7FF0], &bios[0x7FF3..0x7FF5]), (0xEA, &[0x00, 0xF8][..]), "JMP F800:start at FFFF0h");
+    let font = emu_modules::builtin_file("roms/pc98/FONT.ROM").expect("FONT.ROM built in");
+    assert_eq!(font.len(), 0x46800);
+}
+
+#[test]
+fn without_a_disk_it_asks_for_one() {
+    let mut m = machine();
+    m.run_for(1500 * MS);
+    let s = screen(&m);
+    assert!(s[0].contains("PC-9801 compatible BIOS"), "{:#?}", s);
+    assert!(screen_has(&m, "Insert a system disk."), "{:#?}", s);
+    // the work area
+    assert_eq!(word(&m, 0x0522), 0x0E00, "KB_SHIFT_TBL");
+    assert_eq!(word(&m, 0x0524), 0x0502, "KB_BUF_HEAD");
+    assert_eq!(rd(&m, 0x053B), 0x0F, "CRT_RASTER");
+    assert_eq!(word(&m, 0x18 * 4 + 2), 0xF800, "INT 18h");
+}
+
+#[test]
+fn boots_a_2hd_disk_into_1fc0() {
+    let mut m = machine();
+    m.insert_media("fdd0", fdi_2hd(&boot_sector()), "boot.fdi").unwrap();
+    m.run_for(1500 * MS);
+    let s = screen(&m);
+    assert_eq!(&s[0][..2], "OK", "{:#?}", s);
+    assert_eq!(rd(&m, 0x0584), 0x90, "DISK_BOOT");
+    assert_eq!(rd(&m, 0x1FC00), 0xB8, "the boot sector at 1FC0:0000");
+}
+
+#[test]
+fn boots_a_144mb_disk_into_1fe0() {
+    let mut m = machine();
+    m.insert_media("fdd1", img_144(&boot_sector()), "boot.img").unwrap();
+    m.run_for(2 * SEC);
+    let s = screen(&m);
+    assert_eq!(&s[0][..2], "OK", "{:#?}", s);
+    assert_eq!(rd(&m, 0x0584), 0x31, "DISK_BOOT: 1.44MB, drive 1");
+    assert_eq!(rd(&m, 0x1FE00), 0xB8, "the boot sector at 1FE0:0000");
+}
+
+/// A 2DD D88 image (640KB: 80 cylinders, 2 heads, 16 sectors of 256 bytes, as the
+/// 2DD games are) with `boot` from cylinder 0 head 0 sector 1 on.
+fn d88_2dd(boot: &[u8]) -> Vec<u8> {
+    let mut d = vec![0u8; 0x2B0];
+    d[0x1B] = 0x10; // 2DD
+    let mut data = boot.to_vec();
+    data.resize(16 * 256, 0);
+    for t in 0..160usize {
+        let off = d.len() as u32;
+        d[0x20 + t * 4..0x24 + t * 4].copy_from_slice(&off.to_le_bytes());
+        for r in 0..16usize {
+            let mut h = [0u8; 16];
+            h[..4].copy_from_slice(&[(t / 2) as u8, (t % 2) as u8, r as u8 + 1, 1]);
+            h[4] = 16;
+            h[0x0E] = 0;
+            h[0x0F] = 1; // 256 bytes
+            d.extend_from_slice(&h);
+            if t == 0 {
+                d.extend_from_slice(&data[r * 256..(r + 1) * 256]);
+            } else {
+                d.extend_from_slice(&[0xE5; 256]);
+            }
+        }
+    }
+    let len = d.len() as u32;
+    d[0x1C..0x20].copy_from_slice(&len.to_le_bytes());
+    d
+}
+
+#[test]
+fn boots_a_2dd_disk_through_the_640kb_interface() {
+    // the 640KB interface's DMA is channel 3: the boot sector arrives there too
+    let mut m = machine();
+    m.insert_media("fdd0", d88_2dd(&boot_sector()), "boot.d88").unwrap();
+    m.run_for(2 * SEC);
+    let s = screen(&m);
+    assert_eq!(&s[0][..2], "OK", "{:#?}", s);
+    assert_eq!(rd(&m, 0x0584), 0x70, "DISK_BOOT: 640KB interface, drive 0");
+    // the BIOS's title is gone: the screen is blank for what boots
+    assert!(!screen_has(&m, "compatible BIOS"), "{:#?}", s);
+}
+
+/// The graphic screen in 200-line mode (INT 18h 42h): `ch` 80h the upper half of
+/// the VRAM, 40h the lower; each line shown on the even raster, the odd one blank.
+#[test]
+fn int18_42_shows_the_upper_or_lower_200_lines() {
+    for (ch, from) in [(0x80u8, 0u32), (0x40, 16000)] {
+        let src = format!(
+            "
+            cpu 8086
+            org 0
+            mov ah, 40h
+            int 18h
+            mov ah, 42h
+            mov ch, {ch}
+            int 18h
+            mov ax, 0B800h          ; G plane: line 0 of the half
+            mov es, ax
+            mov byte [es:{l0}], 0FFh
+            mov ax, 0A800h          ; B plane: line 1
+            mov es, ax
+            mov byte [es:{l1}], 0FFh
+        stop: hlt
+            jmp stop
+            ",
+            ch = ch,
+            l0 = from,
+            l1 = from + 80
+        );
+        let boot = emu_asm::assemble(&src).unwrap().bytes;
+        let mut m = machine();
+        m.insert_media("fdd0", fdi_2hd(&boot), "boot.fdi").unwrap();
+        m.run_for(2 * SEC);
+        let f = m.screen(0).unwrap();
+        let px = |x: usize, y: usize| f.pixels[y * f.width as usize + x] & 0xFFFFFF;
+        assert_eq!(px(0, 0) & 0x00FF00, 0x00FF00, "{:02X}: VRAM line 0 on raster 0", ch);
+        assert_eq!(px(0, 1), 0, "{:02X}: raster 1 blank", ch);
+        assert_eq!(px(0, 2) & 0x0000FF, 0x0000FF, "{:02X}: VRAM line 1 on raster 2", ch);
+        assert_eq!(px(0, 4), 0, "{:02X}: raster 4 (line 2) empty", ch);
+    }
+}
+
+/// Folder of the MS-DOS images: $PC98_DISKS.
+fn disks() -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("PC98_DISKS")?);
+    p.is_dir().then_some(p)
+}
+
+fn boot_dos(file: &str, secs: u64) -> Option<Machine> {
+    let path = disks()?.join(file);
+    let data = std::fs::read(&path).ok()?;
+    let mut m = machine();
+    if std::env::var_os("PC98_PROBE").is_some() {
+        // the instruction history, and a stop at INT 1Eh (no ROM BASIC: something went wrong)
+        m.set_debug_active(true);
+        m.debug_mut().keep_history = true;
+        m.debug_mut().add_bp(emu_core::Bp::exec(0xF8000 + bios_sym("int1e") as u32));
+    }
+    if let Some(bp) = std::env::var("PC98_BP").ok().and_then(|s| u32::from_str_radix(&s, 16).ok()) {
+        m.set_debug_active(true);
+        m.debug_mut().keep_history = true;
+        let kind = if std::env::var_os("PC98_BPW").is_some() { emu_core::BpKind::Write } else { emu_core::BpKind::Exec };
+        let mut b = emu_core::Bp::new(kind, 0, bp);
+        b.pass = std::env::var("PC98_BPPASS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        b.len = std::env::var("PC98_BPLEN").ok().and_then(|s| u32::from_str_radix(&s, 16).ok()).unwrap_or(1);
+        m.debug_mut().add_bp(b);
+    }
+    m.insert_media("fdd0", data, file).unwrap();
+    for _ in 0..secs * 10 {
+        m.run_for(100 * MS);
+        if m.debug_stopped() {
+            break;
+        }
+    }
+    Some(m)
+}
+
+#[test]
+fn ms_dos_5_and_3_3_start_their_install_commands() {
+    for file in ["DOS5-1.fdi", "DOS33-1.fdi"] {
+        let Some(m) = boot_dos(file, 20) else {
+            eprintln!("skipped: {} not found", file);
+            continue;
+        };
+        let s = screen(&m);
+        assert!(s.iter().any(|l| l.contains("Copyright (C) NEC Corporation 1990")), "{}: {:#?}", file, s);
+    }
+}
+
+/// Presses and releases host keys (W3C names) one after another.
+fn keys(m: &mut Machine, names: &[&str]) {
+    for n in names {
+        let k = key_code(n).unwrap_or_else(|| panic!("{}", n));
+        m.key_event(k, true);
+        m.run_for(60 * MS);
+        m.key_event(k, false);
+        m.run_for(60 * MS);
+    }
+}
+
+#[test]
+fn ms_dos_5_takes_commands() {
+    let Some(mut m) = boot_dos("DOS5WORK.fdi", 15) else {
+        eprintln!("skipped: DOS5WORK.fdi not found");
+        return;
+    };
+    keys(&mut m, &["Enter"]);
+    m.run_for(2 * SEC);
+    keys(&mut m, &["Enter"]);
+    m.run_for(2 * SEC);
+    keys(&mut m, &["KeyV", "KeyE", "KeyR", "Enter"]);
+    m.run_for(2 * SEC);
+    keys(&mut m, &["KeyD", "KeyI", "KeyR", "Enter"]);
+    m.run_for(4 * SEC);
+    let s = screen(&m);
+    eprintln!("{}", s.join("
+"));
+    if let Some(p) = std::env::var_os("PC98_SHOT") {
+        save_bmp(&m, &p.to_string_lossy());
+    }
+    // DIR's listing (the screen has scrolled past VER) and the prompt again
+    assert!(s.iter().any(|l| l.starts_with("COMMAND  COM") || l.starts_with("SYS      EXE")), "{:#?}", s);
+    assert!(s.iter().any(|l| l == "A>"), "{:#?}", s);
+}
+
+/// Writes the screen to a BMP file (for looking at a test by eye).
+#[allow(dead_code)]
+fn save_bmp(m: &Machine, path: &str) {
+    let f = m.screen(0).unwrap();
+    let (w, h) = (f.width as usize, f.height as usize);
+    let mut d = vec![];
+    let size = 54 + w * h * 4;
+    d.extend_from_slice(b"BM");
+    d.extend_from_slice(&(size as u32).to_le_bytes());
+    d.extend_from_slice(&[0; 4]);
+    d.extend_from_slice(&54u32.to_le_bytes());
+    d.extend_from_slice(&40u32.to_le_bytes());
+    d.extend_from_slice(&(w as i32).to_le_bytes());
+    d.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&32u16.to_le_bytes());
+    d.extend_from_slice(&[0; 24]);
+    for p in &f.pixels {
+        d.extend_from_slice(&p.to_le_bytes());
+    }
+    std::fs::write(path, d).unwrap();
+}
+
+fn bios_sym(name: &str) -> i64 {
+    let src = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../machines/roms/pc98/bios.asm")).unwrap();
+    emu_asm::assemble(&src).unwrap().symbols[name]
+}
+
+fn probe(m: &Machine) {
+    let src = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../machines/roms/pc98/bios.asm")).unwrap();
+    let a = emu_asm::assemble(&src).unwrap();
+    let mut syms: Vec<_> = a.symbols.iter().filter(|(k, _)| !k.contains('.') ).map(|(k, v)| (*v, k.clone())).collect();
+    syms.sort();
+    let near = |ip: i64| syms.iter().rev().find(|(v, _)| *v <= ip).map(|(v, k)| format!("{}+{:X}", k, ip - v)).unwrap_or_default();
+    let v = m.cpu_view(0).unwrap();
+    eprintln!("pc {:X} {}", v.pc, near((v.pc & 0x7FFF) as i64));
+    eprintln!("   bytes {}", (0..16).map(|i| format!("{:02X}", rd(m, v.pc + i))).collect::<Vec<_>>().join(" "));
+    for i in m.disasm(0, v.pc - 0x18, 14) {
+        eprintln!("  {:X} {} {}", i.addr, i.text, near((i.addr & 0x7FFF) as i64));
+    }
+    let st = m.debug_state("cpu").unwrap();
+    let reg = |n: &str| u32::from_str_radix(st.split(&format!("{}=", n)).nth(1).unwrap().split(' ').next().unwrap(), 16).unwrap();
+    let ss = reg("SS");
+    let sp = reg("SP");
+    for i in 0..16 {
+        let a = ss * 16 + sp + i * 2;
+        let w = word(m, a);
+        eprint!("{:04X}{} ", w, if (0x0..0x8000).contains(&w) { format!("({})", near(w as i64)) } else { String::new() });
+    }
+    eprintln!();
+    let hist = m.cpu_history(0);
+    let keep = std::env::var("PC98_HIST").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
+    for h in hist.iter().skip(hist.len().saturating_sub(keep)) {
+        let t = m.disasm(0, *h, 1).pop().map(|i| i.text).unwrap_or_default();
+        eprintln!("{:X} {:24} {}", h, t, if *h >= 0xF8000 { near((*h & 0x7FFF) as i64) } else { String::new() });
+    }
+    eprintln!();
+}
+
+/// PC98_BOOT=<image> [PC98_SECS=n] [PC98_SHOT=x.bmp] [PC98_PROBE=1]: boot an image
+/// and show the screen (for trying disks by hand). Also: PC98_BP=<hex address> stop
+/// there (PC98_BPW=1 on a write instead, PC98_BPLEN=<hex> a range, PC98_BPPASS=n
+/// after n hits), PC98_HIST=n instructions of history, PC98_DIS=<hex>,n a
+/// disassembly, PC98_DEVS=a,b devices' states, PC98_GV=1 the graphic planes' use,
+/// each page's colours and the analogue palette.
+#[test]
+fn boot_probe() {
+    let Some(file) = std::env::var_os("PC98_BOOT") else { return };
+    let secs = std::env::var("PC98_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let Some(mut m) = boot_dos(&file.to_string_lossy(), secs) else {
+        eprintln!("not found");
+        return;
+    };
+    eprintln!("{}", screen(&m).join("\n"));
+    eprintln!("{}", m.debug_state("cpu").unwrap_or_default());
+    for d in std::env::var("PC98_DEVS").unwrap_or_default().split(',').filter(|d| !d.is_empty()) {
+        eprintln!("{}: {}", d, m.debug_state(d).unwrap_or_default());
+    }
+    if std::env::var_os("PC98_GV").is_some() {
+        for (n, base) in [("B", 0xA8000u32), ("R", 0xB0000), ("G", 0xB8000), ("I", 0xE0000)] {
+            let nz = (0..0x8000).filter(|i| rd(&m, base + i) != 0).count();
+            eprintln!("plane {} nonzero {}", n, nz);
+        }
+        // colour index histogram of each page, and the analogue palette
+        let acc = m.io_read("io", 0xA6).unwrap_or(0);
+        for page in 0..2u8 {
+            m.io_write("io", 0xA6, page).unwrap();
+            let mut h = [0usize; 16];
+            for o in 0..0x8000u32 {
+                let p = [rd(&m, 0xA8000 + o), rd(&m, 0xB0000 + o), rd(&m, 0xB8000 + o), rd(&m, 0xE0000 + o)];
+                for b in 0..8 {
+                    h[(0..4).fold(0, |c, k| c | (((p[k] >> b) & 1) as usize) << k)] += 1;
+                }
+            }
+            eprintln!("page {} colours {:?}", page, h);
+        }
+        m.io_write("io", 0xA6, acc).unwrap();
+        let pal: Vec<String> = (0..16u8)
+            .map(|i| {
+                m.io_write("io", 0xA8, i).unwrap();
+                format!("{:X}{:X}{:X}", m.io_read("io", 0xAC).unwrap() & 15, m.io_read("io", 0xAA).unwrap() & 15, m.io_read("io", 0xAE).unwrap() & 15)
+            })
+            .collect();
+        eprintln!("palette (RGB) {}", pal.join(" "));
+    }
+    if std::env::var_os("PC98_DUMP").is_some() {
+        for y in 0..3 {
+            let l: Vec<String> = (0..40).map(|x| format!("{:04X}", word(&m, 0xA0000 + (y * 80 + x) * 2))).collect();
+            eprintln!("{}", l.join(" "));
+        }
+    }
+    if let Some(p) = std::env::var_os("PC98_SHOT") {
+        save_bmp(&m, &p.to_string_lossy());
+    }
+    if std::env::var_os("PC98_PROBE").is_some() {
+        probe(&m);
+    }
+    if let Some((a, n)) = std::env::var("PC98_DIS").ok().and_then(|s| s.split_once(',').map(|(a, n)| (u32::from_str_radix(a, 16).unwrap(), n.parse().unwrap()))) {
+        for i in m.disasm(0, a, n) {
+            eprintln!("  {:X} {}", i.addr, i.text);
+        }
+    }
+}
+
+#[test]
+fn the_rom_dump_disk_saves_the_roms_as_files() {
+    let img = emu_modules::pc98_romdump_disk();
+    assert_eq!(img.len(), 1_474_560);
+    let before = emu_modules::pc98_romdump_files(&img);
+    let names: Vec<&str> = before.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["README.TXT", "RESULT.TXT", "WORKAREA.BIN", "MEMSW.BIN", "BIOS.ROM", "SOUND.ROM", "FONT.ROM", "EXTROM.BIN", "BANK0.BIN", "BANK1.BIN", "BANK2.BIN",
+         "BANK3.BIN", "BANK4.BIN", "BANK5.BIN", "BANK6.BIN", "BANK7.BIN"]
+    );
+    let mut m = machine();
+    m.insert_media("fdd0", img, "romdump.img").unwrap();
+    for _ in 0..60 {
+        m.run_for(SEC);
+        if screen_has(&m, "done.") {
+            break;
+        }
+    }
+    let s = screen(&m);
+    eprintln!("{}", s.join("\n"));
+    assert!(screen_has(&m, "done."), "{:#?}", s);
+    let files = emu_modules::pc98_romdump_files(&m.save_media("fdd0").unwrap());
+    let file = |n: &str| files.iter().find(|(f, _)| f == n).map(|(_, d)| d.clone()).unwrap();
+    let bios = emu_modules::builtin_file("roms/pc98/bios.rom").unwrap();
+    let b = file("BIOS.ROM");
+    assert_eq!(b.len(), 0x18000);
+    assert!(b[..0x10000].iter().all(|&x| x == 0xFF), "no N88-BASIC in the compat machine");
+    assert_eq!(&b[0x10000..], bios);
+    let font = file("FONT.ROM");
+    let real = emu_modules::builtin_file("roms/pc98/FONT.ROM").unwrap();
+    assert_eq!(&font[0x800..0x1800], &real[0x800..0x1800], "ANK 8x16");
+    assert_eq!(&font[0x1800..], &real[0x1800..], "the 16x16 characters");
+    let work = file("WORKAREA.BIN");
+    assert_eq!(&work[0x18 * 4 + 2..0x18 * 4 + 4], &[0x00, 0xF8], "INT 18h in the vectors");
+    assert_eq!(work[0x584], 0x30, "booted from a 1.44MB disk in drive 0");
+    let result = String::from_utf8_lossy(&file("RESULT.TXT")).to_string();
+    eprintln!("{}", result.trim_end());
+    assert!(result.contains("BIOS.ROM     E8000 OK"), "{}", result);
+    assert!(result.contains("skipped: no 386"), "{}", result);
+    assert!(!result.contains("ERROR"), "{}", result);
+}
+
+/// PC98_SURVEY=1 [PC98_SURVEY_ONLY=substring] [PC98_SECS=n] [PC98_SHOTS=dir]
+/// [PC98_VERBOSE=1: each INT 1Bh call and INT 18h 40h-4Ah] [PC98_IOW=<hex port>:
+/// writes to it and the 7 after]: boot
+/// every FDI / D88 in $PC98_DISKS and list the BIOS calls each makes (INT 18h /
+/// 1Bh / 1Ch by AH) and where it ends up (for finding what the BIOS lacks).
+#[test]
+fn survey() {
+    if std::env::var_os("PC98_SURVEY").is_none() {
+        return;
+    }
+    let Some(dir) = disks() else { return };
+    let only = std::env::var("PC98_SURVEY_ONLY").ok();
+    let secs: u64 = std::env::var("PC98_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fdi") || e.eq_ignore_ascii_case("d88")))
+        .collect();
+    files.sort();
+    let entries: Vec<(&str, i64)> = ["int18", "int1b", "int1c", "int1e", "int19", "int1a"].iter().map(|n| (*n, bios_sym(n))).collect();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().to_string();
+        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+            continue;
+        }
+        let mut m = machine();
+        m.set_debug_active(true);
+        for (_, a) in &entries {
+            m.debug_mut().add_bp(emu_core::Bp::exec(0xF8000 + *a as u32));
+        }
+        let verbose = std::env::var_os("PC98_VERBOSE").is_some();
+        let ret1b = 0xF8000 + bios_sym("int1b.pop") as u32;
+        let entry1b = 0xF8000 + bios_sym("int1b") as u32;
+        if verbose {
+            m.debug_mut().add_bp(emu_core::Bp::exec(ret1b));
+        }
+        let iow = std::env::var("PC98_IOW").ok().and_then(|s| u32::from_str_radix(&s, 16).ok());
+        if let Some(p) = iow {
+            let mut b = emu_core::Bp::new(emu_core::BpKind::IoWrite, 0, p);
+            b.len = 8;
+            m.debug_mut().add_bp(b);
+        }
+        let mut empty = emu_core::Bp::exec(0xE8000);
+        empty.len = 0x10000;
+        m.debug_mut().add_bp(empty);
+        if let Err(e) = m.insert_media("fdd0", std::fs::read(&f).unwrap(), &name) {
+            eprintln!("== {}: {}", name, e);
+            continue;
+        }
+        let end = m.now() + secs * SEC;
+        let mut calls: std::collections::BTreeMap<String, u32> = Default::default();
+        let mut note = String::new();
+        let mut hits = 0u32;
+        while m.now() < end {
+            m.run_for(end - m.now());
+            if !m.debug_stopped() {
+                break;
+            }
+            let v = m.cpu_view(0).unwrap();
+            let st = m.debug_state("cpu").unwrap();
+            let reg = |n: &str| u32::from_str_radix(st.split(&format!("{}=", n)).nth(1).unwrap().split(' ').next().unwrap(), 16).unwrap();
+            let ax = reg("AX");
+            let pc = v.pc;
+            if verbose && (pc == ret1b || pc == entry1b) {
+                eprintln!("   {} {}", if pc == ret1b { "  ->" } else { "1Bh" }, st.split(" SP=").next().unwrap_or(""));
+                if pc == ret1b {
+                    hits += 1;
+                    m.debug_resume();
+                    continue;
+                }
+                let ss = reg("SS");
+                let sp = reg("SP");
+                eprintln!("       from {:04X}:{:04X} ES={:04X} BP={:04X}", word(&m, ss * 16 + sp + 2), word(&m, ss * 16 + sp), reg("ES"), reg("BP"));
+            }
+            if let Some(p) = iow {
+                if !entries.iter().any(|(_, a)| 0xF8000 + *a as u32 == pc) && !(0xE8000..0xF8000).contains(&pc) {
+                    eprintln!("   io {:X} AL={:02X} DX={:04X} at {:X}", p, ax & 0xFF, reg("DX"), pc);
+                    hits += 1;
+                    m.debug_resume();
+                    continue;
+                }
+            }
+            match entries.iter().find(|(_, a)| 0xF8000 + *a as u32 == pc) {
+                Some((n, _)) => {
+                    if verbose && *n == "int18" && ax >> 8 >= 0x40 {
+                        eprintln!("   int18 {:02X} CX={:04X} BX={:04X} DX={:04X} t={}ms", ax >> 8, reg("CX"), reg("BX"), reg("DX"), m.now() / MS);
+                    }
+                    let k = if *n == "int1b" { format!("{} {:02X} AL={:02X}", n, ax >> 8, ax & 0xF0) } else { format!("{} {:02X}", n, ax >> 8) };
+                    *calls.entry(k).or_default() += 1;
+                    if *n == "int1e" {
+                        note = "ROM BASIC (INT 1Eh)".into();
+                        break;
+                    }
+                }
+                None => {
+                    // the caller: the stack's top
+                    let ss = reg("SS");
+                    let sp = reg("SP");
+                    note = format!("ran into the empty ROM at {:X} (stack {:04X} {:04X} {:04X})", pc, word(&m, ss * 16 + sp), word(&m, ss * 16 + sp + 2), word(&m, ss * 16 + sp + 4));
+                    break;
+                }
+            }
+            hits += 1;
+            if hits > 300_000 {
+                note = "too many calls".into();
+                break;
+            }
+            m.debug_resume();
+        }
+        let v = m.cpu_view(0).unwrap();
+        eprintln!("== {} pc={:X} {}", name, v.pc, note);
+        let mut line = String::new();
+        for (k, n) in &calls {
+            line += &format!("[{} x{}] ", k, n);
+        }
+        eprintln!("   {}", line);
+        for l in screen(&m).iter().filter(|l| !l.trim().is_empty()).take(6) {
+            eprintln!("   | {}", l);
+        }
+        if let Some(d) = std::env::var_os("PC98_SHOTS") {
+            let stem: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+            save_bmp(&m, &PathBuf::from(d).join(format!("{}.bmp", stem)).to_string_lossy());
+        }
+    }
+}

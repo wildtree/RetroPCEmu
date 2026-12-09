@@ -264,6 +264,30 @@ impl Machine {
         self.w.joysticks
     }
 
+    /// True when the machine has a mouse (frontends then offer to capture the host's).
+    pub fn has_mouse(&self) -> bool {
+        self.w.mouse
+    }
+
+    /// The host mouse moved by (`dx`, `dy`) (right and down positive) and its
+    /// buttons are `buttons` (`host::MOUSE_*` bits). Returns false when the machine
+    /// has no mouse.
+    pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u32) -> bool {
+        let devs = &self.devs[..];
+        let mut ctx = Ctx::new(&mut self.w, devs);
+        let mut done = false;
+        for d in devs {
+            if let Ok(mut d) = d.try_borrow_mut() {
+                if d.mouse_event(dx, dy, buttons, &mut ctx) {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        ctx.flush_pending();
+        done
+    }
+
     /// Ways the definition offers to drive the keyboard with a gamepad.
     pub fn gamepad_keys(&self) -> &[crate::config::GamepadCfg] {
         &self.w.gamepad_keys

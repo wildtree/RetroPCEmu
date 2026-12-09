@@ -1,0 +1,710 @@
+//! PC-9801VM2 through machines/pc9801vm2.toml, with stand-in ROMs: the BIOS is a
+//! small V30 program of the test's own (the reset vector at FFFF0h jumps to
+//! E800:0000), the font has a few known patterns. Checks the memory map (640KB,
+//! VRAM, ROM), the interrupt controllers, timer, keyboard and CRTV interrupts
+//! taken by the CPU, the text and graphic screens with the digital and 16-colour
+//! palettes, GDC drawing, the CG ports, the PC-9801-26K (and its absence), the I/O
+//! bank memory (EMS) and a floppy sector read by DMA.
+
+use emu_modules::emu_core::{self, key_code, Machine, MemFs, MS};
+use std::path::{Path, PathBuf};
+
+const DIR: &str = "../ROM/PC-9801VM2";
+
+fn add_dir(fs: &mut MemFs, dir: &Path, prefix: &str) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if e.path().is_dir() {
+            add_dir(fs, &e.path(), &format!("{}{}/", prefix, name));
+        } else if name.ends_with(".toml") {
+            fs.files.insert(format!("{}{}", prefix, name), std::fs::read(e.path()).unwrap());
+        }
+    }
+}
+
+/// ANK 'A' in the 8x16 font: every line F0h.
+const ANK_A: u8 = 0xF0;
+/// Kanji 3021h: left half lines AAh, right half 55h.
+const KANJI: (u8, u8) = (0xAA, 0x55);
+
+fn font() -> Vec<u8> {
+    let mut f = vec![0u8; 0x46800];
+    f[0x800 + 0x41 * 16..0x800 + 0x42 * 16].fill(ANK_A);
+    // ANK C1h (a half-width kana): every line 0Fh
+    f[0x800 + 0xC1 * 16..0x800 + 0xC2 * 16].fill(0x0F);
+    let k = 0x1800 + ((0x30 - 0x21) * 96 + (0x21 - 0x21)) * 32;
+    f[k..k + 16].fill(KANJI.0);
+    f[k + 16..k + 32].fill(KANJI.1);
+    f
+}
+
+/// The machine with `prog` at E8000h (run from reset) and switches `sw`.
+fn machine(prog: &[u8], sw: &[(&str, u32)]) -> Machine {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut fs = MemFs::default();
+    add_dir(&mut fs, &root.join("machines"), "");
+    let mut bios = vec![0xFFu8; 0x18000];
+    bios[..prog.len()].copy_from_slice(prog);
+    bios[0x17FF0..0x17FF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xE8]); // JMP E800:0000
+    fs.files.insert(format!("{}/BIOS.ROM", DIR), bios);
+    fs.files.insert(format!("{}/FONT.ROM", DIR), font());
+    let mut m = emu_core::build("pc9801vm2.toml", &fs, &emu_modules::registry()).expect("machine builds");
+    for &(n, v) in sw {
+        m.set_switch(n, v).unwrap();
+    }
+    m.reset();
+    m
+}
+
+/// A machine whose CPU stops at once (CLI; HLT): the test drives the ports.
+fn idle(sw: &[(&str, u32)]) -> Machine {
+    machine(&[0xFA, 0xF4], sw)
+}
+
+fn out(m: &mut Machine, port: u32, v: u8) {
+    m.io_write("io", port, v).unwrap();
+}
+
+fn inp(m: &mut Machine, port: u32) -> u8 {
+    m.io_read("io", port).unwrap()
+}
+
+fn wr(m: &mut Machine, a: u32, v: u8) {
+    m.mem_write("main", a, v).unwrap();
+}
+
+fn rd(m: &Machine, a: u32) -> u8 {
+    m.peek("main", a).unwrap()
+}
+
+fn word(m: &Machine, a: u32) -> u16 {
+    rd(m, a) as u16 | (rd(m, a + 1) as u16) << 8
+}
+
+/// A GDC command and its parameters (`port` = the command / data port).
+fn gdc(m: &mut Machine, port: u32, cmd: u8, params: &[u8]) {
+    out(m, port, cmd);
+    for &p in params {
+        out(m, port - 2, p);
+    }
+}
+
+fn pixel(m: &Machine, x: usize, y: usize) -> u32 {
+    m.screen(0).unwrap().pixels[y * 640 + x] & 0xFF_FFFF
+}
+
+// ---------------------------------------------------------------- a tiny assembler
+
+#[derive(Default)]
+struct Asm {
+    b: Vec<u8>,
+}
+
+impl Asm {
+    fn at(&mut self, off: usize) -> &mut Self {
+        assert!(self.b.len() <= off, "code overlaps {:04X}", off);
+        self.b.resize(off, 0x90);
+        self
+    }
+    fn raw(&mut self, b: &[u8]) -> &mut Self {
+        self.b.extend_from_slice(b);
+        self
+    }
+    /// MOV AL,v; OUT p,AL (or through DX for ports above FFh)
+    fn out(&mut self, p: u16, v: u8) -> &mut Self {
+        if p < 0x100 {
+            self.raw(&[0xB0, v, 0xE6, p as u8])
+        } else {
+            self.raw(&[0xBA, p as u8, (p >> 8) as u8, 0xB0, v, 0xEE])
+        }
+    }
+    /// MOV WORD [a],v
+    fn movw(&mut self, a: u16, v: u16) -> &mut Self {
+        self.raw(&[0xC7, 0x06, a as u8, (a >> 8) as u8, v as u8, (v >> 8) as u8])
+    }
+    /// INC WORD [a]
+    fn inc(&mut self, a: u16) -> &mut Self {
+        self.raw(&[0xFF, 0x06, a as u8, (a >> 8) as u8])
+    }
+    /// interrupt vector `n` to E800:off
+    fn vector(&mut self, n: u16, off: u16) -> &mut Self {
+        self.movw(n * 4, off).movw(n * 4 + 2, 0xE800)
+    }
+}
+
+/// CLI; DS = SS = 0; SP = 7C00h
+fn start() -> Asm {
+    let mut a = Asm::default();
+    a.raw(&[0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x7C]);
+    a
+}
+
+// ---------------------------------------------------------------- memory
+
+#[test]
+fn runs_from_the_reset_vector_with_640kb() {
+    let mut a = Asm::default();
+    a.raw(&[0xB8, 0x00, 0x90, 0x8E, 0xD8]); // DS = 9000h
+    a.movw(0xFFFE, 0x1234); // 9FFFEh
+    a.movw(0x0000, 0x5678); // 90000h
+    a.raw(&[0xFA, 0xF4]);
+    let mut m = machine(&a.b, &[]);
+    m.run_for(MS);
+    assert_eq!(word(&m, 0x9FFFE), 0x1234);
+    assert_eq!(word(&m, 0x90000), 0x5678);
+    assert!(m.cpu_cycles("cpu").unwrap() > 0);
+    assert_eq!(m.cpu_clock_hz("cpu").unwrap() as u32, 9_984_000);
+
+    // all 640KB is RAM, A0000h on is not
+    for a in [0x00000, 0x12345, 0x7FFFF, 0x9FFFF] {
+        wr(&mut m, a, 0xA5);
+        assert_eq!(rd(&m, a), 0xA5, "{:05X}", a);
+    }
+    assert_eq!(rd(&m, 0xA5000), 0xFF);
+    assert_eq!(rd(&m, 0xC0000), 0xFF);
+    assert_eq!(rd(&m, 0xCC000), 0xFF, "no SOUND.ROM");
+    // the BIOS is ROM
+    assert_eq!(rd(&m, 0xE8000), 0xB8);
+    wr(&mut m, 0xE8000, 0);
+    assert_eq!(rd(&m, 0xE8000), 0xB8);
+    assert_eq!(rd(&m, 0xFFFF0), 0xEA);
+
+    let m8 = machine(&a.b, &[("clock10", 0)]);
+    assert_eq!(m8.cpu_clock_hz("cpu").unwrap() as u32, 7_987_200);
+}
+
+// ---------------------------------------------------------------- interrupts
+
+/// Timer (IR0, INT 08h), keyboard (IR1, 09h), CRTV (IR2, 0Ah) and the 26K's
+/// timer A on INT5 (slave IR12, INT 14h) taken by the CPU, each counted in RAM:
+/// 600h timer, 602h the last key code, 604h keys, 606h CRTV, 608h OPN.
+fn interrupt_program() -> Vec<u8> {
+    let mut a = start();
+    a.vector(0x08, 0x100).vector(0x09, 0x120).vector(0x0A, 0x140).vector(0x14, 0x160);
+    // master: ICW1-4, slave on IR7; slave: ICW1-4, id 7
+    a.out(0x00, 0x11).out(0x02, 0x08).out(0x02, 0x80).out(0x02, 0x1D);
+    a.out(0x08, 0x11).out(0x0A, 0x10).out(0x0A, 0x07).out(0x0A, 0x09);
+    // unmask IR0, 1, 2, 7 and the slave's IR4 (IR12)
+    a.out(0x02, 0x78).out(0x0A, 0xEF);
+    // timer 0: mode 2, 6000h (10ms at 2.4576MHz)
+    a.out(0x77, 0x34).out(0x71, 0x00).out(0x71, 0x60);
+    // OPN timer A: 24h = 00h, 25h = 0 (1024 counts), load and enable its flag
+    a.out(0x188, 0x24).out(0x18A, 0x00).out(0x188, 0x25).out(0x18A, 0x00);
+    a.out(0x188, 0x27).out(0x18A, 0x15);
+    // CRTV on, STI, HLT loop
+    a.raw(&[0xE6, 0x64, 0xFB, 0xF4, 0xEB, 0xFD]);
+    // timer: count, EOI
+    a.at(0x100).raw(&[0x50]).inc(0x600).out(0x00, 0x20).raw(&[0x58, 0xCF]);
+    // keyboard: read the code, count, EOI
+    a.at(0x120).raw(&[0x50, 0xE4, 0x41, 0xA2, 0x02, 0x06]).inc(0x604).out(0x00, 0x20).raw(&[0x58, 0xCF]);
+    // CRTV: count, re-arm, EOI
+    a.at(0x140).raw(&[0x50]).inc(0x606).raw(&[0xE6, 0x64]).out(0x00, 0x20).raw(&[0x58, 0xCF]);
+    // OPN: count, reset the flag, EOI to both
+    a.at(0x160).raw(&[0x50, 0x52]).inc(0x608);
+    a.out(0x188, 0x27).out(0x18A, 0x15).out(0x08, 0x20).out(0x00, 0x20).raw(&[0x5A, 0x58, 0xCF]);
+    a.b
+}
+
+#[test]
+fn timer_keyboard_crtv_and_26k_interrupts() {
+    let mut m = machine(&interrupt_program(), &[]);
+    m.run_for(100 * MS);
+    let timer = word(&m, 0x600);
+    let crtv = word(&m, 0x606);
+    let opn = word(&m, 0x608);
+    assert!((9..=11).contains(&timer), "timer interrupts in 100ms: {}", timer);
+    assert!((5..=6).contains(&crtv), "CRTV interrupts in 100ms: {}", crtv);
+    // timer A: 1024 * 72 / 3.9936MHz = 18.46ms
+    assert!((5..=6).contains(&opn), "OPN interrupts in 100ms: {}", opn);
+    assert_eq!(word(&m, 0x604), 0);
+
+    let a = key_code("KeyA").unwrap();
+    m.key_event(a, true);
+    m.run_for(5 * MS);
+    m.key_event(a, false);
+    m.run_for(5 * MS);
+    assert_eq!(word(&m, 0x604), 2, "make and break");
+    assert_eq!(rd(&m, 0x602), 0x9D, "the break code of A (1Dh | 80h)");
+}
+
+#[test]
+fn the_26k_interrupt_line_is_a_switch_and_the_board_can_be_taken_out() {
+    // on INT0 (IR3, masked here) the program sees nothing from the OPN
+    let mut m = machine(&interrupt_program(), &[("snd_int", 0)]);
+    m.run_for(50 * MS);
+    assert_eq!(word(&m, 0x608), 0);
+    assert_eq!(m.signal_value("int0"), Some(1));
+    assert_eq!(m.signal_value("int5"), Some(0));
+
+    let mut m = machine(&interrupt_program(), &[("board26k", 0)]);
+    m.run_for(50 * MS);
+    assert_eq!(word(&m, 0x608), 0);
+    assert!(word(&m, 0x600) > 0, "the rest still runs");
+    assert_eq!(inp(&mut m, 0x188), 0xFF);
+    assert_eq!(inp(&mut m, 0x18A), 0xFF);
+}
+
+#[test]
+fn opn_registers_on_the_26k() {
+    let mut m = idle(&[]);
+    assert_eq!(inp(&mut m, 0x188), 0x00, "status: not busy, no flags");
+    // SSG registers read back through 18Ah
+    out(&mut m, 0x188, 0x00);
+    out(&mut m, 0x18A, 0x5A);
+    out(&mut m, 0x188, 0x00);
+    assert_eq!(inp(&mut m, 0x18A), 0x5A);
+    // the joystick port (nothing pressed: all high)
+    out(&mut m, 0x188, 0x07);
+    out(&mut m, 0x18A, 0xBF);
+    out(&mut m, 0x188, 0x0E);
+    assert_eq!(inp(&mut m, 0x18A), 0xFF);
+}
+
+#[test]
+fn pic_cascade_and_masks() {
+    let mut m = idle(&[]);
+    for (p, v) in [(0x00, 0x11), (0x02, 0x08), (0x02, 0x80), (0x02, 0x1D), (0x08, 0x11), (0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
+        out(&mut m, p, v);
+    }
+    out(&mut m, 0x02, 0xFF);
+    out(&mut m, 0x0A, 0xEF);
+    assert_eq!(inp(&mut m, 0x02), 0xFF, "master mask reads back");
+    assert_eq!(inp(&mut m, 0x0A), 0xEF, "slave mask reads back");
+    // the OPN's timer raises INT5: slave IR4, the master's IR7
+    out(&mut m, 0x188, 0x24);
+    out(&mut m, 0x18A, 0xFF);
+    out(&mut m, 0x188, 0x25);
+    out(&mut m, 0x18A, 0x03);
+    out(&mut m, 0x188, 0x27);
+    out(&mut m, 0x18A, 0x05);
+    m.run_for(MS);
+    assert_eq!(m.signal_value("int5"), Some(1));
+    out(&mut m, 0x0A, 0x0A); // OCW3: read IRR
+    assert_eq!(inp(&mut m, 0x08) & 0x10, 0x10, "slave IRR4");
+    assert_eq!(m.signal_value("pic2_int"), Some(1));
+    out(&mut m, 0x00, 0x0A);
+    assert_eq!(inp(&mut m, 0x00) & 0x80, 0x80, "master IRR7");
+    assert_eq!(m.signal_value("pic_int"), Some(0), "IR7 is masked");
+    out(&mut m, 0x02, 0x7F);
+    assert_eq!(m.signal_value("pic_int"), Some(1), "IR7 unmasked");
+}
+
+#[test]
+fn bus_mouse_counters_buttons_and_interrupt() {
+    use emu_core::host::{MOUSE_LEFT, MOUSE_RIGHT};
+    let mut m = idle(&[]);
+    assert!(m.has_mouse());
+    // X +10, Y -3, the left button down
+    assert!(m.mouse(10, -3, MOUSE_LEFT));
+    out(&mut m, 0x7FDD, 0x00);
+    out(&mut m, 0x7FDD, 0x80); // HC: latch and clear
+    let nibble = |m: &mut Machine, sel: u8| {
+        out(m, 0x7FDD, 0x80 | sel << 5);
+        inp(m, 0x7FD9)
+    };
+    assert_eq!(nibble(&mut m, 0) & 0x0F, 0x0A, "X low");
+    assert_eq!(nibble(&mut m, 1) & 0x0F, 0x00, "X high");
+    assert_eq!(nibble(&mut m, 2) & 0x0F, 0x0D, "Y low (-3 = FDh)");
+    assert_eq!(nibble(&mut m, 3) & 0x0F, 0x0F, "Y high");
+    let a = inp(&mut m, 0x7FD9);
+    assert_eq!(a & 0xA0, 0x20, "left pressed (bit 7 = 0), right not (bit 5 = 1)");
+    m.mouse(0, 0, MOUSE_RIGHT);
+    assert_eq!(inp(&mut m, 0x7FD9) & 0xA0, 0x80, "right pressed");
+    // the counters were cleared by the latch; the bit set / reset form latches too
+    m.mouse(-200, 5, 0);
+    out(&mut m, 0x7FDF, 0x0E); // port C bit 7 off
+    out(&mut m, 0x7FDF, 0x0F); // on: latch
+    assert_eq!(nibble(&mut m, 0) & 0x0F, 0x00, "X -200 clamps to -128 (80h)");
+    assert_eq!(nibble(&mut m, 1) & 0x0F, 0x08);
+    assert_eq!(nibble(&mut m, 2) & 0x0F, 0x05);
+    assert_eq!(nibble(&mut m, 3) & 0x0F, 0x00);
+    assert_eq!(inp(&mut m, 0x7FD9) & 0xA0, 0xA0, "no button");
+
+    // the interrupt: INT6 = slave IR5, 120 times a second while port C bit 4 is 0
+    for (p, v) in [(0x00, 0x11), (0x02, 0x08), (0x02, 0x80), (0x02, 0x1D), (0x08, 0x11), (0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
+        out(&mut m, p, v);
+    }
+    out(&mut m, 0x7FDF, 0x09); // bit 4 on: interrupts off
+    m.run_for(20 * MS);
+    out(&mut m, 0x0A, 0x0A); // OCW3: read IRR
+    assert_eq!(inp(&mut m, 0x08) & 0x20, 0, "no interrupt while bit 4 is set");
+    out(&mut m, 0x7FDF, 0x08);
+    m.run_for(10 * MS);
+    assert_eq!(inp(&mut m, 0x08) & 0x20, 0x20, "slave IRR5");
+    // 15Hz: none within the first 50ms after the change
+    out(&mut m, 0x08, 0x11);
+    for (p, v) in [(0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
+        out(&mut m, p, v);
+    }
+    out(&mut m, 0xBFDB, 0x03);
+    m.run_for(50 * MS);
+    out(&mut m, 0x0A, 0x0A);
+    assert_eq!(inp(&mut m, 0x08) & 0x20, 0, "15Hz: not yet");
+    m.run_for(30 * MS);
+    assert_eq!(inp(&mut m, 0x08) & 0x20, 0x20, "15Hz: after 67ms");
+}
+
+// ---------------------------------------------------------------- display
+
+/// Text GDC: 80 x 25, 16 lines a row, display on.
+fn text_on(m: &mut Machine) {
+    gdc(m, 0x62, 0x0E, &[0x10, 0x4E, 0x07, 0x25, 0x07, 0x07, 0x90, 0x65]);
+    gdc(m, 0x62, 0x4B, &[0x0F, 0x00, 0x00]);
+    gdc(m, 0x62, 0x0D, &[]);
+    out(m, 0x68, 0x0F); // flip-flop 7: display
+}
+
+/// Graphic GDC: 40 words a line, display on.
+fn graphics_on(m: &mut Machine) {
+    gdc(m, 0xA2, 0x0E, &[0x16, 0x26, 0x07, 0x25, 0x07, 0x07, 0x90, 0x65]);
+    gdc(m, 0xA2, 0x0D, &[]);
+}
+
+#[test]
+fn text_screen_ank_kanji_and_attributes() {
+    let mut m = idle(&[]);
+    text_on(&mut m);
+    // 'A' in white, kanji 3021h (two cells) in red, a reversed blank in green, ANK C1h
+    // in white (all eight bits of an ANK code count)
+    let cells: [(u8, u8, u8); 5] = [(0x41, 0x00, 0xE1), (0x10, 0x21, 0x41), (0x90, 0x21, 0x41), (0x20, 0x00, 0x85), (0xC1, 0x00, 0xE1)];
+    for (i, &(lo, hi, attr)) in cells.iter().enumerate() {
+        let a = 0xA0000 + i as u32 * 2;
+        wr(&mut m, a, lo);
+        wr(&mut m, a + 1, hi);
+        wr(&mut m, 0xA2000 + i as u32 * 2, attr);
+    }
+    // the next row's 'A' hidden (attribute bit 0 clear)
+    wr(&mut m, 0xA0000 + 160, 0x41);
+    wr(&mut m, 0xA2000 + 160, 0xE0);
+    m.run_for(40 * MS);
+    let white = 0xFFFFFF;
+    let red = 0xFF0000;
+    let green = 0x00FF00;
+    for y in [0, 7, 15] {
+        assert_eq!(pixel(&m, 0, y), white);
+        assert_eq!(pixel(&m, 3, y), white);
+        assert_eq!(pixel(&m, 4, y), 0);
+        // AAh, then 55h
+        assert_eq!(pixel(&m, 8, y), red);
+        assert_eq!(pixel(&m, 9, y), 0);
+        assert_eq!(pixel(&m, 16, y), 0);
+        assert_eq!(pixel(&m, 17, y), red);
+        // reversed space
+        assert_eq!(pixel(&m, 24, y), green);
+        assert_eq!(pixel(&m, 31, y), green);
+        // C1h: 0Fh, not 41h's F0h
+        assert_eq!(pixel(&m, 32, y), 0);
+        assert_eq!(pixel(&m, 36, y), white);
+    }
+    assert_eq!(pixel(&m, 0, 16), 0, "row 1 is hidden");
+    assert_eq!(pixel(&m, 40, 0), 0);
+
+    // flip-flop 7 off: no text
+    out(&mut m, 0x68, 0x0E);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), 0);
+}
+
+#[test]
+fn cg_ports_read_the_font() {
+    let mut m = idle(&[]);
+    out(&mut m, 0xA3, 0x00);
+    out(&mut m, 0xA1, 0x41);
+    out(&mut m, 0xA5, 0x03);
+    assert_eq!(inp(&mut m, 0xA9), ANK_A);
+    // kanji 3021h: A3h = 30h - 20h, A1h = 21h; A5h bit 5 picks the left half
+    out(&mut m, 0xA3, 0x10);
+    out(&mut m, 0xA1, 0x21);
+    out(&mut m, 0xA5, 0x22);
+    assert_eq!(inp(&mut m, 0xA9), KANJI.0);
+    out(&mut m, 0xA5, 0x02);
+    assert_eq!(inp(&mut m, 0xA9), KANJI.1);
+}
+
+#[test]
+fn graphics_digital_and_16_colour_palettes() {
+    let mut m = idle(&[]);
+    graphics_on(&mut m);
+    // pixel 0 plane B, 1 plane R, 2 plane G, 3 plane I
+    wr(&mut m, 0xA8000, 0x80);
+    wr(&mut m, 0xB0000, 0x40);
+    wr(&mut m, 0xB8000, 0x20);
+    wr(&mut m, 0xE0000, 0x10);
+    assert_eq!(rd(&m, 0xE0000), 0x10, "plane I is there");
+    m.run_for(40 * MS);
+    // the digital palette's reset values: 1 blue, 2 red, 4 green; 8 colours only
+    assert_eq!(pixel(&m, 0, 0), 0x0000FF);
+    assert_eq!(pixel(&m, 1, 0), 0xFF0000);
+    assert_eq!(pixel(&m, 2, 0), 0x00FF00);
+    assert_eq!(pixel(&m, 3, 0), 0);
+    // digital: AEh low nibble is colour 4 (GRB): make it white
+    out(&mut m, 0xAE, 0x07);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 2, 0), 0xFFFFFF);
+
+    // 16 colours: 6Ah = 01h, colour 8 = (G 5, R A, B F)
+    out(&mut m, 0x6A, 0x01);
+    out(&mut m, 0xA8, 0x08);
+    out(&mut m, 0xAA, 0x05);
+    out(&mut m, 0xAC, 0x0A);
+    out(&mut m, 0xAE, 0x0F);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 3, 0), 0xAA55FF);
+    // colour 1's default in the analogue palette: blue 7
+    assert_eq!(pixel(&m, 0, 0), 0x000077);
+
+    // two pages: A6h = 1 writes page 1, A4h = 1 shows it
+    out(&mut m, 0xA6, 0x01);
+    wr(&mut m, 0xA8000, 0x01);
+    assert_eq!(rd(&m, 0xA8000), 0x01);
+    out(&mut m, 0xA6, 0x00);
+    assert_eq!(rd(&m, 0xA8000), 0x80);
+    out(&mut m, 0xA4, 0x01);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), 0);
+    assert_eq!(pixel(&m, 7, 0), 0x000077);
+}
+
+#[test]
+fn grcg_tdw_tcr_and_rmw() {
+    let mut m = idle(&[]);
+    let rdx = |m: &mut Machine, a: u32| m.mem_read("main", a).unwrap();
+    wr(&mut m, 0xA8000, 0x0F);
+    wr(&mut m, 0xB0000, 0xF0);
+    // TDW: tiles B FF, R 00, G 55 (I left alone); the data written does not matter
+    out(&mut m, 0x7C, 0x88);
+    for t in [0xFF, 0x00, 0x55, 0xAA] {
+        out(&mut m, 0x7E, t);
+    }
+    wr(&mut m, 0xA8001, 0x00);
+    wr(&mut m, 0xE0001, 0x12);
+    // TCR: 1 where B R G all match the tiles
+    assert_eq!(rdx(&mut m, 0xB8001), 0xFF, "a byte just filled matches");
+    assert_eq!(rdx(&mut m, 0xA8000), 0x0A, "B 0F ~ FF, R F0 ~ 00, G 00 ~ 55: 0F & 0F & AA");
+    // RMW: the written byte's 1s take the tiles; reads are the plane's own
+    out(&mut m, 0x7C, 0xC8);
+    for t in [0x00, 0xFF, 0xFF, 0x00] {
+        out(&mut m, 0x7E, t);
+    }
+    wr(&mut m, 0xA8000, 0x3C);
+    assert_eq!(rdx(&mut m, 0xB0000), 0xFC, "R F0 with 3C set");
+    assert_eq!(rdx(&mut m, 0xA8000), 0x03, "B 0F with 3C cleared");
+    // off: plain planes again
+    out(&mut m, 0x7C, 0x00);
+    assert_eq!([rd(&m, 0xA8001), rd(&m, 0xB0001), rd(&m, 0xB8001), rd(&m, 0xE0001)], [0xFF, 0x00, 0x55, 0x00]);
+    assert_eq!([rd(&m, 0xA8000), rd(&m, 0xB0000), rd(&m, 0xB8000)], [0x03, 0xFC, 0x3C]);
+}
+
+#[test]
+fn without_the_16_colour_board() {
+    let mut m = idle(&[("color16", 0)]);
+    graphics_on(&mut m);
+    wr(&mut m, 0xE0000, 0x10);
+    assert_eq!(rd(&m, 0xE0000), 0xFF, "no plane I");
+    wr(&mut m, 0xA8000, 0x80);
+    out(&mut m, 0x6A, 0x01);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), 0x0000FF, "still the digital palette");
+}
+
+#[test]
+fn gdc_draws_lines_and_rectangles() {
+    let mut m = idle(&[]);
+    graphics_on(&mut m);
+    gdc(&mut m, 0xA2, 0x23, &[]); // WDAT mode: set
+    gdc(&mut m, 0xA2, 0x78, &[0xFF, 0xFF]); // PRAM 8-9: solid pattern
+    // a 16-dot line along +x from (0, 10) in plane B
+    gdc(&mut m, 0xA2, 0x49, &[0x90, 0x01, 0x00]);
+    gdc(&mut m, 0xA2, 0x4C, &[0x0A, 0x0F, 0x00, 0xF1, 0x3F, 0xE2, 0x3F, 0x00, 0x00]);
+    gdc(&mut m, 0xA2, 0x6C, &[]);
+    let row = 0xA8000 + 10 * 80;
+    assert_eq!((rd(&m, row), rd(&m, row + 1), rd(&m, row + 2)), (0xFF, 0xFF, 0x00));
+    // a 45-degree line: (0, 40) to (7, 47) along dir 1
+    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x06, 0x00]);
+    gdc(&mut m, 0xA2, 0x4C, &[0x09, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x0E, 0x00]);
+    gdc(&mut m, 0xA2, 0x6C, &[]);
+    for i in 0..8 {
+        assert_eq!(rd(&m, 0xA8000 + (40 + i) * 80), 0x80 >> i, "diagonal line {}", i);
+    }
+    // a rectangle in plane G at (0, 20): 8 dots down, 4 right, 8 up, 4 left
+    gdc(&mut m, 0xA2, 0x49, &[0x20, 0x83, 0x00]);
+    gdc(&mut m, 0xA2, 0x4C, &[0x40, 0x03, 0x00, 0x08, 0x00, 0x04, 0x00, 0xFF, 0x3F]);
+    gdc(&mut m, 0xA2, 0x6C, &[]);
+    let g = |y: u32| rd(&m, 0xB8000 + y * 80);
+    assert_eq!(g(20), 0xF8);
+    assert_eq!(g(24), 0x88);
+    assert_eq!(g(28), 0xF8);
+    assert_eq!(g(29), 0x00);
+    // and the picture shows them
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 15, 10), 0x0000FF);
+    assert_eq!(pixel(&m, 16, 10), 0);
+    assert_eq!(pixel(&m, 4, 24), 0x00FF00);
+    // CURD reads the cursor back through the FIFO
+    gdc(&mut m, 0xA2, 0x49, &[0x34, 0x12, 0x30]);
+    gdc(&mut m, 0xA2, 0xE0, &[]);
+    assert_eq!(inp(&mut m, 0xA0) & 1, 1, "data ready");
+    let curd: Vec<u8> = (0..5).map(|_| inp(&mut m, 0xA2)).collect();
+    assert_eq!(curd, vec![0x34, 0x12, 0x00, 0x08, 0x00]);
+}
+
+#[test]
+fn system_ports_report_the_monitor_and_colours() {
+    // MS-DOS reads 33h bit 3 to pick 16-line text rows (24kHz) over 8-line ones
+    let mut m = idle(&[]);
+    let v = inp(&mut m, 0x33);
+    assert_eq!(v & 0x08, 0x08, "33h = {:02X}: a 24kHz monitor", v);
+    assert_eq!(v & 0x06, 0, "no parity errors");
+    // 42h: an RGB monitor (DIP SW 1-3), the 16-colour mode allowed (DIP SW 1-8)
+    let v = inp(&mut m, 0x42);
+    assert_eq!(v & 0xD8, 0x90, "42h = {:02X}", v);
+    let mut m = idle(&[("color16", 0)]);
+    assert_eq!(inp(&mut m, 0x42) & 0x08, 0x08, "8 colours only");
+}
+
+#[test]
+fn crtv_status_and_vsync() {
+    let mut m = idle(&[]);
+    let mut seen = (false, false);
+    for _ in 0..200 {
+        m.run_for(MS / 5);
+        let s = inp(&mut m, 0x60);
+        if s & 0x20 != 0 {
+            seen.0 = true;
+        } else {
+            seen.1 = true;
+        }
+    }
+    assert_eq!(seen, (true, true), "the vertical blank bit comes and goes");
+    // CRTV: raised at the next vertical blank after a write to 64h, once
+    let crtv = |m: &mut Machine| {
+        let mut n = 0;
+        let mut last = 0;
+        for _ in 0..200 {
+            m.run_for(MS / 5);
+            let v = m.signal_value("crtv").unwrap();
+            if v == 1 && last == 0 {
+                n += 1;
+            }
+            last = v;
+        }
+        n
+    };
+    assert_eq!(crtv(&mut m), 0, "CRTV needs 64h");
+    out(&mut m, 0x64, 0);
+    assert_eq!(crtv(&mut m), 1);
+}
+
+// ---------------------------------------------------------------- EMS
+
+#[test]
+fn io_bank_memory() {
+    let mut m = idle(&[("ems_banks", 4)]);
+    wr(&mut m, 0x80000, 0x11);
+    wr(&mut m, 0x9FFFF, 0x1F);
+    assert_eq!(inp(&mut m, 0xEC), 0);
+    out(&mut m, 0xEC, 1);
+    assert_eq!(inp(&mut m, 0xEC), 1);
+    assert_eq!(rd(&m, 0x80000), 0x00, "bank 1 is the board's");
+    wr(&mut m, 0x80000, 0x22);
+    out(&mut m, 0xEC, 4);
+    wr(&mut m, 0x9FFFF, 0x44);
+    out(&mut m, 0xEC, 1);
+    assert_eq!(rd(&m, 0x80000), 0x22);
+    out(&mut m, 0xEC, 4);
+    assert_eq!(rd(&m, 0x9FFFF), 0x44);
+    // bank 0 and banks past the board: the main RAM
+    out(&mut m, 0xEC, 0);
+    assert_eq!((rd(&m, 0x80000), rd(&m, 0x9FFFF)), (0x11, 0x1F));
+    out(&mut m, 0xEC, 5);
+    assert_eq!(rd(&m, 0x80000), 0x11);
+    // below 80000h never changes
+    wr(&mut m, 0x7FFFF, 0x77);
+    out(&mut m, 0xEC, 1);
+    assert_eq!(rd(&m, 0x7FFFF), 0x77);
+
+    let mut m = idle(&[]);
+    assert_eq!(inp(&mut m, 0xEC), 0xFF, "no board");
+    wr(&mut m, 0x80000, 0x11);
+    out(&mut m, 0xEC, 1);
+    assert_eq!(rd(&m, 0x80000), 0x11);
+}
+
+// ---------------------------------------------------------------- floppy
+
+/// A 2HD D88 image: track 0 side 0, sector 1, 1024 bytes of (i * 7) & FFh.
+fn d88_2hd() -> Vec<u8> {
+    let mut d = vec![0u8; 0x2B0];
+    d[0x1B] = 0x20;
+    let off = d.len() as u32;
+    d[0x20..0x24].copy_from_slice(&off.to_le_bytes());
+    let mut h = [0u8; 16];
+    h[2] = 1; // R
+    h[3] = 3; // N: 1024 bytes
+    h[4] = 1; // sectors in the track
+    h[0x0E..0x10].copy_from_slice(&1024u16.to_le_bytes());
+    d.extend_from_slice(&h);
+    d.extend((0..1024u32).map(|i| (i * 7) as u8));
+    let size = d.len() as u32;
+    d[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    d
+}
+
+fn fdc_cmd(m: &mut Machine, bytes: &[u8]) {
+    for &b in bytes {
+        out(m, 0x92, b);
+    }
+}
+
+fn fdc_result(m: &mut Machine) -> Vec<u8> {
+    let mut r = vec![];
+    while inp(m, 0x90) & 0xD0 == 0xD0 {
+        r.push(inp(m, 0x92));
+    }
+    r
+}
+
+#[test]
+fn fdc_reads_a_2hd_sector_by_dma() {
+    let mut m = idle(&[]);
+    m.insert_media("fdd0", d88_2hd(), "t.d88").unwrap();
+    // DMA channel 2: to memory, single, 1024 bytes at 1:0000 (10000h)
+    out(&mut m, 0x19, 0x00); // clear the byte flip-flop
+    out(&mut m, 0x17, 0x46);
+    out(&mut m, 0x09, 0x00);
+    out(&mut m, 0x09, 0x00);
+    out(&mut m, 0x23, 0x01);
+    out(&mut m, 0x0B, 0xFF);
+    out(&mut m, 0x0B, 0x03);
+    out(&mut m, 0x15, 0x02); // unmask channel 2
+    // SPECIFY with DMA, then READ DATA C0 H0 R1 N3
+    fdc_cmd(&mut m, &[0x03, 0xC1, 0x0A]);
+    fdc_cmd(&mut m, &[0x46, 0x00, 0x00, 0x00, 0x01, 0x03, 0x01, 0x1B, 0xFF]);
+    m.run_for(100 * MS);
+    assert_eq!(m.signal_value("int42"), Some(1), "the 1MB interface's interrupt");
+    assert_eq!(m.signal_value("int41"), Some(0));
+    let r = fdc_result(&mut m);
+    assert_eq!(r.len(), 7);
+    assert_eq!(r[0] & 0xC0, 0x00, "normal termination: {:02X?}", r);
+    for i in 0..1024u32 {
+        assert_eq!(rd(&m, 0x10000 + i), (i * 7) as u8, "byte {}", i);
+    }
+    assert_eq!(rd(&m, 0x10400), 0x00, "no more than the count");
+    // the channel reached terminal count
+    assert_eq!(inp(&mut m, 0x11) & 0x04, 0x04, "status TC2");
+}
+
+#[test]
+fn system_ports() {
+    let mut m = idle(&[]);
+    assert_eq!(inp(&mut m, 0x31), 0xFF, "DIP switch 2");
+    assert_eq!(inp(&mut m, 0x42) & 0x20, 0x00, "10MHz");
+    let mut m = idle(&[("clock10", 0)]);
+    assert_eq!(inp(&mut m, 0x42) & 0x20, 0x20, "8MHz");
+    // the buzzer is gated by 37h bit 3 (port C bit 3 = 0 sounds): A, B in, C out
+    out(&mut m, 0x37, 0x92);
+    out(&mut m, 0x37, 0x07);
+    assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(8));
+    out(&mut m, 0x37, 0x06);
+    assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(0));
+}

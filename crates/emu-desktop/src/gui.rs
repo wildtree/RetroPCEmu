@@ -21,9 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
+use winit::window::CursorGrabMode;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
@@ -443,6 +444,14 @@ pub struct Gui {
     /// last check of the audio output stream
     audio_check: Instant,
     fps: f32,
+    /// the host mouse drives the machine's mouse (a click on the screen of a machine
+    /// that has one; the menu key, Ctrl+F10 or losing the focus lets it go): the
+    /// motion not sent yet, and the buttons. `grab_req`: capture (true) or let go,
+    /// done where the window is at hand
+    mouse_grab: bool,
+    grab_req: Option<bool>,
+    mouse_d: (f64, f64),
+    mouse_buttons: u32,
     quit: bool,
 }
 
@@ -670,6 +679,10 @@ impl Gui {
             start: Instant::now(),
             audio_check: Instant::now(),
             fps: 0.0,
+            mouse_grab: false,
+            grab_req: None,
+            mouse_d: (0.0, 0.0),
+            mouse_buttons: 0,
             quit: false,
         };
         g.m.set_audio_rate(rate);
@@ -679,6 +692,39 @@ impl Gui {
             g.insert(&slot, &p);
         }
         g
+    }
+
+    /// Capture the host mouse for the machine, or let it go.
+    fn set_mouse_grab(&mut self, on: bool, window: &winit::window::Window) {
+        if on == self.mouse_grab {
+            return;
+        }
+        if on {
+            // Windows can confine the cursor but not lock it; the raw motion is the same
+            if window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)).is_err() {
+                self.notify(t("マウスを取り込めませんでした", "Could not capture the mouse"));
+                return;
+            }
+            window.set_cursor_visible(false);
+            self.notify(t("マウスをこの機種で使います (メニューキーか Ctrl+F10 で解放)", "The mouse now drives the machine (the menu key or Ctrl+F10 lets it go)"));
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+            if self.mouse_buttons != 0 {
+                self.mouse_buttons = 0;
+                self.m.mouse(0, 0, 0);
+            }
+        }
+        self.mouse_grab = on;
+        self.mouse_d = (0.0, 0.0);
+    }
+
+    /// The host mouse's motion so far (whole pixels) and its buttons to the machine.
+    fn send_mouse(&mut self) {
+        let (dx, dy) = (self.mouse_d.0.trunc(), self.mouse_d.1.trunc());
+        self.mouse_d.0 -= dx;
+        self.mouse_d.1 -= dy;
+        self.m.mouse(dx as i32, dy as i32, self.mouse_buttons);
     }
 
     fn notify(&mut self, s: impl Into<String>) {
@@ -938,6 +984,9 @@ impl Gui {
                 }
                 self.release_pads();
                 let _ = self.soft_kbd.release_all();
+                if self.mouse_grab {
+                    self.grab_req = Some(false);
+                }
                 self.m = m;
                 self.machine_path = if path.is_file() { clean_path(path.canonicalize().unwrap_or(path)) } else { path };
                 self.media_paths.clear();
@@ -1308,6 +1357,9 @@ impl Gui {
 
     fn step(&mut self) {
         self.poll_pads();
+        if self.mouse_grab && (self.mouse_d.0.abs() >= 1.0 || self.mouse_d.1.abs() >= 1.0) {
+            self.send_mouse();
+        }
         if !self.auto_keys.is_empty() {
             let t = self.start.elapsed().as_secs_f64();
             while self.auto_keys.first().is_some_and(|k| k.0 <= t) {
@@ -1640,7 +1692,11 @@ impl Gui {
             let avail = ui.available_rect_before_wrap();
             // without bars, a tap (click) on the screen calls them up or puts them
             // away; one that only closes a panel does neither
-            if self.bare && !panel_open && !ctx.is_pointer_over_area() {
+            let mouse = self.m.has_mouse();
+            if self.mouse_grab {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
+            }
+            if self.bare && !panel_open && !mouse && !ctx.is_pointer_over_area() {
                 if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| avail.contains(p))) {
                     self.overlay = !self.overlay;
                     self.panel = None;
@@ -1666,6 +1722,12 @@ impl Gui {
                 };
                 let rect = egui::Rect::from_center_size(avail.center(), size);
                 ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                // a click on the screen of a machine with a mouse captures the host's
+                if mouse && !self.mouse_grab && !panel_open && !ctx.is_pointer_over_area() {
+                    if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
+                        self.grab_req = Some(true);
+                    }
+                }
             }
         });
 
@@ -2287,8 +2349,12 @@ impl ApplicationHandler for Gui {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         let Some(gl) = &mut self.gl else { return };
         let window = gl.window.clone();
-        // redraws are paced by about_to_wait (60Hz) so hosts without vsync don't spin
-        let _ = gl.egui.on_window_event(&window, &ev);
+        // redraws are paced by about_to_wait (60Hz) so hosts without vsync don't spin;
+        // while the machine has the mouse, the pointer is not egui's
+        let pointer = matches!(ev, WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. });
+        if !(self.mouse_grab && pointer) {
+            let _ = gl.egui.on_window_event(&window, &ev);
+        }
         let egui_typing = gl.egui.egui_ctx.wants_keyboard_input();
         match ev {
             WindowEvent::CloseRequested => self.request_quit(),
@@ -2301,8 +2367,23 @@ impl ApplicationHandler for Gui {
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::DroppedFile(p) => self.dropped(p),
+            WindowEvent::MouseInput { state, button, .. } if self.mouse_grab => {
+                let bit = match button {
+                    MouseButton::Left => emu_modules::emu_core::host::MOUSE_LEFT,
+                    MouseButton::Right => emu_modules::emu_core::host::MOUSE_RIGHT,
+                    MouseButton::Middle => emu_modules::emu_core::host::MOUSE_MIDDLE,
+                    _ => 0,
+                };
+                if state == ElementState::Pressed {
+                    self.mouse_buttons |= bit;
+                } else {
+                    self.mouse_buttons &= !bit;
+                }
+                self.send_mouse();
+            }
             WindowEvent::Focused(f) => {
                 if !f {
+                    self.set_mouse_grab(false, &window);
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
                     self.send_soft_pad();
@@ -2339,7 +2420,12 @@ impl ApplicationHandler for Gui {
                 }
                 if emu_ui::is_menu_key(&name, "", self.ctrl) {
                     if down && !event.repeat {
-                        self.menu_key();
+                        // with the mouse captured, the menu key only lets it go
+                        if self.mouse_grab {
+                            self.set_mouse_grab(false, &window);
+                        } else {
+                            self.menu_key();
+                        }
                     }
                     return;
                 }
@@ -2407,9 +2493,22 @@ impl ApplicationHandler for Gui {
             }
             _ => {}
         }
+        if let Some(on) = self.grab_req.take() {
+            self.set_mouse_grab(on, &window);
+        }
         if self.quit {
             self.shutdown();
             el.exit();
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
+        // raw motion: it keeps coming with the cursor held at the window's edge
+        if let DeviceEvent::MouseMotion { delta } = ev {
+            if self.mouse_grab {
+                self.mouse_d.0 += delta.0;
+                self.mouse_d.1 += delta.1;
+            }
         }
     }
 

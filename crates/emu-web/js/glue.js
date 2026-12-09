@@ -37,7 +37,52 @@ export function setup(canvasId) {
     window.addEventListener('beforeunload', (e) => {
         if (unsaved) { e.preventDefault(); e.returnValue = ''; }
     });
+    // the machine's mouse: while the canvas holds the pointer lock, the motion and
+    // the buttons are the machine's, and egui sees none of them
+    const onMouse = (e) => {
+        if (document.pointerLockElement !== canvas) return;
+        // pointer events only (a stopped pointerdown also drops the mouse events)
+        if (e.type === 'pointermove') {
+            mouseDx += e.movementX;
+            mouseDy += e.movementY;
+        }
+        if (e.type.startsWith('pointer')) mouseButtons = e.buttons & 7;
+        e.stopPropagation();
+        e.preventDefault();
+    };
+    for (const ev of ['mousemove', 'mousedown', 'mouseup', 'pointermove', 'pointerdown', 'pointerup', 'wheel', 'click']) {
+        window.addEventListener(ev, onMouse, { capture: true, passive: false });
+    }
+    document.addEventListener('pointerlockchange', () => {
+        if (document.pointerLockElement !== canvas) mouseButtons = 0;
+    });
     watchUpdates();
+}
+
+let mouseDx = 0;
+let mouseDy = 0;
+let mouseButtons = 0;
+
+/** Ask for the pointer lock on the canvas (after a click: the browser wants one). */
+export function mouseLock() {
+    if (canvas && canvas.requestPointerLock && document.pointerLockElement !== canvas) {
+        const r = canvas.requestPointerLock();
+        if (r && r.catch) r.catch(() => { });
+    }
+}
+
+export function mouseUnlock() {
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+}
+
+export function mouseLocked() { return !!canvas && document.pointerLockElement === canvas; }
+
+/** The motion since the last call and the buttons (bit 0 left, 1 right, 2 middle). */
+export function takeMouse() {
+    const r = [mouseDx, mouseDy, mouseButtons];
+    mouseDx = 0;
+    mouseDy = 0;
+    return r;
 }
 
 /** Key events since the last call: code, key, down, repeat, ctrl (flat). */

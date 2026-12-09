@@ -18,15 +18,20 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc6601.toml` | NEC PC-6601 (PC-6001mkII + 内蔵 3.5 インチドライブ) |
 | `pc6001mk2sr.toml` | NEC PC-6001mkIISR (OPN、SR の画面・メモリ・割り込み、PC-6031SR) |
 | `pc6601sr.toml` | NEC PC-6601SR (PC-6001mkIISR + 内蔵 3.5 インチ 1DD ドライブ) |
+| `pc9801vm2.toml` | NEC PC-9801VM2 (V30、640KB、16 色ボード・PC-9801-26K・I/O バンクメモリをスイッチで。実機 BIOS での確認はまだ) |
+| `pc9801vm2_compat.toml` | PC-9801VM2-COMPAT (同じハードウェアに内蔵の互換 BIOS `roms/pc98/bios.asm` と FONT.ROM。NEC の ROM なしでフロッピーから起動。ハードウェアは `parts/pc9801vm2_hw.toml` を include)。実機の ROM を吸い出す 1.44MB の起動ディスク (`roms/pc98/romdump.asm`) は `cargo run -p emu-modules --bin pc98_romdisk -- FILE.IMG` で作る |
 | `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `fm7_compat.toml` | Fujitsu FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・漢字 ROM、`roms/fm7/`) を載せたもの。ハードウェアは `fm7.toml` を include。ディスク BASIC (`roms/fm7/fbdisk.asm`) はシステムディスク (`cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77` で作る) から読み込まれる。内蔵の ROM は `cargo run -p emu-modules --bin fm7_roms -- FOLDER` で FM-7 と同じ名前の ROM ファイルとして書き出せる |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
+| `parts/pc9801vm2_hw.toml` | PC-9801VM2 のハードウェア一式 (BIOS と FONT の領域は読み込む側が決める。`pc9801vm2.toml`・`pc9801vm2_compat.toml` が使う) |
+| `parts/pc9801_26k.toml` | PC-9801-26K サウンドボード (YM2203、188h / 18Ah、任意の SOUND.ROM を CC000h に。サブアセンブリ) |
+| `parts/pc98_iobank.toml` | PC-9801 の I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、80000h〜9FFFFh に 128KB バンク。サブアセンブリ) |
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
-| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml` | キー配列 |
+| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml`, `pc98_keymap.toml` | キー配列 |
 | `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml`, `x1_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 

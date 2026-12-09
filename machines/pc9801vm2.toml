@@ -1,0 +1,63 @@
+# NEC PC-9801VM2
+#
+# V30 at 10MHz (or 8MHz, a switch), 640KB of RAM at 00000h-9FFFFh, the BIOS and
+# N88-BASIC(86) ROM at E8000h-FFFFFh, and its I/O:
+#   00h/02h   8259A master (IR0 timer, IR1 keyboard, IR2 CRTV, IR3 INT0, IR5 INT1,
+#             IR6 INT2, IR7 the slave)
+#   08h/0Ah   8259A slave (IR10 INT41: 640KB FDD, IR11 INT42: 1MB FDD, IR12 INT5,
+#             IR13 INT6)
+#   01h-1Fh   8237A DMA (odd ports), 21h/23h/25h/27h its bank registers (ch 1, 2,
+#             3, 0)
+#   20h       uPD1990A calendar clock (bits 2-0 command, 3 STB, 4 CLK, 5 DATA IN;
+#             its data comes back on 33h bit 0)
+#   31h-37h   8255 system port (A: DIP switch 2, B: calendar / status, C: bit 3 =
+#             1 buzzer off)
+#   40h-46h   8255 printer port (B: system information)
+#   41h/43h   keyboard (8251)
+#   60h/62h   text GDC, 64h CRTV interrupt reset, 68h / 6Ah mode flip-flops
+#   71h-77h   8253 timer (2.4576MHz, 1.9968MHz in the 8MHz mode: ch 0 interval
+#             timer on IR0, ch 1 the buzzer, ch 2 RS-232C)
+#   90h-94h   uPD765A, 1MB interface (2HD, DMA ch 2, IR11)
+#   A0h/A2h   graphic GDC, A4h/A6h display / access page, A8h-AEh palette,
+#             A1h/A3h/A5h/A9h character generator
+#   BEh       FDD interface mode (bit 1: 1 = 1MB (2HD), 0 = 640KB (2DD))
+#   C8h-CCh   the same uPD765A, 640KB interface (2DD, DMA ch 3, IR10)
+#   188h/18Ah PC-9801-26K sound board (YM2203), a switch, on by default
+#   ECh       I/O bank memory (EMS board), a switch, off by default
+# Video: text VRAM A0000h-A3FFFh (A4000h-A4FFFh the CG window), graphic VRAM
+# A8000h-BFFFFh (planes B, R, G; two pages by A6h) and, with the 16-colour board
+# (a switch, fitted by default), plane I at E0000h-E7FFFh and the analogue
+# palette (6Ah = 01h).
+#
+# ROM files (in <data dir>/PC-9801VM2/ROM): BIOS.ROM (96KB, E8000h-FFFFFh: the
+# BIOS and N88-BASIC(86)), FONT.ROM (288768 bytes: 8x8 ANK, 8x16 ANK at 800h,
+# 16x16 kanji at 1800h, (ku - 21h) * 96 + (ten - 21h), left half then right),
+# SOUND.ROM (optional: the 26K's 16KB sound BIOS at CC000h).
+#
+# Not checked against a real BIOS yet (no dump of one at hand): the system
+# information bits of 33h / 42h, the DIP switches, the FDD interface bits (94h,
+# BEh) and the CG line port's half bit (A5h bit 5) are best guesses. The machine,
+# its chips and its picture are tested with small programs of our own
+# (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh, BFDBh;
+# interrupt INT6 by default, a switch) is the host mouse once a click on the
+# screen captures it. Not emulated: GRCG, the RS-232C, the printer, the hard disk.
+
+include = ["parts/pc9801vm2_hw.toml"]
+
+[machine]
+name = "PC-9801VM2"
+description = "NEC PC-9801VM2: V30 10MHz, 640KB, 640x400 GDC graphics (16 colours), PC-9801-26K, 2HD/2DD floppy"
+rom_dir = "../ROM/PC-9801VM2"
+keyboard = "generic_keyboard.toml"
+
+[[region]]
+name = "bios"
+size = 0x18000
+fill = 0xFF
+files = [{ file = "BIOS.ROM", offset = 0 }]
+
+[[region]]
+name = "font"
+size = 0x46800
+fill = 0x00
+files = [{ file = "FONT.ROM", offset = 0 }]

@@ -9,7 +9,7 @@
 //!          register / latches the address) and read (the latch, the status in
 //!          function 4, port A in function 9 when register 0Eh is selected, else 0)
 //! inputs:  porta, portb (SSG I/O ports when configured as inputs),
-//!          enable (bus_control: 0 = the card is absent, reads FFh, writes ignored)
+//!          enable (0 = the card is absent: reads FFh, writes ignored)
 //! outputs: porta_out, portb_out (last values written to registers 0Eh / 0Fh)
 //! outputs: irq
 //! params:  fm_volume (1.0), ssg_volume (1.0), volume (overall)
@@ -703,6 +703,9 @@ impl Device for Ym2203 {
                 _ => self.latch,
             };
         }
+        if ctx.signal(self.enable) == 0 {
+            return 0xFF;
+        }
         if reg == 0 {
             return self.status & 3;
         }
@@ -730,6 +733,9 @@ impl Device for Ym2203 {
                     _ => {}
                 }
             }
+            return;
+        }
+        if ctx.signal(self.enable) == 0 {
             return;
         }
         if reg == 0 {

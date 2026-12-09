@@ -1,0 +1,725 @@
+//! PC-9801 display: two uPD7220s (text at 60h/62h, graphics at A0h/A2h), the text
+//! VRAM with its attributes and the character generator, the graphic VRAM
+//! (3 planes, or 4 with the 16-colour board, two pages), the digital and analogue
+//! palettes, the mode flip-flops and the CRTV (vertical sync) interrupt.
+//!
+//! ```toml
+//! [[device]]
+//! name = "video"
+//! type = "pc98_video"
+//! tvram = "tvram"        # 16KB: codes A0000h-A1FFFh, attributes A2000h-A3FFFh
+//! gvram = "gvram"        # 256KB: page p, plane k (B R G I) at p * 20000h + k * 8000h
+//! font = "font"          # FONT.ROM: 8x8 ANK, 8x16 ANK at 800h, 16x16 kanji at 1800h
+//! planes = 4             # 3, or 4 with the 16-colour board (analogue palette)
+//! inputs = { board16 = "color16" }  # optional: 0 = the 16-colour board is out
+//!                        # (taken at reset: 3 planes, no analogue palette)
+//! io = [ ... ]           # registers below
+//! outputs = { crtv = "crtv", vsync = "vsync", access = "gaccess", grcg = "grcg" }
+//! ```
+//!
+//! regs: 0 text GDC status / parameter (60h), 1 text GDC data / command (62h),
+//!       2 graphic GDC status / parameter (A0h), 3 graphic GDC data / command (A2h),
+//!       4 CRTV interrupt reset (64h, w: the next vertical sync raises `crtv`),
+//!       5 mode flip-flop 1 (68h, w: bits 3-1 select, bit 0 value: 0 attribute
+//!       select (vertical line / simple graphics), 1 graphic mono, 2 40 columns,
+//!       3 font select, 4 200 lines (odd lines blank), 5 KAC dot access, 6 memory
+//!       switch write, 7 display), 6 mode flip-flop 2 (6Ah, w: bits 6-1 select,
+//!       bit 0 value; flip-flop 0 = 16-colour mode), 7 display page (A4h),
+//!       8 access page (A6h), 9-12 palette (A8h AAh ACh AEh: in the 8-colour mode
+//!       two digital entries each (A8h = 3 / 7, AAh = 1 / 5, ACh = 2 / 6, AEh =
+//!       0 / 4, high nibble first); in the 16-colour mode A8h is the index and
+//!       AAh / ACh / AEh its green / red / blue, 0-15), 13 character code 2nd
+//!       byte (A1h), 14 character code 1st byte - 20h (A3h; 0 = ANK), 15 line
+//!       (A5h: bits 3-0 line, bit 5 = 1 left half), 16 pattern (A9h: read, or
+//!       write a user-defined character, rows 76h-77h), 17 GRCG mode (7Ch, w:
+//!       bit 7 on, bit 6 RMW (0 = TDW / TCR), bits 3-0 planes I G R B left alone;
+//!       a write restarts the tiles at B), 18 GRCG tile (7Eh, w: B, R, G, I in turn)
+//! mem:  the CG window (A4000h-A4FFFh, with KAC dot access: the selected
+//!       character, line n at 2n (left half) and 2n + 1 (right half)); from
+//!       10000h the graphic VRAM of the access page through the GRCG (map it
+//!       over A8000h-BFFFFh at 10000h and E0000h-E7FFFh at 28000h while the
+//!       `grcg` output is 1). TDW writes the tiles into every plane in use, TCR
+//!       reads 1 where all of them match the tiles; RMW puts the tiles where the
+//!       written byte has 1s, and reads the plane addressed.
+//!
+//! Text VRAM words: an ANK character has its code in the low byte and 0 in the
+//! high byte; a kanji has JIS first byte - 20h in the low byte (bit 7 set in the
+//! right half's cell) and the second byte in the high byte. Attributes (even
+//! bytes at A2000h): bit 0 shown (0 = secret), 1 blink, 2 reverse, 3 underline,
+//! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B.
+//!
+//! The picture is 640x400: the graphic screen with the text over it. Timing:
+//! `frame_hz` (56.42) frames of `lines` (440) lines, 400 of them displayed; the
+//! GDC status shows vertical sync (bit 5) for the rest and horizontal blanking
+//! (bit 6) for the last fifth of each line.
+
+use crate::gdc::{Gdc, GdcVram};
+use emu_core::host::{Layer, OPAQUE};
+use emu_core::memory::RegionId;
+use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
+
+const EV_VBLANK: u32 = 0;
+const EV_VBLANK_END: u32 = 1;
+
+const USER_ROWS: usize = 2;
+
+pub struct Pc98Video {
+    id: DevId,
+    tvram: RegionId,
+    gvram: RegionId,
+    font: RegionId,
+    planes: u32,
+    /// `planes` as configured (the 16-colour board fitted)
+    max_planes: u32,
+    board16: SigId,
+    crtv: SigId,
+    vsync: SigId,
+    access_out: SigId,
+    grcg_out: SigId,
+    text: Gdc,
+    graph: Gdc,
+    /// mode flip-flops 1 (bit n = flip-flop n)
+    mode1: u8,
+    /// mode flip-flops 2 (bit 0 = 16 colours)
+    mode2: u8,
+    disp_page: u8,
+    access_page: u8,
+    /// GRCG mode (7Ch), tiles (B R G I) and the next tile written
+    grcg_mode: u8,
+    grcg_tile: [u8; 4],
+    grcg_next: u8,
+    /// digital palette ports A8h AAh ACh AEh
+    dpal: [u8; 4],
+    /// analogue palette: (g, r, b) 0-15 per index
+    apal: [[u8; 3]; 16],
+    apal_index: u8,
+    cg_lo: u8,
+    cg_hi: u8,
+    cg_line: u8,
+    /// user-defined characters (JIS rows 76h-77h): 96 x 32 bytes per row
+    user: Vec<u8>,
+    crtv_armed: bool,
+    vblank: bool,
+    line_time: Time,
+    display_lines: u32,
+    total_lines: u32,
+    frame_start: Time,
+    frame: u32,
+}
+
+/// The GDC's words on the graphic VRAM: dot 0 is the leftmost pixel, the MSB of
+/// the word's first byte.
+struct GVram<'a> {
+    mem: &'a mut [u8],
+    page: usize,
+    planes: u32,
+}
+
+impl GdcVram for GVram<'_> {
+    fn read_word(&mut self, addr: u32) -> u16 {
+        let plane = (addr >> 14) & 3;
+        if plane >= self.planes {
+            return 0xFFFF;
+        }
+        let o = self.page * 0x20000 + plane as usize * 0x8000 + (addr as usize & 0x3FFF) * 2;
+        u16::from_le_bytes([self.mem[o].reverse_bits(), self.mem[o + 1].reverse_bits()])
+    }
+    fn write_word(&mut self, addr: u32, v: u16) {
+        let plane = (addr >> 14) & 3;
+        if plane >= self.planes {
+            return;
+        }
+        let o = self.page * 0x20000 + plane as usize * 0x8000 + (addr as usize & 0x3FFF) * 2;
+        self.mem[o] = (v as u8).reverse_bits();
+        self.mem[o + 1] = ((v >> 8) as u8).reverse_bits();
+    }
+}
+
+/// The text GDC's words: codes, then attributes from word 1000h.
+struct TVram<'a> {
+    mem: &'a mut [u8],
+}
+
+impl GdcVram for TVram<'_> {
+    fn read_word(&mut self, addr: u32) -> u16 {
+        let o = (addr as usize & 0x1FFF) * 2;
+        u16::from_le_bytes([self.mem[o], self.mem[o + 1]])
+    }
+    fn write_word(&mut self, addr: u32, v: u16) {
+        let o = (addr as usize & 0x1FFF) * 2;
+        self.mem[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn level(v: u8) -> u32 {
+    (v as u32 & 15) * 17
+}
+
+impl Pc98Video {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        let hz = bc.float("frame_hz", 56.42).max(1.0);
+        let total = bc.int("lines", 440).max(401) as u32;
+        let frame_time = (SEC as f64 / hz) as Time;
+        let tvram = bc.region("tvram")?;
+        let gvram = bc.region("gvram")?;
+        let font = bc.region("font")?;
+        let tsize = bc.w.mem.regions[tvram as usize].size;
+        let gsize = bc.w.mem.regions[gvram as usize].size;
+        if tsize < 0x4000 || gsize < 0x40000 {
+            return Err(format!("pc98_video '{}': tvram needs 16KB and gvram 256KB", bc.name));
+        }
+        let mut v = Pc98Video {
+            id: bc.id,
+            tvram,
+            gvram,
+            font,
+            planes: bc.int("planes", 3).clamp(3, 4) as u32,
+            max_planes: bc.int("planes", 3).clamp(3, 4) as u32,
+            board16: bc.input("board16", 1),
+            crtv: bc.output("crtv"),
+            vsync: bc.output("vsync"),
+            access_out: bc.output("access"),
+            grcg_out: bc.output("grcg"),
+            text: Gdc::default(),
+            graph: Gdc::default(),
+            mode1: 0,
+            mode2: 0,
+            disp_page: 0,
+            access_page: 0,
+            grcg_mode: 0,
+            grcg_tile: [0; 4],
+            grcg_next: 0,
+            dpal: [0x37, 0x15, 0x26, 0x04],
+            apal: [[0; 3]; 16],
+            apal_index: 0,
+            cg_lo: 0,
+            cg_hi: 0,
+            cg_line: 0,
+            user: vec![0; USER_ROWS * 96 * 32],
+            crtv_armed: false,
+            vblank: false,
+            line_time: frame_time / total as Time,
+            display_lines: 400,
+            total_lines: total,
+            frame_start: 0,
+            frame: 0,
+        };
+        v.reset_palette();
+        Ok(v)
+    }
+
+    fn reset_palette(&mut self) {
+        self.dpal = [0x37, 0x15, 0x26, 0x04];
+        for i in 0..16 {
+            let on = |b: usize| -> u8 {
+                if i == 8 {
+                    4
+                } else if i & b == 0 {
+                    0
+                } else if i < 8 {
+                    7
+                } else {
+                    15
+                }
+            };
+            self.apal[i] = [on(4), on(2), on(1)];
+        }
+    }
+
+    fn analog(&self) -> bool {
+        self.planes == 4 && self.mode2 & 1 != 0
+    }
+
+    /// Digital palette entry `i` (0-7): its GRB value.
+    fn digital(&self, i: usize) -> u8 {
+        let (port, hi) = match i {
+            3 => (0, true),
+            7 => (0, false),
+            1 => (1, true),
+            5 => (1, false),
+            2 => (2, true),
+            6 => (2, false),
+            0 => (3, true),
+            _ => (3, false),
+        };
+        let v = self.dpal[port];
+        if hi { (v >> 4) & 7 } else { v & 7 }
+    }
+
+    /// The graphic screen's 16 colours (0xRRGGBB).
+    fn graphic_colors(&self) -> [u32; 16] {
+        let mut c = [0u32; 16];
+        for (i, e) in c.iter_mut().enumerate() {
+            *e = if self.analog() {
+                let [g, r, b] = self.apal[i];
+                level(r) << 16 | level(g) << 8 | level(b)
+            } else {
+                digital_rgb(self.digital(i & 7))
+            };
+        }
+        c
+    }
+
+    fn status(&self, gdc: &Gdc, ctx: &Ctx) -> u8 {
+        let now = ctx.now();
+        let in_line = (now.saturating_sub(self.frame_start)) % self.line_time.max(1);
+        let hblank = in_line * 5 >= self.line_time * 4;
+        gdc.status() | (self.vblank as u8) << 5 | (hblank as u8) << 6
+    }
+
+    /// The character generator's pattern byte for `code` (text VRAM word), `line`
+    /// (0-15) and half (`right`).
+    fn pattern(&self, font: &[u8], code: u16, line: usize, right: bool) -> u8 {
+        if line >= 16 {
+            return 0;
+        }
+        if code & 0xFF00 == 0 {
+            return font.get(0x800 + (code as usize & 0xFF) * 16 + line).copied().unwrap_or(0);
+        }
+        let c1 = (code & 0x7F) as usize;
+        let c2 = ((code >> 8) & 0x7F) as usize;
+        if !(0x21..=0x7E).contains(&c2) {
+            return 0;
+        }
+        // rows 29h-2Bh are half-width
+        let right = right && !(0x09..=0x0B).contains(&c1);
+        let half = if right { 16 } else { 0 };
+        if (0x56..0x56 + USER_ROWS).contains(&c1) {
+            return self.user[((c1 - 0x56) * 96 + (c2 - 0x20)) * 32 + half + line];
+        }
+        if c1 == 0 {
+            return 0;
+        }
+        let idx = (c1 - 1) * 96 + (c2 - 0x21);
+        font.get(0x1800 + idx * 32 + half + line).copied().unwrap_or(0)
+    }
+
+    /// The character selected by A1h / A3h, for the CG ports and window.
+    fn cg_byte(&self, font: &[u8], line: usize, right: bool) -> u8 {
+        if self.cg_hi == 0 {
+            return font.get(0x800 + self.cg_lo as usize * 16 + (line & 15)).copied().unwrap_or(0xFF);
+        }
+        let code = (self.cg_hi as u16 & 0x7F) | (self.cg_lo as u16) << 8;
+        self.pattern(font, code, line & 15, right)
+    }
+
+    fn cg_write(&mut self, line: usize, right: bool, v: u8) {
+        let c1 = self.cg_hi as usize & 0x7F;
+        let c2 = self.cg_lo as usize & 0x7F;
+        if (0x56..0x56 + USER_ROWS).contains(&c1) && (0x20..0x80).contains(&c2) {
+            let o = ((c1 - 0x56) * 96 + (c2 - 0x20)) * 32 + if right { 16 } else { 0 } + (line & 15);
+            self.user[o] = v;
+        }
+    }
+
+    fn set_access(&mut self, v: u8, ctx: &mut Ctx) {
+        self.access_page = v & 1;
+        ctx.set_signal(self.access_out, self.access_page as u32);
+    }
+
+    fn set_grcg(&mut self, v: u8, ctx: &mut Ctx) {
+        self.grcg_mode = v;
+        self.grcg_next = 0;
+        ctx.set_signal(self.grcg_out, (v >> 7) as u32);
+    }
+
+    /// A CPU read of the graphic VRAM through the GRCG: `o` is the offset from
+    /// A8000h (planes B R G at 0, 8000h, 10000h; I at 18000h).
+    fn grcg_read(&self, o: u32, ctx: &Ctx) -> u8 {
+        let mem = ctx.w.mem.region(self.gvram);
+        let base = self.access_page as usize * 0x20000 + (o as usize & 0x7FFF);
+        if self.grcg_mode & 0x40 != 0 {
+            let plane = (o as usize >> 15) & 3;
+            return if (plane as u32) < self.planes { mem[base + plane * 0x8000] } else { 0xFF };
+        }
+        let mut v = 0xFF;
+        for k in 0..self.planes as usize {
+            if self.grcg_mode & (1 << k) == 0 {
+                v &= !(mem[base + k * 0x8000] ^ self.grcg_tile[k]);
+            }
+        }
+        v
+    }
+
+    fn grcg_write(&mut self, o: u32, v: u8, ctx: &mut Ctx) {
+        let (mode, tile, planes) = (self.grcg_mode, self.grcg_tile, self.planes as usize);
+        let mem = ctx.mem().region_mut(self.gvram);
+        let base = self.access_page as usize * 0x20000 + (o as usize & 0x7FFF);
+        for k in 0..planes {
+            if mode & (1 << k) == 0 {
+                let b = &mut mem[base + k * 0x8000];
+                *b = if mode & 0x40 != 0 { (*b & !v) | (tile[k] & v) } else { tile[k] };
+            }
+        }
+    }
+
+    fn gdc_command(&mut self, graphic: bool, v: u8, ctx: &mut Ctx) {
+        if graphic {
+            let page = self.access_page as usize;
+            let planes = self.planes;
+            let mem = ctx.mem().region_mut(self.gvram);
+            self.graph.command(v, &mut GVram { mem, page, planes });
+        } else {
+            let mem = ctx.mem().region_mut(self.tvram);
+            self.text.command(v, &mut TVram { mem });
+        }
+    }
+
+    fn gdc_param(&mut self, graphic: bool, v: u8, ctx: &mut Ctx) {
+        if graphic {
+            let page = self.access_page as usize;
+            let planes = self.planes;
+            let mem = ctx.mem().region_mut(self.gvram);
+            self.graph.param(v, &mut GVram { mem, page, planes });
+        } else {
+            let mem = ctx.mem().region_mut(self.tvram);
+            self.text.param(v, &mut TVram { mem });
+        }
+    }
+
+    // ---------------------------------------------------------------- picture
+
+    fn render_graphics(&self, gv: &[u8], out: &mut Layer) {
+        let g = &self.graph;
+        let colors = self.graphic_colors();
+        let page = self.disp_page as usize * 0x20000;
+        let pitch = if g.pitch == 0 { 40 } else { g.pitch };
+        let rep = (g.zoom as u32 + 1) * if g.row_lines() == 2 { 2 } else { 1 };
+        let line200 = self.mode1 & 0x10 != 0;
+        let digital_mask = if self.analog() { 15 } else { 7 };
+        // display areas 1 and 2 (PRAM 0-7): start word and lines (0: to the end)
+        let start_area = |n: usize| -> (u32, u32) {
+            let (sad, len, _) = g.area(n);
+            (sad, if len == 0 { u32::MAX } else { len })
+        };
+        let mut area = 0;
+        let (mut addr, mut left) = start_area(0);
+        let mut sub = 0;
+        for y in 0..400usize {
+            let row = &mut out.pixels[y * 640..(y + 1) * 640];
+            if left == 0 && area == 0 {
+                area = 1;
+                let (a, l) = start_area(1);
+                addr = a;
+                left = l;
+                sub = 0;
+            }
+            if line200 && y & 1 != 0 {
+                row.fill(OPAQUE | colors[0]);
+            } else {
+                for xw in 0..40usize {
+                    let w = ((addr as usize + xw) & 0x3FFF) * 2;
+                    for b in 0..2 {
+                        let o = page + w + b;
+                        let p = [gv[o], gv[o + 0x8000], gv[o + 0x10000], if self.planes == 4 { gv[o + 0x18000] } else { 0 }];
+                        for bit in 0..8 {
+                            let s = 7 - bit;
+                            let idx = ((p[0] >> s) & 1) | ((p[1] >> s) & 1) << 1 | ((p[2] >> s) & 1) << 2 | ((p[3] >> s) & 1) << 3;
+                            row[xw * 16 + b * 8 + bit] = OPAQUE | colors[idx as usize & digital_mask];
+                        }
+                    }
+                }
+            }
+            sub += 1;
+            if sub >= rep {
+                sub = 0;
+                addr = addr.wrapping_add(pitch);
+                left = left.saturating_sub(1);
+            }
+        }
+    }
+
+    fn render_text(&self, tv: &[u8], font: &[u8], out: &mut Layer) {
+        let g = &self.text;
+        let rl = g.row_lines().clamp(1, 32) as usize;
+        let pitch = if g.pitch == 0 { 80 } else { g.pitch } as usize;
+        let wide = self.mode1 & 0x04 != 0;
+        let sg = self.mode1 & 0x01 != 0;
+        let blink_on = (self.frame / 16) & 1 == 0;
+        let cursor_on = g.cursor_shown() && (g.cursor_steady() || (self.frame / g.blink_rate()) & 1 == 0);
+        let lines = g.active_lines().clamp(1, 400) as usize;
+        // areas: (start, lines) in rasters
+        let mut y = 0usize;
+        for n in 0..4 {
+            let (sad, len, _) = g.area(n);
+            let len = if len == 0 { lines } else { len as usize };
+            let end = (y + len).min(lines);
+            for yy in y..end {
+                let r = (yy - y) / rl;
+                let l = (yy - y) % rl;
+                let row_addr = sad as usize + r * pitch;
+                let dst = &mut out.pixels[yy * 640..(yy + 1) * 640];
+                let cols = if wide { 40 } else { 80 };
+                for c in 0..cols {
+                    let word = (row_addr + if wide { c * 2 } else { c }) & 0xFFF;
+                    let code = u16::from_le_bytes([tv[word * 2], tv[word * 2 + 1]]);
+                    let attr = tv[0x2000 + word * 2];
+                    let mut bits = if attr & 0x01 == 0 || (attr & 0x02 != 0 && !blink_on) {
+                        0
+                    } else if sg && attr & 0x10 != 0 {
+                        // simple graphics: 2 x 4 blocks
+                        let k = (l * 4 / rl).min(3);
+                        ((code as u8 >> k) & 1) * 0xF0 | ((code as u8 >> (k + 4)) & 1) * 0x0F
+                    } else {
+                        // bit 7 marks a kanji's right half; ANK codes use all 8 bits
+                        let kanji = code & 0xFF00 != 0;
+                        let right = kanji && code & 0x80 != 0;
+                        let mut b = self.pattern(font, if kanji { code & !0x80 } else { code }, l, right);
+                        if attr & 0x08 != 0 && l == rl.min(16) - 1 {
+                            b = 0xFF;
+                        }
+                        if !sg && attr & 0x10 != 0 {
+                            b |= 0x80;
+                        }
+                        b
+                    };
+                    if attr & 0x04 != 0 && attr & 0x01 != 0 {
+                        bits = !bits;
+                    }
+                    if cursor_on && word as u32 == (g.ead & 0xFFF) && (g.cursor_top() as usize..=g.cursor_bottom() as usize).contains(&l) {
+                        bits = !bits;
+                    }
+                    if bits == 0 {
+                        continue;
+                    }
+                    let color = OPAQUE | digital_rgb(attr >> 5);
+                    for bit in 0..8 {
+                        if bits & (0x80 >> bit) != 0 {
+                            if wide {
+                                dst[c * 16 + bit * 2] = color;
+                                dst[c * 16 + bit * 2 + 1] = color;
+                            } else {
+                                dst[c * 8 + bit] = color;
+                            }
+                        }
+                    }
+                }
+            }
+            y = end;
+            if y >= lines {
+                break;
+            }
+        }
+    }
+}
+
+/// A digital colour (bit 0 blue, 1 red, 2 green).
+fn digital_rgb(v: u8) -> u32 {
+    (if v & 2 != 0 { 0xFF0000 } else { 0 }) | (if v & 4 != 0 { 0x00FF00 } else { 0 }) | (if v & 1 != 0 { 0x0000FF } else { 0 })
+}
+
+impl Device for Pc98Video {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.planes = if ctx.signal(self.board16) != 0 { self.max_planes } else { 3 };
+        self.text.reset();
+        self.graph.reset();
+        self.mode1 = 0;
+        self.mode2 = 0;
+        self.disp_page = 0;
+        self.set_access(0, ctx);
+        self.set_grcg(0, ctx);
+        self.grcg_tile = [0; 4];
+        self.reset_palette();
+        self.crtv_armed = false;
+        self.vblank = false;
+        ctx.set_signal(self.crtv, 0);
+        ctx.set_signal(self.vsync, 0);
+        self.frame_start = ctx.now();
+        ctx.cancel(self.id, EV_VBLANK_END);
+        ctx.schedule_in(self.id, EV_VBLANK, self.line_time * self.display_lines as Time);
+    }
+
+    fn io_regs(&self) -> u32 {
+        19
+    }
+
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        match reg {
+            0 => self.status(&self.text, ctx),
+            1 => self.text.read_data(),
+            2 => self.status(&self.graph, ctx),
+            3 => self.graph.read_data(),
+            7 => self.disp_page,
+            8 => self.access_page,
+            9 => {
+                if self.analog() {
+                    self.apal_index
+                } else {
+                    self.dpal[0]
+                }
+            }
+            10..=12 => {
+                let k = (reg - 10) as usize;
+                if self.analog() { self.apal[self.apal_index as usize & 15][k] } else { self.dpal[k + 1] }
+            }
+            16 => {
+                let font = ctx.w.mem.region(self.font);
+                self.cg_byte(font, self.cg_line as usize & 15, self.cg_line & 0x20 == 0)
+            }
+            _ => 0xFF,
+        }
+    }
+
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        match reg {
+            0 => self.gdc_param(false, v, ctx),
+            1 => self.gdc_command(false, v, ctx),
+            2 => self.gdc_param(true, v, ctx),
+            3 => self.gdc_command(true, v, ctx),
+            4 => self.crtv_armed = true,
+            5 => {
+                let n = (v >> 1) & 7;
+                if v & 1 != 0 {
+                    self.mode1 |= 1 << n;
+                } else {
+                    self.mode1 &= !(1 << n);
+                }
+            }
+            6 => {
+                // only the 16-colour flip-flop is wired on this board
+                if (v >> 1) & 0x3F == 0 && self.planes == 4 {
+                    self.mode2 = (self.mode2 & !1) | (v & 1);
+                }
+            }
+            7 => self.disp_page = v & 1,
+            8 => self.set_access(v, ctx),
+            9 => {
+                if self.analog() {
+                    self.apal_index = v & 15;
+                } else {
+                    self.dpal[0] = v;
+                }
+            }
+            10..=12 => {
+                let k = (reg - 10) as usize;
+                if self.analog() {
+                    self.apal[self.apal_index as usize & 15][k] = v & 15;
+                } else {
+                    self.dpal[k + 1] = v;
+                }
+            }
+            13 => self.cg_lo = v,
+            14 => self.cg_hi = v,
+            15 => self.cg_line = v,
+            16 => {
+                let (line, right) = (self.cg_line as usize & 15, self.cg_line & 0x20 == 0);
+                self.cg_write(line, right, v);
+            }
+            17 => self.set_grcg(v, ctx),
+            18 => {
+                self.grcg_tile[self.grcg_next as usize & 3] = v;
+                self.grcg_next = (self.grcg_next + 1) & 3;
+            }
+            _ => {}
+        }
+    }
+
+    fn mem_read(&mut self, offset: u32, ctx: &mut Ctx) -> u8 {
+        if offset >= 0x10000 {
+            return self.grcg_read(offset - 0x10000, ctx);
+        }
+        if self.mode1 & 0x20 == 0 {
+            return 0xFF;
+        }
+        let font = ctx.w.mem.region(self.font);
+        self.cg_byte(font, (offset as usize >> 1) & 15, offset & 1 != 0)
+    }
+
+    fn mem_write(&mut self, offset: u32, v: u8, ctx: &mut Ctx) {
+        if offset >= 0x10000 {
+            return self.grcg_write(offset - 0x10000, v, ctx);
+        }
+        if self.mode1 & 0x20 != 0 {
+            self.cg_write((offset as usize >> 1) & 15, offset & 1 != 0, v);
+        }
+    }
+
+    fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
+        match tag {
+            EV_VBLANK => {
+                self.vblank = true;
+                ctx.set_signal(self.vsync, 1);
+                if self.crtv_armed {
+                    self.crtv_armed = false;
+                    ctx.set_signal(self.crtv, 1);
+                }
+                let rest = self.total_lines - self.display_lines;
+                ctx.schedule_in(self.id, EV_VBLANK_END, self.line_time * rest as Time);
+            }
+            _ => {
+                self.vblank = false;
+                self.frame = self.frame.wrapping_add(1);
+                self.frame_start = ctx.now();
+                ctx.set_signal(self.vsync, 0);
+                ctx.set_signal(self.crtv, 0);
+                ctx.schedule_in(self.id, EV_VBLANK, self.line_time * self.display_lines as Time);
+            }
+        }
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, out: &mut Layer) {
+        out.resize(640, 400);
+        out.clear(OPAQUE);
+        let mem = &ctx.w.mem;
+        if self.graph.display {
+            self.render_graphics(mem.region(self.gvram), out);
+        }
+        if self.text.display && self.mode1 & 0x80 != 0 {
+            self.render_text(mem.region(self.tvram), mem.region(self.font), out);
+        }
+    }
+
+    fn query(&self, key: &str) -> Option<i64> {
+        match key {
+            "vblank" => Some(self.vblank as i64),
+            "analog" => Some(self.analog() as i64),
+            "mode1" => Some(self.mode1 as i64),
+            "text_ead" => Some(self.text.ead as i64),
+            "graph_ead" => Some(self.graph.ead as i64),
+            "graph_dad" => Some(self.graph.dad as i64),
+            _ => None,
+        }
+    }
+
+    fn debug_state(&self) -> String {
+        format!(
+            "text: display={} AW={} AL={} rows of {} cursor={:05X} | graph: display={} pitch={} ead={:05X} dad={} | mode1={:02X} mode2={:02X} page disp={} access={}",
+            self.text.display,
+            self.text.active_words(),
+            self.text.active_lines(),
+            self.text.row_lines(),
+            self.text.ead,
+            self.graph.display,
+            self.graph.pitch,
+            self.graph.ead,
+            self.graph.dad,
+            self.mode1,
+            self.mode2,
+            self.disp_page,
+            self.access_page
+        )
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        self.text.state(s);
+        self.graph.state(s);
+        s.f(&mut self.mode1);
+        s.f(&mut self.mode2);
+        s.f(&mut self.disp_page);
+        s.f(&mut self.access_page);
+        s.f(&mut self.grcg_mode);
+        s.f(&mut self.grcg_tile);
+        s.f(&mut self.grcg_next);
+        s.f(&mut self.dpal);
+        s.f(&mut self.apal);
+        s.f(&mut self.apal_index);
+        s.f(&mut self.cg_lo);
+        s.f(&mut self.cg_hi);
+        s.f(&mut self.cg_line);
+        s.block(&mut self.user);
+        s.f(&mut self.crtv_armed);
+        s.f(&mut self.vblank);
+        s.f(&mut self.frame_start);
+        s.f(&mut self.frame);
+    }
+}

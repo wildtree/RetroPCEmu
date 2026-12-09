@@ -1,0 +1,9 @@
+[package]
+name = "emu-pc98"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+emu-core = { path = "../emu-core" }
+toml = "0.8"

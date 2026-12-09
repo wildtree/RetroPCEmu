@@ -124,6 +124,11 @@ impl FileSystem for MemFs {
     }
 }
 
+/// Mouse button bits (`Machine::mouse`).
+pub const MOUSE_LEFT: u32 = 1 << 0;
+pub const MOUSE_RIGHT: u32 = 1 << 1;
+pub const MOUSE_MIDDLE: u32 = 1 << 2;
+
 /// Gamepad state bits (`Machine::pad`): directions, then buttons 1..8 in the order
 /// A (south), B (east), X (west), Y (north), L, R, Select, Start.
 pub const PAD_UP: u32 = 1 << 0;

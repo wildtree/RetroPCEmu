@@ -767,6 +767,8 @@ dependencies = [
  "emu-core",
  "emu-m6809",
  "emu-pc88",
+ "emu-pc98",
+ "emu-x86",
  "emu-z80",
  "toml 0.8.23",
 ]
@@ -776,6 +778,14 @@ name = "emu-pc88"
 version = "0.9.24"
 dependencies = [
  "emu-core",
+]
+
+[[package]]
+name = "emu-pc98"
+version = "0.9.24"
+dependencies = [
+ "emu-core",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -801,6 +811,13 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "emu-x86"
+version = "0.9.24"
+dependencies = [
+ "emu-core",
 ]
 
 [[package]]
