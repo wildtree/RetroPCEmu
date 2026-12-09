@@ -234,6 +234,64 @@ rdd1:   fcb 10, 0
     assert_eq!(read(&m, 0x2007, 2), [0x0A, 0x0A], "drive 1 not ready, also in the RCB");
 }
 
+/// A seek across the disk at the boot ROM's slowest steps takes over a second: the
+/// read waits for it (and gets that cylinder's sector, not the one under the head)
+#[test]
+fn the_boot_rom_waits_for_a_long_seek() {
+    let prog = emu_asm::assemble(
+        "        cpu 6809
+        org 0100h
+        ldx #far
+        jsr 0FE08h
+        sta 2001h
+        ldx #near
+        jsr 0FE08h
+        sta 2002h
+        lda #5Ah
+        sta 2000h
+done:   bra done
+far:    fcb 10, 0
+        fdb 3000h
+        fcb 39, 9, 1, 0
+near:   fcb 10, 0
+        fdb 3100h
+        fcb 1, 2, 0, 0
+",
+    )
+    .expect("boot program assembles");
+    // 40 cylinders, 2 sides: each sector starts with its C, H, R
+    let mut out = vec![0u8; 0x2B0];
+    for t in 0..80u8 {
+        let at = out.len() as u32;
+        out[0x20 + 4 * t as usize..0x24 + 4 * t as usize].copy_from_slice(&at.to_le_bytes());
+        for r in 1..=16u8 {
+            let mut h = [0u8; 16];
+            h[..4].copy_from_slice(&[t / 2, t & 1, r, 1]);
+            h[4..6].copy_from_slice(&16u16.to_le_bytes());
+            h[0x0E..0x10].copy_from_slice(&256u16.to_le_bytes());
+            out.extend_from_slice(&h);
+            let mut data = vec![0u8; 256];
+            if t == 0 && r == 1 {
+                data[..prog.bytes.len()].copy_from_slice(&prog.bytes);
+            } else {
+                data[..3].copy_from_slice(&[t / 2, t & 1, r]);
+            }
+            out.extend_from_slice(&data);
+        }
+    }
+    let size = out.len() as u32;
+    out[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    let mut m = machine();
+    m.insert_media("fdd0", out, "seek.d77").unwrap();
+    m.reset();
+    m.run_for(6 * SEC);
+    assert_eq!(m.peek("main", 0x2000), Some(0x5A), "the program did not finish: main CPU at {:04X}", pc(&m));
+    let read = |m: &Machine, a: u32, n: u32| (a..a + n).map(|a| m.peek("main", a).unwrap()).collect::<Vec<u8>>();
+    assert_eq!(read(&m, 0x2001, 2), [0, 0]);
+    assert_eq!(read(&m, 0x3000, 3), [39, 1, 9]);
+    assert_eq!(read(&m, 0x3100, 3), [1, 0, 2]);
+}
+
 // ---------------------------------------------------------------- the sub system
 
 /// The machine with the sub system started (it clears the screen first).

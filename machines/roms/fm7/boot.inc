@@ -222,15 +222,26 @@ drvsel: ldb 7,x
         rts
 
 ; Run type I command A, remember where the head is now and check the status.
+; (A seek across the disk at the slowest steps takes over a second: the wait
+; is up to about 5 s, then the command is stopped and it is a seek error.)
 type1:  sta FDCST
-        pshs y
+        pshs b,y
+        ldb #8
         ldy #0
 .wait:  lda FDCREQ              ; INTRQ
         bita #40h
         bne .done
         leay -1,y
         bne .wait
-.done:  puls y
+        decb
+        bne .wait
+        lda #0D0h               ; (force interrupt)
+        sta FDCST
+        puls b,y
+        lda #0Ch
+        orcc #01h
+        rts
+.done:  puls b,y
         ldb LASTDRV
         ldu #HEADS
         lda FDCTRK
