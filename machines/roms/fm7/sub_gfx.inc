@@ -353,8 +353,17 @@ line:   lda #4
 .r:     rts
 
         org auto
-; CHAIN 16: +3 CL, +4 F, +5 N (2-30), +6 N x (X, Y)
-chain:  lda #4
+; CHAIN 16: +3 CL, +4 F, +5 N (2-30), +6 N x (X, Y). F bit 7: where two lines
+; meet, their dot is drawn once (each line after the first leaves its first dot
+; out); bit 6: the first line leaves it out too (Fake-BASIC's CIRCLE going on from
+; its last CHAIN, or closing a whole turn: each dot once with XOR)
+chain:  lda SH_DAT+1
+        tfr a,b
+        andb #0C0h
+        pshs b                  ; (an error: mainlp resets the stack)
+        anda #3Fh
+        sta SH_DAT+1
+        lda #4
         lbsr colfn
         lda SH_DAT+2
         cmpa #2
@@ -369,7 +378,11 @@ chain:  lda #4
         ldd 2,u
         std GY1
         ldx #plot
-        stx PLOTV
+        lda ,s
+        bita #40h
+        beq .p
+        ldx #plot1
+.p:     stx PLOTV
 .l:     leau 4,u
         ldd ,u
         std GX2
@@ -378,8 +391,18 @@ chain:  lda #4
         pshs u
         lbsr drawln
         puls u
+        ldx #plot
+        tst ,s
+        bpl .q
+        ldx #plot1
+.q:     stx PLOTV
         dec TMP+6
         bne .l
+        puls b,pc
+
+; A line's first dot left out: the rest are plotted
+plot1:  ldx #plot
+        stx PLOTV
         rts
 
         org auto

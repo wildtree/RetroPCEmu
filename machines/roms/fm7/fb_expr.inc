@@ -505,23 +505,28 @@ logop:  pshs a
         std TMP3
         lbsr f2to1
         lbsr frcadr
-        puls b
-        cmpb #TK_AND
+        tfr d,x                 ; (TFR keeps the flags)
+        puls a
+        cmpa #TK_AND
         bne .or
+        tfr x,d
         anda TMP3
         andb TMP3+1
         lbra givd
-.or:    cmpb #TK_OR
+.or:    cmpa #TK_OR
         bne .xor
+        tfr x,d
         ora TMP3
         orb TMP3+1
         lbra givd
-.xor:   cmpb #TK_XOR
+.xor:   cmpa #TK_XOR
         bne .eqv
+        tfr x,d
         eora TMP3
         eorb TMP3+1
         lbra givd
-.eqv:   cmpb #TK_EQV
+.eqv:   cmpa #TK_EQV
+        tfr x,d
         bne .imp
         eora TMP3
         eorb TMP3+1
@@ -1715,6 +1720,8 @@ f_instr:
         stx TMP1
         puls b                  ; the start (1-)
         stb MN
+        tst CNT2                ; looking for "": found at the start
+        beq .yes
 .l:     lda CNT1                ; does b$ fit from MN?
         suba MN
         inca
@@ -1881,8 +1888,46 @@ f_scrn: ldb #'('
 ; POINT(x, y): not available (0)
 
 ; TIME$: the sub system's clock, "hh:mm:ss"
-f_time: ldb #'$'
-        lbsr synchr
+f_time: cmpa #'$'
+        beq .s
+        lbsr clkget             ; TIME: seconds since 00:00:00 (up to 86399)
+        lda ,x
+        ldb #60
+        mul
+        addb 1,x
+        adca #0
+        std FT1                 ; minutes
+        clr FT1+4
+        lda FT1+1
+        ldb #60
+        mul
+        std FT1+5
+        lda FT1
+        ldb #60
+        mul
+        addd FT1+4
+        std FT1+4               ; FT1+4..6: 24 bits
+        ldb 2,x
+        clra
+        addd FT1+5
+        std FT1+5
+        bcc .h
+        inc FT1+4
+.h:     lsr FT1+4               ; halved to fit 16 bits, then doubled as a real
+        ror FT1+5
+        ror FT1+6
+        pshs cc
+        ldd FT1+5
+        lbsr givu
+        lbsr tosng
+        lbsr f1to2
+        lbsr fadd
+        puls cc
+        bcc .r
+        ldx #CONE
+        lbra faddx
+.r:     rts
+.s:     lbsr chrget
         lda #3Eh
         sta SUBBUF+2
         ldb #3
@@ -1904,8 +1949,49 @@ f_time: ldb #'$'
         lbra makstr
 
 ; DATE$: "yy/mm/dd" (kept at 02FAh)
-f_date: ldb #'$'
-        lbsr synchr
+f_date: lbsr rtcdat             ; (from the clock, if any)
+        cmpa #'$'
+        beq .s
+        ldx #02FAh              ; DATE: the day of the year (1 January: 1)
+        lbsr .n
+        pshs b                  ; the year
+        lbsr .n
+        decb                    ; the month - 1
+        bpl .m
+        clrb
+.m:     cmpb #11
+        bls .m2
+        ldb #11
+.m2:    pshs b
+        lbsr .n                 ; the day
+        clra
+        pshs d
+        ldb 2,s
+        ldx #.cum
+        lslb
+        ldd b,x
+        addd ,s++
+        pshs a                  ; after February in a leap year: one more
+        lda 1,s
+        cmpa #2
+        puls a
+        leas 1,s
+        blo .nl
+        pshs d
+        lda 2,s
+        anda #3
+        puls d
+        bne .nl
+        addd #1
+.nl:    leas 1,s
+        lbra givd
+.n:     lda ,x+                 ; two digits -> B
+        ldb #10
+        mul
+        addb ,x+
+        rts
+.cum:   fdb 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+.s:     lbsr chrget
         ldx #02FAh
         ldu #FBUF
         ldb #3

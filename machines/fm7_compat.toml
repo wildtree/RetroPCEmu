@@ -15,6 +15,9 @@
 #   `cargo run -p emu-modules --bin fm7_roms -- FOLDER` writes the built-in ones as
 #   ROM files (the FM-7's names: they work in <data dir>/FM-7/ROM too).
 #   See README.md (FM-7-COMPAT) for what works.
+#
+#   Not on a real FM-7: a clock (an RP5C01 at FD60h/FD61h, an I/O address the FM-7
+#   family leaves free) that F-BASIC reads for DATE$ and TIME$ at power on.
 
 include = ["fm7.toml"]
 
@@ -22,3 +25,9 @@ include = ["fm7.toml"]
 name = "FM-7-COMPAT"
 description = "Fujitsu FM-7 with built-in replacement ROMs (boot, sub system, kanji, F-BASIC compatible)"
 rom_dir = "roms/fm7"
+
+# The clock: FD60h the register number, FD61h its data (running from the host's clock)
+[[device]]
+name = "rtc"
+type = "rp5c01"
+io = { space = "main_io", base = 0xFD60 }

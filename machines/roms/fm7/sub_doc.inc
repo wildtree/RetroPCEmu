@@ -383,10 +383,10 @@ cbadr:  lda CY
         rts
         org auto
 csr:    lbsr edfwd              ; past the area's end: its top
-        bcc csret
+        lbcc csret
         clr CX
         lda AREAT
-        bra csl1
+        lbra csl1
         org auto
 csl:    lbsr edback             ; before its start: its end
         bcc csret

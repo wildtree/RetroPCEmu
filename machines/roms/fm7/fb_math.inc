@@ -667,13 +667,19 @@ fcmp:   lda <FAC1
         lda ,x+
         cmpa ,u+
         bne .ne
+        tsta                    ; both 0, whatever the mantissas hold
+        beq .eq
         ldb #7
+        lda <FAC1T              ; a single has 3 bytes of mantissa
+        cmpa #4
+        bne .l
+        ldb #3
 .l:     lda ,x+
         cmpa ,u+
         bne .ne
         decb
         bne .l
-        clrb
+.eq:    clrb
         rts
 .ne:    ldb #1                  ; |FAC1| > |FAC2|: 1
         bhi .s
@@ -1309,7 +1315,12 @@ fout:   ldu #FBUF
         bne .n6
         ldb #16
 .n6:    stb <NDIG
-        lda #8
+        bsr fdigs
+        lbra fmtdig
+
+; FAC1 (not 0, its sign cleared) -> NDIG (1-16) digits at DIGBUF, rounded: the
+; value is 0.d1d2... x 10^XEXP
+fdigs:  lda #8
         sta <FAC1T
         ldx #FT4                ; v
         lbsr movmf
@@ -1423,7 +1434,7 @@ fout:   ldu #FBUF
         inc <DIGCNT
         ldb <MJ
         bne .dl
-        ; fall into fmtdig
+        rts
 
 ; Format the digits: DIGBUF (NDIG of them), X in XEXP, after the sign at [STRP]
 fmtdig: ldb <NDIG               ; K: the digits without the zeros at the end

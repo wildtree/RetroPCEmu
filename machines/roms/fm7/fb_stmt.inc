@@ -17,19 +17,19 @@ SWPARY  equ 02Ah            ; SWAP: ARYTAB before the second variable
 sttab:  fdb s_end, s_for, s_next, s_data, s_dim, s_read, let, s_go           ; 80
         fdb s_run, s_if, s_rest, s_ret, s_rem, s_rem, s_stop, s_rem         ; 88
         fdb s_tron, s_troff, s_swap, s_dstr, s_dint, s_dsng, s_ddbl, s_on   ; 90
-        fdb fcerr, s_renum, s_edit, s_error, s_resume, s_auto, s_del, fcerr ; 98
+        fdb lpopen, s_renum, s_edit, s_error, s_resume, s_auto, s_del, lpopen ; 98
         fdb s_width, s_rem, monitor, s_locate, s_cls, s_console, s_pset, s_preset ; A0
         fdb s_motor, s_skipf, s_save, s_load, s_merge, s_exec, s_open, s_close ; A8
-        fdb s_files, fcerr, s_key, s_paint, s_beep, s_color, s_line, s_def  ; B0
+        fdb s_files, s_com, s_key, s_paint, s_beep, s_color, s_line, s_def  ; B0
         fdb s_poke, s_print, s_cont, s_list, s_clear, s_rndm, s_while, s_wend ; B8
         fdb s_new, s_get, s_put, s_circle, s_connect, s_symbol, fcerr, fcerr ; C0
-        fdb fcerr, fcerr, s_kill, s_rem                                    ; C8
+        fdb fcerr, fcerr, s_kill, s_intv                                   ; C8
         fdb snerr, snerr, snerr, snerr, snerr, snerr, snerr, snerr          ; CC
         fdb snerr, snerr, snerr, snerr, snerr, snerr, snerr, snerr          ; D4
         fdb snerr, snerr, snerr, snerr, snerr, snerr, snerr, snerr          ; DC
         fdb snerr, snerr, snerr, snerr                                      ; E4
         fdb snerr, snerr, snerr, snerr, snerr, snerr                        ; E8
-        fdb fcerr, s_erase, fcerr, fcerr, s_sound, s_play                   ; EE
+        fdb fcerr, s_erase, lpopen, lpopen, s_sound, s_play                 ; EE
 
 ; ---------------------------------------------------------------- simple ones
         org auto
@@ -241,7 +241,28 @@ gotoln: lbsr linget
         lbcs snerr
         lbsr fndlin
         lbcc ulerr
+; To line X, looking at BREAK and the interrupts first (a loop of GOTOs never
+; passes nxtstt)
+golck:  ldd CURLIN
+        cmpd #0FFFFh
+        lbeq golin
+        lda FIRQST
+        bita #01h
+        beq .a
+        tst ATTNP
+        beq .b
+.a:     lbsr attnh
+.b:     leax -1,x               ; (the end of the line before: on from there)
+        bita #02h
+        bne .t
+        stx TP
+        lbra brk
+.t:     tst TRAPF
+        bne .tr
+        leax 1,x
         lbra golin
+.tr:    stx TP
+        lbra trapck
 
 ; RETURN [line]
 s_ret:  tfr s,x
@@ -250,17 +271,33 @@ s_ret:  tfr s,x
         lda ,x
         cmpa #TK_GO
         beq .got
+        cmpa #0E0h
+        bhs .trp
         ldb #FORSZ
         cmpa #TK_FOR
         beq .n
         ldb #5
 .n:     abx
         bra .f
-.got:   leas 5,x
-        ldd 1,x
-        std CURLIN
-        ldd 3,x
-        std TP
+.trp:   pshs x                  ; an interrupt's routine ends: it may come again
+        suba #0E0h
+        ldb #5
+        mul
+        addd #TRAPS
+        tfr d,u
+        lda 1,u
+        anda #01h
+        sta 1,u
+        lda #1
+        sta TRAPF
+        puls x
+.got:   ldu 3,x                 ; the text after GOSUB n, its line
+        ldy 1,x
+        leas 5,x
+        lbsr chrgot
+        lbne gotoln             ; RETURN line
+        sty CURLIN
+        stu TP
         lbra nxtstt
 
 ; RUN [line]
@@ -373,7 +410,37 @@ s_on:   cmpa #TK_ERROR
         lbcc ulerr
         stx ONERR
         lbra nxtstt
-.n:     lbsr frmbyt
+.n:     cmpa #TK_KEY            ; the interrupts
+        bne .n1
+        lbsr chrget
+        ldb #10
+        lbsr trapn
+        addb #TR_KEY
+        lbra trapon
+.n1:    cmpa #TK_COM
+        bne .n2
+        lbsr chrget
+        ldb #5
+        lbsr trapn
+        incb
+        lbra trapon
+.n2:    ldb #TR_INTV
+        cmpa #TK_INTV
+        beq .n3
+        cmpa #TK_FUNC
+        bne .n4
+        ldx TP
+        lda 1,x
+        ldb #TR_TIME
+        cmpa #FN_TIME
+        beq .n5
+        clrb
+        cmpa #FN_PEN
+        bne .n4
+.n5:    lbsr chrget
+.n3:    lbsr chrget
+        lbra trapon
+.n4:    lbsr frmbyt
         stb CNT1
         lbsr chrgot
         cmpa #TK_GO
@@ -805,6 +872,8 @@ s_wend: tfr s,d
 ; PRINT [#n,] items: ; , TAB( SPC( USING
 s_print:
         clr PSTAT
+        cmpa #'@'               ; PRINT@: kanji
+        lbeq prkanj
         cmpa #'#'
         bne .l
         lbsr chrget
@@ -915,6 +984,7 @@ pusing: lbsr chrget
         stb ,u+
         deca
         bne .cp
+        clr ,u                  ; (a field ends there, not in what follows)
         ldb #';'
         lbsr synchr
         clr USINGI
@@ -982,15 +1052,22 @@ ulit:   ldb USINGI
         ldx #LBUF
         ldb USINGI
         lda b,x
-        lbsr outchr
         inc USINGI
+        cmpa #'_'               ; "_": the next as it is
+        bne .p
+        ldb USINGI
+        cmpb USINGP
+        bhs .r
+        lda b,x
+        inc USINGI
+.p:     lbsr outchr
         bra ulit
 .r:     rts
 
 ; Is there a field at USINGI? B = its kind (0: none). The field is consumed into
 ; WRK: +0 digits before ".", +1 after, +2 flags (1 "+" in front, 2 "-" after, 4
-; "+" after, 8 ",", 10h "**", 20h "$$", 40h "^^^^"), +3 the string field's
-; length.
+; "+" after, 8 ",", 10h "**", 20h the yen sign (5Ch 5Ch), 40h "^^^^"), +3 the
+; string field's length. The string fields are "!", "&  &" (fixed) and "@".
 uscan:  ldx #LBUF
         ldb USINGI
         abx
@@ -1003,12 +1080,12 @@ uscan:  ldx #LBUF
         inc USINGI
         ldb #1
         rts
-.amp:   cmpa #'&'
+.amp:   cmpa #'@'
         bne .bs
         inc USINGI
         ldb #2
         rts
-.bs:    cmpa #5Ch               ; \  \ (the yen sign)
+.bs:    cmpa #'&'
         bne .num
         ldb #1
 .b1:    pshs b
@@ -1017,7 +1094,7 @@ uscan:  ldx #LBUF
         puls b
         bhs .no
         lda b,x
-        cmpa #5Ch
+        cmpa #'&'
         beq .bok
         cmpa #' '
         bne .no
@@ -1050,8 +1127,8 @@ uscan:  ldx #LBUF
         lda 1,x
         cmpa #'*'
         lbne .nn
-        lda 2,x                 ; "**$"
-        cmpa #'$'
+        lda 2,x                 ; "**" and the yen sign
+        cmpa #5Ch
         bne .st
         inc WRK
         leax 1,x
@@ -1059,10 +1136,10 @@ uscan:  ldx #LBUF
         bra .two
 .st:    lda #10h
         bra .two
-.n2:    cmpa #'$'
+.n2:    cmpa #5Ch               ; two yen signs
         bne .n3
         lda 1,x
-        cmpa #'$'
+        cmpa #5Ch
         lbne .nn
         lda #20h
 .two:   ora WRK+2
@@ -1168,6 +1245,8 @@ ufmt:   cmpb #4
 
 ; A number by the field in WRK
 unum:   lbsr chknum
+        lda FAC1T
+        sta WRK+5               ; (a double's exponent is D+nn)
         lda #8
         lbsr fcvt
         clr WRK+4
@@ -1238,7 +1317,7 @@ unum:   lbsr chknum
 .s4:    lda WRK+2
         bita #20h
         beq .s5
-        lda #'$'
+        lda #5Ch
         sta ,u+
 .s5:    ldx #DIGBUF
         lda MI                  ; a lone 0 goes when there is no room for it
@@ -1305,7 +1384,8 @@ unum:   lbsr chknum
         lbsr outchr
         ldx STRP
         lbsr strout2
-.tr:    lda WRK+2               ; the sign after
+.tr:
+usgnaf: lda WRK+2               ; the sign after
         bita #02h
         beq .t2
         lda #' '
@@ -1322,12 +1402,95 @@ unum:   lbsr chknum
         bra .to
 .r:     rts
 
-; "^^^^": d.ddE+xx with the field's digits (a simple form)
-uexp:   lda WRK+4
-        sta FAC1+8
-        lbsr fout
-        ldx #FBUF
-        lbra strout0
+; "^^^^": the field's digits (one place kept for the sign unless it comes after)
+; and E+nn (D+nn for a double)
+uexp:   lda WRK
+        ldb WRK+2
+        bitb #06h
+        bne .a
+        deca
+        bpl .a
+        clra
+.a:     sta WRK+6                  ; before "."
+        adda WRK+1
+        bne .a2
+        inca                    ; (at least one digit)
+        inc WRK+6
+.a2:    cmpa #16
+        bls .a3
+        lda #16
+.a3:    sta NDIG
+        tst FAC1
+        bne .nz
+        ldx #DIGBUF             ; 0: zeros, the exponent 0
+        ldb NDIG
+.z:     lda #'0'
+        sta ,x+
+        decb
+        bne .z
+        clra
+        ldb WRK+6
+        std XEXP
+        bra .p
+.nz:    lbsr fdigs
+.p:     lda WRK+2               ; the sign in front
+        bita #01h
+        beq .s1
+        lda #'+'
+        tst WRK+4
+        bpl .s3
+        lda #'-'
+        bra .s3
+.s1:    bita #06h
+        bne .s4
+        lda #' '
+        tst WRK+4
+        bpl .s3
+        lda #'-'
+.s3:    lbsr outchr
+.s4:    ldx #DIGBUF
+        ldb WRK+6
+        beq .d
+.i:     lda ,x+
+        lbsr outchr
+        decb
+        bne .i
+.d:     ldb NDIG
+        subb WRK+6
+        beq .e
+        lda #'.'
+        lbsr outchr
+.f:     lda ,x+
+        lbsr outchr
+        decb
+        bne .f
+.e:     lda #'E'
+        ldb WRK+5
+        cmpb #8
+        bne .e1
+        lda #'D'
+.e1:    lbsr outchr
+        clra
+        ldb WRK+6
+        pshs d
+        ldd XEXP
+        subd ,s++
+        lda #'+'
+        tstb
+        bpl .e2
+        negb
+        lda #'-'
+.e2:    lbsr outchr
+        lda #'0'-1
+.e3:    inca
+        subb #10
+        bcc .e3
+        addb #'0'+10
+        pshs b
+        lbsr outchr
+        puls a
+        lbsr outchr
+        lbra usgnaf
 
 ; The 7-byte integer at R+1 -> its decimal digits at DIGBUF (no leading zeros,
 ; "0" for 0), B = how many
@@ -1838,10 +2001,35 @@ lrange: ldd #0
         std WRK2+2
 .r:     rts
 
-; LIST [range]
-s_list: bsr lrange
+; LIST [range] / LIST "file"[, range]: the lines in ascii to a file
+s_list: cmpa #'"'
+        beq .f
+        lbsr isalpha
+        bcs .s
+.f:     lbsr getfnm
+        lbsr chrgot
+        beq .f2
+        ldb #','
+        lbsr synchr
+.f2:    lbsr lrange
         lbsr endchk
-        ldd WRK2
+        clr FTYPE
+        clr CURFN
+        lda #0FFh
+        sta FASCII
+        lda #2
+        lbsr fopen
+        lda #1
+        sta INPDEV
+        bsr .go
+        clr INPDEV
+        lbsr fclos1
+        lbra ready
+.s:     lbsr lrange
+        lbsr endchk
+        bsr .go
+        lbra ready
+.go:    ldd WRK2
         lbsr fndlin
 .l:     ldd ,x
         beq .e
@@ -1860,10 +2048,10 @@ s_list: bsr lrange
 .brk:   lda FIRQST
         bita #02h
         beq .brk
-.e:     lbra ready
+.e:     rts
 
 ; DELETE range
-s_del:  bsr lrange
+s_del:  lbsr lrange
         lbsr endchk
         ldd WRK2
         lbsr fndlin
@@ -2306,15 +2494,30 @@ midst:  ldb #'('
         lbra nxtstt
 
 ; TIME$ = "hh:mm:ss" (SETIME) (TP after FFh A9h)
-timest: ldb #'$'
-        lbsr synchr
+; TIME$ = "hh:mm:ss" / TIME "hh:mm:ss" (when ON TIME GOSUB comes) / TIME ON |
+; OFF | STOP
+timest: cmpa #'$'
+        beq .set
+        cmpa #TK_ON
+        beq .c
+        cmpa #TK_OFF
+        beq .c
+        cmpa #TK_STOP
+        bne .al
+.c:     ldb #TR_TIME
+        lbra trapct
+.al:    ldu #SUBBUF+9           ; the alarm (T1-I)
+        bra .t
+.set:   lbsr chrget
         ldb #TK_EQ
         lbsr synchr
+        ldu #SUBBUF+5           ; the clock (T1)
+.t:     pshs u
         lbsr frmstr
         lbsr frestr
+        puls u
         cmpa #8
         lbne fcerr
-        ldu #SUBBUF+5
         ldb #3
 .l:     pshs b
         lbsr dec2
@@ -2328,17 +2531,27 @@ timest: ldb #'$'
         cmpa #':'
         lbne fcerr
         bra .l
-.e:     lda SUBBUF+5
+.e:     lda -3,u
         cmpa #24
         lbhs fcerr
         clr ,u                  ; 20 ms
         lda #3Dh
         sta SUBBUF+2
-        lda #02h                ; T1 only
-        sta SUBBUF+3
-        ldb #9
+        ldd #0209h              ; T1 only
+        cmpu #SUBBUF+9
+        blo .s
+        lda TCSH                ; the alarm on: TC, T1-I
+        ora #01h
+        sta TCSH
+        sta SUBBUF+4
+        ldd #050Dh
+.s:     sta SUBBUF+3
         lbsr subcmd
-        lbra nxtstt
+        lda SUBBUF+3            ; (the clock too, if any)
+        cmpa #02h
+        bne .x
+        lbsr rtcpt
+.x:     lbra endnx
 
 ; DATE$ = "yy/mm/dd" (kept at 02FAh, a digit a byte)
 datest: ldb #'$'
@@ -2370,7 +2583,8 @@ datest: ldb #'$'
         cmpa #'/'
         lbne fcerr
         bra .l
-.e:     lbra nxtstt
+.e:     lbsr rtcpd              ; (the clock too, if any)
+        lbra nxtstt
 
 ; Two decimal digits at X -> A (X after them)
 dec2:   lda ,x+
@@ -2386,3 +2600,253 @@ dec2:   lda ,x+
         lbhi fcerr
         adda ,s+
         rts
+
+; ---------------------------------------------------------------- ON ... GOSUB
+        org auto
+; An interrupt waits (from nxtstt, TP at the end of a statement): the first that
+; is on, not stopped and not in its routine is called as by GOSUB, its frame
+; marked 0E0h + its number (RETURN lets it come again).
+trapck: clr TRAPF
+        ldd CURLIN
+        cmpd #0FFFFh
+        lbeq nxtst2             ; not in direct mode
+        ldx #TRAPS
+        clrb
+.l:     tst 2,x
+        beq .n
+        tst ,x
+        bne .on
+        clr 2,x                 ; off: forgotten
+        bra .n
+.on:    tst 1,x
+        bne .n                  ; stopped or in its routine: it waits
+        ldu 3,x
+        bne .go
+.n:     leax 5,x
+        incb
+        cmpb #NTRAPS
+        blo .l
+        lbra nxtst2
+.go:    clr 2,x
+        lda #2
+        sta 1,x
+        addb #0E0h
+        stb TMP5
+        tfr s,d
+        subd #20
+        subd ARYEND
+        lbcs omerr
+        ldd TP
+        pshs d
+        ldd CURLIN
+        pshs d
+        lda TMP5
+        pshs a
+        tfr u,x
+        lbra golin
+
+; The statement must end here
+endnx:  lbsr endchk
+        lbra nxtstt
+
+; X = interrupt B's entry
+trapad: pshs d
+        lda #5
+        mul
+        addd #TRAPS
+        tfr d,x
+        puls d,pc
+
+; All interrupts off (RUN, NEW, CLEAR)
+trapof: pshs d,x
+        ldx #TRAPS
+        ldb #NTRAPS*5
+.c:     clr ,x+
+        decb
+        bne .c
+        clr TRAPF
+        ldd PFINT
+        beq .r
+        clra
+        clrb
+        std PFINT
+        lbsr pfintc
+.r:     puls d,x,pc
+
+; The sub system's INTCTL from PFINT
+pfintc: pshs d
+        ldd PFINT
+        std SUBBUF+3
+        lda #2Ch
+        sta SUBBUF+2
+        ldb #5
+        lbsr subcmd
+        puls d,pc
+
+; "(" n ")" with n from 1 to B -> B = n - 1
+trapn:  pshs b
+        ldb #'('
+        lbsr synchr
+        lbsr frmbyt
+        tstb
+        lbeq fcerr
+        cmpb ,s+
+        lbhi fcerr
+        decb
+        pshs b
+        ldb #')'
+        lbsr synchr
+        puls b,pc
+
+; ON | OFF | STOP for interrupt B, then the statement ends
+trapct: lbsr trapad
+        lbsr chrgot
+        cmpa #TK_ON
+        beq .on
+        cmpa #TK_STOP
+        beq .st
+        cmpa #TK_OFF
+        lbne snerr
+        clr ,x
+        clr 2,x
+        clra
+        bra .pf
+.on:    lda #1
+        sta ,x
+        sta TRAPF
+        lda 1,x
+        anda #02h
+        sta 1,x
+        lda #1
+        bra .pf
+.st:    lda 1,x
+        ora #01h
+        sta 1,x
+        bra .e
+.pf:    subb #TR_KEY            ; a PF key: it interrupts while on or stopped
+        bcs .e
+        cmpb #10
+        bhs .e
+        pshs a
+        ldx #PFINT+1
+        lda #1
+.sh:    tstb
+        beq .b
+        lsla
+        bne .s1
+        leax -1,x
+        lda #1
+.s1:    decb
+        bra .sh
+.b:     tst ,s+
+        beq .off
+        ora ,x
+        bra .w
+.off:   coma
+        anda ,x
+.w:     sta ,x
+        lbsr pfintc
+.e:     lbsr chrget
+        lbra endnx
+
+; ON KEY(n) / COM(n) / TIME / INTERVAL / PEN GOSUB line (from s_on): B = its
+; number, TP at GOSUB
+trapon: lbsr trapad
+        pshs x
+        lbsr chrgot
+        ldb #TK_GO
+        lbsr synchr
+        ldb #TK_SUB
+        lbsr synchr
+        lbsr linget
+        lbcs snerr
+        cmpd #0
+        beq .z
+        lbsr fndlin
+        lbcc ulerr
+        tfr x,d
+.z:     puls x
+        std 3,x
+        lbra endnx
+
+; KEY(n) ON | OFF | STOP / KEY LIST / KEY n, string (from s_key)
+keytrp: ldb #10
+        lbsr trapn
+        addb #TR_KEY
+        lbra trapct
+keylst: lbsr chrget
+        lbsr endchk
+        ldb #1
+.k:     pshs b
+        stb SUBBUF+3
+        lda #2Bh                ; GETPF
+        sta SUBBUF+2
+        ldb #4
+        lbsr subcmd
+        ldx #SUBBUF+5
+        ldb SUBBUF+4
+.c:     tstb
+        beq .n
+        lda ,x+
+        cmpa #' '
+        blo .s
+        lbsr scrout
+.s:     decb
+        bra .c
+.n:     lbsr crdo
+        puls b
+        incb
+        cmpb #10
+        bls .k
+        lbra nxtstt
+
+; INTERVAL seconds / INTERVAL ON | OFF | STOP
+s_intv: cmpa #TK_ON
+        beq .c
+        cmpa #TK_OFF
+        beq .c
+        cmpa #TK_STOP
+        beq .c
+        lbsr frmnum             ; seconds (up to 65535, the fraction dropped)
+        lbsr frcadr
+        pshs d
+        lda 1,s                 ; in 20 ms: seconds * 50
+        ldb #50
+        mul
+        std SUBBUF+15
+        clr SUBBUF+14
+        clr SUBBUF+13
+        lda ,s
+        ldb #50
+        mul
+        addb SUBBUF+15
+        adca #0
+        stb SUBBUF+15
+        sta SUBBUF+14
+        leas 2,s
+        ldd SUBBUF+13           ; T2 = T2-D
+        std SUBBUF+17
+        ldd SUBBUF+15
+        std SUBBUF+19
+        lda TCSH                ; T2 on, again and again
+        ora #02h
+        anda #0FBh
+        sta TCSH
+        sta SUBBUF+4
+        ldd #3D19h              ; SETIME: TC, T2, T2-D
+        std SUBBUF+2
+        ldb #21
+        lbsr subcmd
+        lbra nxtstt
+.c:     ldb #TR_INTV
+        lbra trapct
+
+; COM(n) ON | OFF | STOP (no RS-232C here: no interrupts come)
+s_com:  ldb #5
+        lbsr trapn
+        incb
+        lbra trapct
+
+; PEN ON | OFF | STOP (no light pen here)
+s_pen:  clrb
+        lbra trapct

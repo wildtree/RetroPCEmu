@@ -1072,6 +1072,13 @@ list
 open \"i\",#1,\"DAT\":input #1,a,b$,c$:print a;b$;c$;eof(1):close
 ", 6);
     assert!(t.contains(" 12.5 x yz-1"), "data: {}", t);
+    // the headers passed on the way, and the one found
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls
+load \"ASC\"
+", 8);
+    assert!(t.contains("Skip :PROG\nFound:ASC\nReady"), "messages: {}", t);
 }
 
 /// Machine code saved and loaded through the documented entries, as a game does:
@@ -1480,6 +1487,101 @@ run
     assert!(t.contains(" 9  5  7 ok 16  1000\n"), "{}", t);
 }
 
+/// The clock: FM-7-COMPAT's RP5C01 gives DATE$ and TIME$ at power on and keeps
+/// what DATE$= and TIME$= set; TIME (seconds) and DATE (the day of the year)
+#[test]
+fn date_and_time_come_from_the_clock() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "print date$;\"/\";time$\n", 1);
+    assert!(!t.contains("00/00/00/"), "{}", t);
+    let t = run_basic(&mut m, "cls\ntime$=\"10:20:30\":date$=\"86/03/02\":print time;date\n", 1);
+    assert!(t.contains(" 37230  61"), "{}", t);
+    m.reset();
+    m.run_for(2 * SEC);
+    let t = run_basic(&mut m, "cls\nprint date$;\" \";left$(time$,5)\n", 1);
+    assert!(t.contains("86/03/02 10:20"), "{}", t);
+}
+
+/// ON INTERVAL, ON TIME$ and ON KEY(n) GOSUB, through the sub system's timers and
+/// PF keys; RETURN with a line
+#[test]
+fn event_traps_call_their_subroutines() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 on interval gosub 200:interval 1:interval on
+20 on time gosub 300:time$=\"10:20:30\":time \"10:20:32\":time on
+30 if c<3 then 30
+40 interval off:print \"end\";c;t:end
+200 c=c+1:print \"I\";:return
+300 t=1:print \"T\";:return
+run
+", 5);
+    assert!(t.contains("T") && t.contains("end 3  1"), "{}", t);
+    let t = run_basic(&mut m, "new\ncls\n10 on key(1) gosub 100:key(1) on
+20 if k<2 then 20
+30 key(1) off:print \"end\":end
+100 k=k+1:print \"K\";k:return 20
+run
+", 1);
+    assert!(t.trim_end().ends_with("run"), "waits for F1: {}", t);
+    let f1 = key_code("F1").unwrap();
+    for _ in 0..2 {
+        m.key_event(f1, true);
+        m.run_for(60 * MS);
+        m.key_event(f1, false);
+        m.run_for(500 * MS);
+    }
+    let t = text(&m);
+    assert!(t.contains("K 1\nK 2\nend"), "{}", t);
+}
+
+/// PRINT USING as the F-BASIC manual has it: fixed fields, **, the yen sign (5Ch),
+/// ^^^^ (D for a double), _ ; INSTR of ""
+#[test]
+fn print_using_formats_numbers() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "y$=chr$(92)
+print using \"######.#\";12345
+print using \"#.#\";1.25;2
+print using \"**##.###  \"+y$+y$+\"######\";62.35;-160
+print using \"#####^^^^\";3.251e12
+print using \"####^^^^\";12345.6:print using \"##.##^^^^\";-0.000123#;1234
+print using \"####_!\";65537
+print using \"&   &@\";\"BASIC1\";\"x\"
+print instr(\"abc\",\"\");instr(2,\"abc\",\"\")
+", 2);
+    for s in [" 12345.0\n", "1.32.0\n", "**62.350     -\\160\n", " 3251E+09\n", " 123E+02\n-1.23D-04 1.23E+03\n", "65537!\n", "BASICx\n", " 1  2\n"] {
+        assert!(t.contains(s), "{:?}: {}", s, t);
+    }
+}
+
+/// CIRCLE: 0.4495 when the ratio is left out (round on the screen), arcs from the
+/// start to the end (0 right, 0.25 down), F filled; PRINT@ draws kanji
+#[test]
+fn circle_draws_arcs_and_fills_and_print_at_draws_kanji() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:circle(320,100),50,7\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!((dot(&mut m, 370, 100), dot(&mut m, 320, 78), dot(&mut m, 320, 77)), (7, 7, 0));
+    run_basic(&mut m, "cls:circle(320,100),50,6,,0,0.25\n", 2);
+    assert_eq!((dot(&mut m, 370, 100), dot(&mut m, 320, 122), dot(&mut m, 270, 100), dot(&mut m, 320, 78)), (6, 6, 0, 0));
+    run_basic(&mut m, "cls:circle(100,100),30,2,,,,f:circle(300,100),30,4,,0.75,0.25,f\n", 3);
+    assert_eq!((dot(&mut m, 100, 100), dot(&mut m, 125, 100), dot(&mut m, 100, 108)), (2, 2, 2));
+    assert_eq!((dot(&mut m, 320, 100), dot(&mut m, 280, 100), dot(&mut m, 300, 100)), (4, 0, 4));
+    // PRINT@: 16 x 16 at the graphic position, then on to the right
+    let t = run_basic(&mut m, "cls:color 5:print@(16,16),&H3441;&H2422:color 7\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    let n = |m: &mut Machine, x0: u32| (16..32).flat_map(|y| (x0..x0 + 16).map(move |x| (x, y))).filter(|&(x, y)| dot(m, x, y) == 5).count();
+    assert!(n(&mut m, 16) > 30 && n(&mut m, 32) > 10, "{} {}", n(&mut m, 16), n(&mut m, 32));
+}
+
+/// MON: M changes bytes (RETURN keeps one), D shows them, a letter goes back
+#[test]
+fn mon_changes_and_shows_memory() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls\nmon\nm5000\n20\n\n9\nx\nd5000\n", 2);
+    assert!(t.contains("*m5000\n5000 00-20\n5001 00-\n5002 00-9\n5003 00-x\n*d5000\n5000 20 00 09 00"), "{}", t);
+}
+
 // ---------------------------------------------------------------- disk BASIC
 
 /// The machine at the disk BASIC's "Ready", booted from the system disk
@@ -1588,18 +1690,117 @@ fn the_system_disk_is_in_the_f_basic_format() {
     assert_eq!(s[&(0, 0, 3)][0], b'S');
     let fat = &s[&(1, 0, 1)];
     assert_eq!(fat[0], 0);
-    assert!(fat[5..5 + 152].iter().all(|&b| b == 0xFF));
-    assert!(s[&(1, 0, 4)].iter().all(|&b| b == 0xFF));
+    // the utilities, a cluster each (2, 1, 6, 5, 3 and 6 sectors), then free
+    assert_eq!(&fat[5..11], &[0xC1, 0xC0, 0xC5, 0xC4, 0xC2, 0xC5]);
+    assert!(fat[11..5 + 152].iter().all(|&b| b == 0xFF));
+    let dir = &s[&(1, 0, 4)];
+    assert_eq!(&dir[..16], b"DFMCD   \0\0\0\x02\0\0\0\0");
+    assert_eq!(&dir[64..80], b"SYSDSK  \0\0\0\0\xFF\0\x02\0");
+    assert!(dir[6 * 32..].iter().all(|&b| b == 0xFF));
     // the boot sector checks the ROM it was made for
     assert_eq!(&s[&(0, 0, 1)][..2], &[0xFC, 0xFB]);
+}
+
+/// The disk utilities the F-BASIC grammar manual describes (3.3): SYSDSK formats a
+/// blank disk through DFMCD and copies the system to it, DSKINI makes its
+/// directory, and it boots
+#[test]
+fn sysdsk_makes_a_system_disk() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "files\n", 2);
+    for f in ["DFMCD    2 B S", "MCOPY    2 B S", "SYSDSK   0 A S", "VOLCOPY  0 A S", "AUTOUTY  0 A S", "PFDEF    0 A S"] {
+        assert!(t.contains(f), "{}: {}", f, t);
+    }
+    m.media_command("fdd1", MediaCmd::NewBlank).unwrap();
+    let t = run_basic(&mut m, "cls\nrun \"SYSDSK\"\n", 3);
+    assert!(t.contains("*** FLOPPY DISK FORMATTING ***\n\nDISK FORMATTING ?"), "{}", t);
+    run_basic(&mut m, "Y\n", 1);
+    let t = run_basic(&mut m, "1\n", 2);
+    assert!(t.contains("SET THE FORMATTING DISK ON DRIVE 1\nREADY ?"), "{}", t);
+    let t = run_basic(&mut m, "Y\n", 40);
+    assert!(t.contains("DISK FORMATTING COMPLETED !!"), "{}", t);
+    assert!(t.contains("*** DISK BASIC SYSTEM COPY ***\n\n1. DRIVE 0 --> 1\n2. DRIVE 0 --> 0\n="), "{}", t);
+    run_basic(&mut m, "1", 1);
+    let t = run_basic(&mut m, "Y\n", 8);
+    assert!(t.contains("SYSTEM CODE COPY COMPLETED !!"), "{}", t);
+    assert!(t.contains("(DSKINI 1 makes its directory)\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\ndskini 1\ny\nprint dskf(1);fre(0)>5000\n", 10);
+    assert!(t.contains(" 152 -1"), "{}", t);
+    let d = m.save_media("fdd1").expect("a disk");
+    let s = sectors(&d);
+    let sys = sectors(&emu_modules::fm7_system_disk());
+    for r in 1..=16 {
+        for h in 0..2 {
+            assert_eq!(s[&(0, h, r)], sys[&(0, h, r)], "0 {} {}", h, r);
+        }
+    }
+    let mut m = machine();
+    m.insert_media("fdd0", d, "new.d77").unwrap();
+    m.reset();
+    m.run_for(4 * SEC);
+    let t = run_basic(&mut m, "\n\n", 2);
+    assert!(t.contains("Fake-BASIC Version 3.0 (Disk)"), "{}", t);
+}
+
+/// VOLCOPY copies a whole disk through MCOPY, two tracks at a time; with one drive
+/// it asks for the disks in turn
+#[test]
+fn volcopy_copies_a_disk() {
+    let mut m = disk_basic();
+    m.media_command("fdd1", MediaCmd::NewBlank).unwrap();
+    run_basic(&mut m, "dskini 1\ny\n", 40);
+    let t = run_basic(&mut m, "cls\nrun \"VOLCOPY\"\n", 3);
+    assert!(t.contains("*** DISK COPY ***\n\n1. DRIVE 0 --> 1\n2. DRIVE 1 --> 0\n3. DRIVE 0 --> 0\n="), "{}", t);
+    run_basic(&mut m, "1", 2);
+    let t = run_basic(&mut m, "Y\n", 120);
+    assert!(t.contains("TRACK = 38  39\nCOPY FINISHED!\nReady"), "{}", t);
+    assert_eq!(sectors(&m.save_media("fdd1").unwrap()), sectors(&m.save_media("fdd0").unwrap()));
+    let t = run_basic(&mut m, "cls\nfiles \"1:\"\n", 2);
+    assert!(t.contains("PFDEF    0 A S"), "{}", t);
+    // one drive: the destination, then the source again
+    let t = run_basic(&mut m, "cls\nrun \"VOLCOPY\"\n3", 4);
+    assert!(t.contains("=  3\nREADY ?"), "{}", t);
+    let t = run_basic(&mut m, "Y\n", 6);
+    assert!(t.contains("TRACK = 0  1\nSET THE DESTINATION DISK !!\nREADY ?"), "{}", t);
+    let t = run_basic(&mut m, "Y\n", 6);
+    assert!(t.contains("SET THE SOURCE DISK !!\nREADY ?"), "{}", t);
+}
+
+/// AUTOUTY's program runs when the disk BASIC starts; PFDEF's keys are set then
+#[test]
+fn autouty_and_pfdef_set_up_the_start() {
+    let mut m = disk_basic();
+    run_basic(&mut m, "new\n10 print \"auto\";6*7\nsave \"HELLO\"\ncls\nrun \"AUTOUTY\"\n0\n", 4);
+    let t = run_basic(&mut m, "HELLO\n", 3);
+    assert!(t.contains("NOW: (NONE)") && t.contains("COMPLETED !!"), "{}", t);
+    let t = run_basic(&mut m, "cls\nrun \"PFDEF\"\n0\n", 4);
+    assert!(t.contains("PF 1 :AUTO\n  ?"), "{}", t);
+    let t = run_basic(&mut m, "print 7_\n", 2);
+    assert!(t.contains("PF 2 :LIST_\n  ?"), "{}", t);
+    let t = run_basic(&mut m, "\n\n\n\n\n\n\n\n\n", 6);
+    assert!(t.contains("COMPLETED !!"), "{}", t);
+    assert_eq!(pf_keys(&mut m)[0], "print 7\r");
+    let d = m.save_media("fdd0").expect("a disk");
+    let mut m = machine();
+    m.insert_media("fdd0", d, "sys.d77").unwrap();
+    m.reset();
+    m.run_for(4 * SEC);
+    let t = run_basic(&mut m, "\n\n", 4);
+    assert!(t.contains(" Bytes Free\n\nauto 42\nReady"), "{}", t);
+    let pf = pf_keys(&mut m);
+    assert_eq!(pf[0], "print 7\r");
+    assert_eq!(pf[1], "LIST\r");
+    assert_eq!(pf[5], "LOAD\"");
+    let t = run_basic(&mut m, "cls\nrun \"PFDEF\"\n0\n", 4);
+    assert!(t.contains("PF 1 :print 7_\n"), "{}", t);
 }
 
 #[test]
 fn the_system_disk_boots_the_disk_basic() {
     let mut m = disk_basic();
     let t = run_basic(&mut m, "files\nprint dskf(0)\n", 2);
-    assert!(t.contains("152 Clusters Free"), "{}", t);
-    assert!(t.contains("\n 152\nReady"), "{}", t);
+    assert!(t.contains("146 Clusters Free"), "{}", t);
+    assert!(t.contains("\n 146\nReady"), "{}", t);
     // the disk BASIC's words are reserved and listed
     let t = run_basic(&mut m, "cls\n10 field #1,2 as a$:lset a$=mki$(loc(1)):name \"a\" as \"b\"\nlist\n", 1);
     assert!(t.contains("10 FIELD #1,2 AS A$:LSET A$=MKI$(LOC(1)):NAME \"a\" AS \"b\""), "{}", t);
@@ -1621,7 +1822,7 @@ save \"0:ASC\",a
 cls
 files
 ", 4);
-    assert!(t.contains("PROG     0 B S 1\nASC      0 A S 1\n\n150 Clusters Free"), "{}", t);
+    assert!(t.contains("PROG     0 B S 1\nASC      0 A S 1\n\n144 Clusters Free"), "{}", t);
     let t = run_basic(&mut m, "cls\nnew\nload \"PROG\"\nrun\n", 3);
     assert!(t.contains(" 42\ndisk"), "binary: {}", t);
     let t = run_basic(&mut m, "cls\nnew\nload \"ASC\"\nlist\n", 3);
@@ -1629,16 +1830,17 @@ files
     let t = run_basic(&mut m, "cls\nname \"PROG\" as \"P2\"\nkill \"ASC\"\n", 3);
     assert!(t.contains("Are you sure(Y or N)?"), "{}", t);
     let t = run_basic(&mut m, "y\nfiles\nload \"PROG\"\n", 3);
-    assert!(t.contains("P2       0 B S 1\n\n151 Clusters Free"), "{}", t);
+    assert!(t.contains("P2       0 B S 1\n\n145 Clusters Free"), "{}", t);
     assert!(t.contains("File Not Found"), "{}", t);
     let d = m.save_media("fdd0").expect("a disk");
     let s = sectors(&d);
     let dir = &s[&(1, 0, 4)];
-    assert_eq!(&dir[..16], b"P2      \0\0\0\0\0\0\0\0");
-    assert_eq!(dir[32], 0, "ASC is deleted");
+    // after the utilities (six entries, six clusters)
+    assert_eq!(&dir[6 * 32..6 * 32 + 16], b"P2      \0\0\0\0\0\0\x06\0");
+    assert_eq!(dir[7 * 32], 0, "ASC is deleted");
     let fat = &s[&(1, 0, 1)];
-    assert_eq!((fat[5], fat[6]), (0xC0, 0xFF));
-    let prog = &s[&(2, 0, 1)];
+    assert_eq!((fat[5 + 6], fat[5 + 7]), (0xC0, 0xFF));
+    let prog = &s[&(3, 1, 1)];
     assert_eq!(&prog[..3], &[0xFF, 0xFF, 0xFF], "FFh (not protected), the UNLIST line (none)");
     assert_eq!((prog[5], prog[6]), (0x00, 0x0A), "then the text");
 }

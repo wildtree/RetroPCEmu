@@ -50,6 +50,7 @@ cold:   orcc #50h
         std RNDSEED
         std RNDSEED+2
         lbsr scrini
+        lbsr rtcget             ; the time and date from the clock, if any
         ldx #pfrom              ; the PF keys (the disk BASIC sets its own)
         lbsr pfset
         puls b,y
@@ -74,7 +75,36 @@ cold:   orcc #50h
         lbsr outdec
         ldx #msgfre-1
         lbsr strout1
-        lbra ready
+        tst AUTORN              ; a program to run (the disk BASIC's AUTOUTY)
+        lbeq ready
+        ldx #LBUF               ; RUN "0:name" as if it were typed
+        ldd #'R'*256+'U'
+        std ,x++
+        ldd #'N'*256+'"'
+        std ,x++
+        ldd #'0'*256+':'
+        std ,x++
+        ldu #AUTORN
+        ldb #8
+.an:    lda ,u+
+        cmpa #' '
+        bls .ae
+        sta ,x+
+        decb
+        bne .an
+.ae:    lda #'"'
+        sta ,x+
+        clr ,x
+        ldx TOPSTK
+        tfr x,s
+        sts STKSAV
+        ldd #0FFFFh
+        std CURLIN
+        ldx #TEMPST
+        stx TEMPPT
+        clr INPDEV
+        ldx #LBUF
+        lbra dirlin
 msgbnr: fcc "Fake-BASIC Version 3.0"
         fcb 0
 msgdsk: fcc " (Disk)"
@@ -232,7 +262,7 @@ mainlp: ldx TOPSTK
 .aoff:  clr AUTOF
         lbra mainlp
 .direct:
-        ldu #KBUF
+dirlin: ldu #KBUF               ; (the line at X run)
         lbsr crunch
         ldx #KBUF
         stx TP
@@ -798,6 +828,7 @@ newprg: ldx TXTTAB
 ; (8F4Bh: the pointers for RUN). The return address is kept.
 runptr:
 clrvar: puls y
+        lbsr trapof
         ldd VARTAB
         std ARYTAB
         std ARYEND
@@ -850,9 +881,16 @@ setstr: puls y
 ; line), anything else is a Syntax Error. BREAK and the screen output are looked
 ; at here.
 nxtstt: lda FIRQST
-        bita #02h
+        bita #01h               ; (the read took an ATTENTION away)
+        beq .a
+        tst ATTNP
+        beq .b
+.a:     lbsr attnh
+.b:     bita #02h
         lbeq brk
-        tst OUTCNT
+        tst TRAPF
+        lbne trapck
+nxtst2: tst OUTCNT
         beq .o
         lbsr outfl
 .o:     lbsr chrgot
@@ -948,9 +986,9 @@ exec:   sts STKSAV
         fcb FN_DATE
         fdb datest
         fcb FN_SCREEN
-        fdb snerr
+        fdb s_screen
         fcb FN_PEN
-        fdb snerr
+        fdb s_pen
         fcb 0
 
 ; The end of the program
@@ -1205,9 +1243,9 @@ inchr:  tst INPDEV
         lbne fgetc
         lbra keyin
 
-; The machine code monitor: not in this ROM
+; MON: the machine code monitor (fb_mach.inc)
 monitor:
-        lbra fcerr
+        lbra mon
 
 ; ---------------------------------------------------------------- errors
         org auto

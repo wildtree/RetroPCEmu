@@ -138,13 +138,39 @@ SCRNP   equ 05DDh
 HTIMER  equ 05DFh           ; hook on the timer IRQ
 HKEY    equ 05E2h           ; hook on the key IRQ
 CASBUF  equ 05EDh           ; CAS0 buffer (255 bytes)
-FDEVT   equ 0770h           ; files 0-16: the device (0 closed, 02h CAS0, 80h-83h
-                            ; a disk drive); file 0 is LOAD / SAVE's own
-CURFN   equ 0781h           ; the file the I/O is on
-DSKVEC  equ 0782h           ; the disk BASIC's file routines (0: none), DV_ below
-FDRV    equ 0784h           ; the device of the last file name (as FDEVT)
-MAXFN   equ 0785h           ; the highest file number (16; DISK mode: the files asked)
-MAXDRV  equ 0786h           ; the highest drive number (3; DISK mode: the drives asked - 1)
+TRAPS   equ 071Eh           ; the ON ... GOSUB interrupts, 5 bytes each: +0 on, +1
+                            ; bit 0 stopped, bit 1 in its routine, +2 it happened,
+                            ; +3/4 the routine's line (its address in the text; 0:
+                            ; none). PEN, COM0-4, KEY1-10, TIME, INTERVAL
+TR_KEY  equ 6               ; the first KEY's number
+TR_TIME equ 16
+TR_INTV equ 17
+NTRAPS  equ 18
+TRAPF   equ 05B4h           ; nonzero: an interrupt may be waiting
+ATTNP   equ 05B5h           ; nonzero: the sub system asked for ATTENTION
+PFINT   equ 05AFh           ; the PF keys that interrupt: 5AFh bit 1 PF10, bit 0 PF9,
+                            ; 5B0h bit 7 PF8 .. bit 0 PF1 (the sub system's INTCTL)
+KJX     equ 05CAh           ; PRINT@: where the next kanji goes (x, y: 2 each)
+KJY     equ 05CCh
+AUTORN  equ 05CEh           ; the program the disk BASIC runs at the start (8, 0: none)
+MREG    equ 05B7h           ; MON: the registers CC A B DP X Y U PC (12)
+MADR    equ 05C3h           ; MON: M's address (2)
+MDADR   equ 05C5h           ; MON: D's address (2)
+MRI     equ 05C7h           ; MON: a count
+MRS     equ 05C8h           ; MON: a register's size
+MRP     equ 05C9h           ; MON: a register's place (2)
+RTCA    equ 0FD60h          ; FM-7-COMPAT's clock (an RP5C01): the register
+RTCD    equ 0FD61h          ; its data (4 bits)
+SCRNMK  equ 05B6h           ; SCREEN: what FD37h was given
+TCSH    equ 05B3h           ; the sub system's timer control (TC) as last set
+FDEVT   equ 0778h           ; files 0-16: the device (0 closed, 02h CAS0, 80h-83h
+                            ; a disk drive); file 0 is LOAD / SAVE's own (here
+                            ; where the real ROM keeps its printer's routines)
+CURFN   equ 0789h           ; the file the I/O is on
+DSKVEC  equ 078Ah           ; the disk BASIC's file routines (0: none), DV_ below
+FDRV    equ 078Ch           ; the device of the last file name (as FDEVT)
+MAXFN   equ 078Dh           ; the highest file number (16; DISK mode: the files asked)
+MAXDRV  equ 078Eh           ; the highest drive number (3; DISK mode: the drives asked - 1)
 TEXT    equ 0790h           ; the program text in ROM mode
 
 ; The disk BASIC's routines, at DSKVEC (each the address of the routine). File
@@ -274,6 +300,11 @@ TK_REM  equ 8Ch
 TK_REM2 equ 8Dh             ; '
 TK_ELSE equ 8Fh
 TK_ON   equ 97h
+TK_STOP equ 8Eh
+TK_COM  equ 0B1h
+TK_KEY  equ 0B2h
+TK_LIST equ 0BBh
+TK_INTV equ 0CBh
 TK_ERROR equ 9Bh
 TK_LINE equ 0B6h
 TK_PRINT equ 0B9h

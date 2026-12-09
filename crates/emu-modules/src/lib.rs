@@ -52,8 +52,11 @@ pub fn fm7_compat_roms() -> Vec<(&'static str, &'static [u8])> {
 /// A Fake-BASIC system disk for FM-7-COMPAT (a .d77 image, 2D): booted with the
 /// built-in F-BASIC compatible ROM it starts the disk BASIC
 /// (machines/roms/fm7/fbboot.asm and fbdisk.asm). The disk is in the F-BASIC
-/// format with no files: the boot sector, the ID sector ("S"), the disk BASIC in
-/// the system sectors of cylinder 0, an empty FAT and directory on cylinder 1.
+/// format: the boot sector, the ID sector ("S"), the disk BASIC in the system
+/// sectors of cylinder 0, the FAT and directory on cylinder 1, and the disk
+/// utilities the F-BASIC grammar manual lists (3.3): DFMCD and MCOPY (machine
+/// code, dfmcd.asm and mcopy.asm), SYSDSK, VOLCOPY, AUTOUTY and PFDEF (BASIC in
+/// ascii, util/*.bas).
 pub fn fm7_system_disk() -> Vec<u8> {
     use emu_chips::d88::{Disk, Sector, Track};
     let boot = builtin_file("roms/fm7/fbboot.rom").expect("fbboot.asm is built in");
@@ -76,13 +79,58 @@ pub fn fm7_system_disk() -> Vec<u8> {
     for (chunk, (t, r)) in sys.chunks(256).zip(places) {
         put(t, r, chunk);
     }
+    // the files: (name, type (0 BASIC, 2 machine code), ascii, the bytes)
+    let savem = |code: &[u8], at: u16| -> Vec<u8> {
+        // SAVEM's form: 00, length, address, the bytes; FFh, 00 00, the start
+        let mut v = vec![0];
+        v.extend_from_slice(&(code.len() as u16).to_be_bytes());
+        v.extend_from_slice(&at.to_be_bytes());
+        v.extend_from_slice(code);
+        v.extend_from_slice(&[0xFF, 0, 0]);
+        v.extend_from_slice(&at.to_be_bytes());
+        v
+    };
+    let ascii = |text: &str| -> Vec<u8> {
+        let mut v: Vec<u8> = text.lines().flat_map(|l| l.bytes().chain(*b"\r\n")).collect();
+        v.push(0x1A);
+        v
+    };
+    let files: [(&str, u8, bool, Vec<u8>); 6] = [
+        ("DFMCD", 2, false, savem(builtin_file("roms/fm7/dfmcd.rom").expect("dfmcd.asm is built in"), 0x5000)),
+        ("MCOPY", 2, false, savem(builtin_file("roms/fm7/mcopy.rom").expect("mcopy.asm is built in"), 0x2000)),
+        ("SYSDSK", 0, true, ascii(include_str!("../../../machines/roms/fm7/util/sysdsk.bas"))),
+        ("VOLCOPY", 0, true, ascii(include_str!("../../../machines/roms/fm7/util/volcopy.bas"))),
+        ("AUTOUTY", 0, true, ascii(include_str!("../../../machines/roms/fm7/util/autouty.bas"))),
+        ("PFDEF", 0, true, ascii(include_str!("../../../machines/roms/fm7/util/pfdef.bas"))),
+    ];
     let mut fat = [0xFFu8; 256];
     fat[0] = 0;
+    let mut dir = vec![0xFFu8; 29 * 256];
+    let mut next = 0usize; // the next free cluster (c: track c / 2 + 4, sectors (c & 1) * 8 + 1..)
+    for (i, (name, kind, asc, data)) in files.iter().enumerate() {
+        let sectors: Vec<&[u8]> = data.chunks(256).collect();
+        let first = next;
+        for (k, chunk) in sectors.chunks(8).enumerate() {
+            let c = next;
+            for (j, sec) in chunk.iter().enumerate() {
+                put(c / 2 + 4, (c & 1) * 8 + 1 + j, sec);
+            }
+            next += 1;
+            let last = (k + 1) * 8 >= sectors.len();
+            fat[5 + c] = if last { 0xC0 + (chunk.len() as u8 - 1) } else { next as u8 };
+        }
+        let e = &mut dir[i * 32..i * 32 + 32];
+        e.fill(0);
+        e[..8].copy_from_slice(format!("{:<8}", name).as_bytes());
+        e[11] = *kind;
+        e[12] = if *asc { 0xFF } else { 0 };
+        e[14] = first as u8;
+    }
     put(2, 1, &fat);
     put(2, 2, &[0xFF; 256]);
     put(2, 3, &[0xFF; 256]);
-    for (t, r) in (4..=16).map(|r| (2, r)).chain((1..=16).map(|r| (3, r))) {
-        put(t, r, &[0xFF; 256]);
+    for ((t, r), sec) in (4..=16).map(|r| (2, r)).chain((1..=16).map(|r| (3, r))).zip(dir.chunks(256)) {
+        put(t, r, sec);
     }
     disk.to_d88()
 }

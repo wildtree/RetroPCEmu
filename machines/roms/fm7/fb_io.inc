@@ -10,7 +10,8 @@
 CASOSH  equ 0E4h            ; what was written to FD00h (bit 0 out, bit 1 motor)
 BIOSF   equ 0E5h            ; inside the BIOS
 COLCHG  equ 0E6h            ; COLOR changed: the next output starts with SF
-OUTBUF  equ 06F0h           ; the screen output waiting for one PUT (128 bytes)
+OUTBUF  equ 06ECh           ; the screen output waiting for one PUT (4 + 46 bytes,
+                            ; up to the ON ... GOSUB table at 071Eh)
 
 ; ---------------------------------------------------------------- sub system
         org auto
@@ -102,7 +103,7 @@ scrput: pshs cc,d,x
 .p:     bsr .put
         puls cc,d,x,pc
 .put:   ldb OUTCNT
-        cmpb #120
+        cmpb #46
         blo .s
         lbsr outfl
         clrb
@@ -260,16 +261,62 @@ msgabo: fcc "Abort"
 
 ; The FIRQ (C953h): ATTENTION is read away; BREAK sets BRKFLG and waits to be let
 ; go (BASIC itself runs with FIRQ masked and looks at FD04h).
-firqh:  pshs a
+firqh:  pshs d
         lda FIRQST
-        bita #02h
+        bita #01h
+        bne .b
+        sta ATTNP               ; (the sub system may be busy with us: later)
+.b:     bita #02h
         bne .r
         inc BRKFLG
 .w:     lda FIRQST
         bita #02h
         beq .w
-.r:     puls a
+.r:     puls d
         rti
+
+; The sub system's ATTENTION: its STATUS (bits 3-0 a PF key, bit 4 the alarm, bit
+; 5 the interval timer) marks the ON ... GOSUB interrupts that are on. Between
+; statements only. A kept.
+attnh:  pshs d,x
+        clr ATTNP
+        lbsr subhlt
+        ldb SHARED+1
+        lda SHARED+1
+        anda #80h
+        sta SHARED+1
+        lda #80h                ; READY asked for, as after a command
+        sta SHARED
+        clr SUBCTL
+        bitb #10h
+        beq .t
+        lda #TR_TIME
+        bsr .hap
+.t:     bitb #20h
+        beq .k
+        lda #TR_INTV
+        bsr .hap
+.k:     andb #0Fh
+        beq .r
+        cmpb #10
+        bhi .r
+        lda #TR_KEY-1
+        pshs b
+        adda ,s+
+        bsr .hap
+.r:     puls d,x,pc
+.hap:   pshs b
+        ldb #5
+        mul
+        ldx #TRAPS
+        leax d,x
+        puls b
+        tst ,x
+        beq .h0
+        lda #1
+        sta 2,x
+        sta TRAPF
+.h0:    rts
 
 ; The IRQ (D2FCh): its causes are read away
 irqh:   lda IRQST
@@ -566,9 +613,11 @@ kjnum:  cmpb #21h
         ldb TMP5
         andb #0Fh
         bra .add
-.sym:   ldx #.blk-1             ; (0, 200h, 100h)[g - 1]
+.sym:   pshs x                  ; (0, 200h, 100h)[g - 1]
+        ldx #.blk-1
         ldb CNT1
         lda b,x
+        puls x
         ldb TMP5
         andb #07h
 .add:   pshs a                  ; + row * 20h + (j2 & 1Fh)

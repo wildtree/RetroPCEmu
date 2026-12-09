@@ -431,10 +431,13 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     初期値で始まります (ROM モードと DISK モードで別。86CFh で表から設定)
   * 変数と配列 (整数・単精度・倍精度・文字列)、演算子と関数、IF〜THEN〜ELSE・FOR〜NEXT・WHILE〜WEND・
     GOSUB・ON〜GOTO/GOSUB、DATA / READ、DEF FN、INPUT・LINE INPUT、PRINT USING、ON ERROR / RESUME、
-    PEEK / POKE・EXEC・DEF USR / USR、TIME$ / DATE$、INKEY$
+    PEEK / POKE・EXEC・DEF USR / USR、TIME$ / DATE$、INKEY$、MON (M・D・G・R など)、ON KEY・ON INTERVAL・
+    ON TIME$ の割り込み
   * 画面とグラフィック (表示サブシステム経由): CLS・LOCATE・COLOR・WIDTH・CONSOLE・KEY、PSET・PRESET・LINE・
     CONNECT・PAINT・SYMBOL・CIRCLE・POINT・GET@・PUT@ (機能は PSET・PRESET・OR・AND・XOR・NOT の語で指定。
-    GET@・PUT@ は文字、属性付きの文字 (@A)、ドット (G)、3 プレーン (@A … G) を配列とやりとり)
+    GET@・PUT@ は文字、属性付きの文字 (@A)、ドット (G)、3 プレーン (@A … G) を配列とやりとり)、
+    COLOR= (パレット)、PRINT@ (漢字 ROM の 16x16 をグラフィック座標に)。CIRCLE は比率を省くと 0.4495
+    (画面で丸く見える値)、開始・終了の角度で円弧、F で塗りつぶし
   * 音: BEEP・SOUND・PLAY (PSG)
   * カセット: SAVE・LOAD (バイナリとアスキー)・MERGE・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
     OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
@@ -443,9 +446,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   * ゲームが直接呼ぶ解析マニュアルのルーチン: マシン語のセーブ CE1Bh (番地をスタックに積んで JMP)、
     ロード CF77h (2F0h の LOADM フラグ・2F1h のオフセット・2EEh の即実行フラグ)、BFh のファイルのクローズ
     CE4Bh、全ファイルのクローズ CE81h など。デバイスは 2E6h、ファイル名は 2DDh〜2E5h から取ります
-  * 簡略にしているもの: カセットのファイルは同時に 1 つ、プリンタは無し、CIRCLE の
-    円弧と塗りつぶしは無視、PRINT USING の ^^^^ は簡略、パレットや画面ページの切り替えなど一部の命令は
-    何もしません。カセットの記録形式は公開されている FM-7 のテープ形式 (ブロック、ヘッダ、バイナリの
+  * 簡略にしているもの: カセットのファイルは同時に 1 つ、プリンタと RS-232C は無し。テープの LOAD は
+    飛ばしたファイルに「Skip :名前」、見つけたファイルに「Found:名前」と出します。カセットの記録形式は公開されている FM-7 のテープ形式 (ブロック、ヘッダ、バイナリの
     プログラムは保護フラグ FFh・UNLIST の行番号・メモリ上のテキスト) に合わせています。保護された (FEh) プログラムは
     読めません (Bad File Mode)。プログラムの中の数値は F-BASIC と同じ形で持ちます (FEh・型・値。整数は 01h と
     1 バイトか 02h と 2 バイト、単精度 04h・倍精度 08h はメモリ上と同じ形、GOTO・GOSUB・THEN・ELSE などの後の
@@ -470,10 +472,20 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   * ファイル番号 1〜 (答えたファイルの数まで。カセットも同じ) で OPEN "I"・"O"・"A"・"R" (と FOR INPUT / OUTPUT / APPEND AS)、PRINT #・INPUT #・
     LINE INPUT #・INPUT$・EOF・LOF・LOC、ランダムファイルの FIELD・LSET・RSET・GET・PUT、MKI$・MKS$・MKD$・
     CVI・CVS・CVD、セクタを直接読み書きする DSKI$・DSKO$ (FIELD #0 の領域で)
+  * システムディスクのユーティリティ (このエミュレータ用に書いたもの。`machines/roms/fm7/util/` と
+    `dfmcd.asm`・`mcopy.asm`): SYSDSK (フォーマットとシステムのコピー。物理フォーマットは DFMCD を 5000h に
+    読んで呼び、セクタは順番どおり)、VOLCOPY (ディスクのまるごとコピー。MCOPY を 2000h に読んで 2 トラック
+    ずつ。ドライブ 1 台ならそのたびにディスクの入れ替えを促す)、AUTOUTY (起動時に自動で RUN するプログラムの
+    指定)、PFDEF (起動時の PF キーの定義)。DFMCD と MCOPY の呼び方は文法書のとおり。AUTOUTY と PFDEF は
+    V3.0 の資料に形式が無いので独自で、トラック 0 セクタ 3 の 16〜23 バイトにプログラム名、31 バイト目が「P」なら
+    32 バイト目からの PF キーの定義を置きます
   * 簡略にしているもの: DSKI$ の値は空文字列
     (読んだデータは FIELD #0 の変数で見ます)。KILL の確認 (Are you sure) は直接モードのときだけです。
   * 起動セクタは F-BASIC ROM がこの互換 ROM (同じビルド) であることを確かめ、違えば ROM モードで起動します。
     ROM を作り直したときはシステムディスクも作り直してください。
+* 時計: FM-7 には無いものですが、FM-7-COMPAT には RP5C01 (FD60h〜FD61h) を付けています。F-BASIC 互換 ROM は
+  起動時にここから TIME$・DATE$ を取り (年は 2 桁)、TIME$= / DATE$= で書き戻します。時計が無ければ従来どおり
+  00:00:00 から数えます。
 * 漢字 ROM (`KANJI.ROM`、128KB) は東雲フォントの 16x16 から作ったもので、JIS 第 1 水準と非漢字を、システム仕様書の
   漢字 ROM コード表の並び (JIS コードとは違う 12 ビットの文字番号) で持ちます (`tools/make_fm7_roms.py`)。
 * データ置き場の `FM-7-COMPAT/ROM` に同じ名前の ROM (boot_bas.rom・boot_dos.rom・subsys_c.rom・fbasic30.rom・

@@ -88,12 +88,12 @@ install:
         blo .c
         lda #0FFh
         sta DIRK
-        ldx #pfdsk              ; DISK mode's PF keys
+        lbsr idsec              ; the system disk's settings
         jsr 86CFh
         ldx #mver-1
         lbsr strout1
 .dr:    ldx #mdrv               ; drives: 1-4
-        bsr ask
+        lbsr ask
         bcc .d1
         ldb #DEFDRV
 .d1:    tstb
@@ -104,7 +104,7 @@ install:
         decb
         stb MAXDRV
 .fl:    ldx #mfil               ; files: 0-15
-        bsr ask
+        lbsr ask
         bcc .f1
         ldb #DEFFIL
 .f1:    cmpb #15
@@ -133,6 +133,40 @@ install:
         stx MEMTOP
         stx USRTOP
         rts
+
+; The system disk's ID sector (drive 0, track 0, sector 3): X = the PF keys
+; (PFDEF's from byte 32 if byte 31 is "P", else DISK mode's), and AUTOUTY's
+; program (bytes 16-23, nothing if the first is not a letter or a digit) to
+; AUTORN. The layout is this disk BASIC's: byte 0 "S" on a system disk.
+idsec:  lda #10
+        sta DRCB
+        ldx #SYSBUF
+        stx DRCB+2
+        ldd #0003h
+        std DRCB+4
+        clr DRCB+6
+        clr DRCB+7
+        ldx #DRCB
+        jsr BDISK
+        bcs .no
+        lda SYSBUF+16
+        cmpa #'0'
+        blo .pf
+        cmpa #'z'
+        bhi .pf
+        ldx #SYSBUF+16
+        ldu #AUTORN
+        ldb #8
+.c:     lda ,x+
+        sta ,u+
+        decb
+        bne .c
+.pf:    ldx #SYSBUF+32
+        lda SYSBUF+31
+        cmpa #'P'
+        beq .r
+.no:    ldx #pfdsk
+.r:     rts
 
 ; The question X (0 at its end) through the screen editor: B = the number typed,
 ; FFh if it is not one; carry set if nothing was typed (or BREAK)

@@ -92,7 +92,13 @@ drawcell:
 ; VRAM address.
         org auto
 cdsp:   pshs d,x,y
-        stb DATR
+        tst GRMON               ; green only: any colour is green, on black
+        beq .c
+        bitb #07h
+        beq .c
+        andb #0F8h
+        orb #04h
+.c:     stb DATR
         ldb #8
         mul
         addd #FONT
@@ -106,7 +112,10 @@ cdsp:   pshs d,x,y
         lda #0FFh
 .k1:    sta DXM
         lda BCOL                ; background
-        anda DPL
+        tst GRMON
+        beq .bk
+        clra
+.bk:    anda DPL
         beq .k2
         lda #0FFh
 .k2:    sta DBASE
@@ -165,7 +174,7 @@ cdsp:   pshs d,x,y
         lsl DPL
         lda DPL
         cmpa #8
-        blo .plane
+        lblo .plane
         puls d
         puls u
         puls y
@@ -847,15 +856,35 @@ init:   ldx #SH_DAT
         deca
         cmpa TMP+5
         bgt .bad
+        ldb 6,x                 ; cleared, redrawn (another size) or kept
+        bne .ers
+        ldb #2
+        ldy NCOL
+        cmpy 1,x
+        beq .ers
+        clrb
+.ers:   pshs b
         ldd ,x
         std BCOL
         ldd 2,x
         std NLIN
+        lda FDSP                ; the PF keys go off: their lines cleared
+        pshs a
         ldd 4,x
         std NSCR
         lda 7,x
         sta GRMON
-        ldb 6,x
+        puls a
+        tsta
+        beq .nf
+        tst FDSP
+        bne .nf
+        lda NLIN
+        suba #2
+        lbsr clrline
+        inca
+        lbsr clrline
+.nf:    puls b
         lbra conset
 .bad:   lbsr condef
         lda #3Ch
@@ -871,7 +900,8 @@ condef: ldd #0050h              ; BC 0, NC 80
         std NSCR
         clr GRMON
         ldb #1
-; set the console up from BCOL..GRMON; B not 0: clear the screen
+; set the console up from BCOL..GRMON; B: 0 redraw the text, 1 clear the screen,
+; 2 leave the screen as it is
 conset: pshs b
         lda #8
         ldb NLIN
@@ -907,12 +937,14 @@ conset: pshs b
         puls b
         tstb
         beq .keep
+        cmpb #2
+        beq .cx
         lbsr clsall
         clr CX
         clr CY
         bra .pf
 .keep:  lbsr redraw
-        lda CX
+.cx:    lda CX
         cmpa NCOL
         blo .pf
         clr CX
@@ -1198,7 +1230,7 @@ pc2b:   tst EDMOD               ; an attribute, then its character
         inc EDMOD
         rts
 .c:     clr EDMOD
-        bra pcell
+        lbra pcell
 
 ; Send what XFFN gives (A, carry set at the end) to X (count at -1,X), at most B
 ; bytes; if there is more, S' is set and CONT gets the rest.

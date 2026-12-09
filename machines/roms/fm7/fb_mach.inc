@@ -126,7 +126,8 @@ scrin:  pshs a
         sta ,x+
         puls a
         sta ,x+
-        clr ,x
+        lda MONO                ; green only
+        sta ,x
         ldb #11
         lbsr subcmd
         clr COLPOS
@@ -135,9 +136,11 @@ scrin:  pshs a
         rts
 
 ; Clear the screen (DA8Bh)
-scrcls: lda #02h
+scrcls: clrb
+; ... B = which part (0 all, 1 the scroll area, 2 / 3 the page mode screens)
+scrclb: lda #02h
         sta SUBBUF+2
-        clr SUBBUF+3
+        stb SUBBUF+3
         lda BACKCOL
         sta SUBBUF+4
         ldb #5
@@ -245,11 +248,58 @@ pfrom:  fcb 5
         fcc "HARDC"
         fcb 0Dh
 
-; Not in this ROM: the palette (C80Ah), the memory page (EB77h), the clock
-; setting (E2E9h)
-palset:
+; Palette B (0-7) shows colour A (C80Ah)
+palset: pshs x
+        ldx #0FD38h
+        sta b,x
+        puls x,pc
+
+; Not in this ROM: the memory page (EB77h), the clock setting (E2E9h)
 mpage:
 clkset: rts
+
+; SCREEN [active planes][, [shown planes][, [page][, page]]]: bit 2 G, 1 R, 0 B
+; (FD37h: bits 6-4 the planes not shown, 2-0 those not written). The pages
+; (V3.3) are taken and left.
+s_screen:
+        lda SCRNMK
+        pshs a
+        lbsr chrgot
+        beq .go
+        cmpa #','
+        beq .d
+        lbsr frmbyt
+        cmpb #7
+        lbhi fcerr
+        comb
+        andb #07h
+        lda ,s
+        anda #70h
+        pshs b
+        ora ,s+
+        sta ,s
+.d:     lbsr nxtarg
+        bcs .p
+        cmpb #7
+        lbhi fcerr
+        comb
+        andb #07h
+        aslb
+        aslb
+        aslb
+        aslb
+        lda ,s
+        anda #07h
+        pshs b
+        ora ,s+
+        sta ,s
+.p:     lbsr nxtarg
+        lbsr nxtarg
+.go:    lbsr endchk
+        puls a
+        sta SCRNMK
+        sta 0FD37h
+        lbra nxtstt
 
 ; The clock (E350h): X = hours, minutes, seconds
 clkget: lda #3Eh
@@ -259,8 +309,14 @@ clkget: lda #3Eh
         ldx #SUBBUF+5
         rts
 
-; CLS
-s_cls:  lbsr scrcls
+; CLS [0 | 1 | 2 | 3]
+s_cls:  beq .z
+        lbsr frmbyt
+        cmpb #3
+        lbhi fcerr
+        bra .go
+.z:     clrb
+.go:    lbsr scrclb
         lbra nxtstt
 
 ; LOCATE x, y[, cursor]
@@ -289,24 +345,47 @@ s_locate:
 .c:     lbsr cnsctl
         lbra nxtstt
 
-; COLOR [foreground][, background]
+; COLOR [foreground][, [background][, graphics colour]] (8-15: reversed text; the
+; third, V3.3's, is taken and left alone) / COLOR = (palette, colour)
 s_color:
+        cmpa #TK_EQ
+        beq .pal
         cmpa #','
         beq .bk
         lbsr frmbyt
-        cmpb #7
+        cmpb #15
         lbhi fcerr
         stb FORECOL
         lda #1
         sta COLCHG
-        lbsr chrgot
-        lbeq nxtstt
-.bk:    ldb #','
+.bk:    lbsr nxtarg
+        bcs .g
+        cmpb #7
+        lbhi fcerr
+        stb BACKCOL
+.g:     lbsr nxtarg
+        bcs .e
+        cmpb #7
+        lbhi fcerr
+.e:     lbra nxtstt
+.pal:   lbsr chrget
+        ldb #'('
         lbsr synchr
         lbsr frmbyt
         cmpb #7
         lbhi fcerr
-        stb BACKCOL
+        pshs b
+        ldb #','
+        lbsr synchr
+        lbsr frmbyt
+        cmpb #7
+        lbhi fcerr
+        lda #')'
+        pshs b
+        tfr a,b
+        lbsr synchr
+        puls d                  ; A = the colour, B = the palette
+        lbsr palset
         lbra nxtstt
 
 ; CONSOLE [first line][, [lines][, [PF keys shown][, colour]]]
@@ -324,7 +403,10 @@ s_console:
         andb #1
         stb FKEYDSP
 .a3:    lbsr nxtarg
-        lbsr endchk
+        bcs .a4
+        andb #1
+        stb MONO
+.a4:    lbsr endchk
         lda LINES               ; the scroll area must fit
         tst FKEYDSP
         beq .f
@@ -370,8 +452,12 @@ s_width:
         lbsr scrin
         lbra nxtstt
 
-; KEY n, string: PF key n
-s_key:  lbsr frmbyt
+; KEY n, string: PF key n / KEY(n) ON | OFF | STOP / KEY LIST
+s_key:  cmpa #'('
+        lbeq keytrp
+        cmpa #TK_LIST
+        lbeq keylst
+        lbsr frmbyt
         cmpb #1
         lblo fcerr
         cmpb #10
@@ -401,21 +487,42 @@ s_key:  lbsr frmbyt
 
 ; ---------------------------------------------------------------- graphics
         org auto
-; PSET (x, y)[, colour[, function]] / PRESET (x, y)[, colour]
+; PSET (x, y[, [colour][, function]]) / PRESET (x, y[, colour]) (the manual's
+; form; the colour and function may also follow the ")")
 s_pset: clrb
         bra pset0
 s_preset:
         ldb #1
 pset0:  stb LBUF+9
-        lbsr getxy
         lda FORECOL
         sta LBUF+8
+        ldb #'('
+        lbsr synchr
+        lbsr frmint
+        std GX
+        ldb #','
+        lbsr synchr
+        lbsr frmint
+        std GY
+        bsr .cf
+        ldb #')'
+        lbsr synchr
+        bsr .cf
+        bra .go
+.cf:    bsr .cm                 ; [, [colour][, function]] (up to a ")")
         lbsr nxtarg
         bcs .f
         stb LBUF+8
-.f:     lbsr fnarg
-        bcs .go
+.f:     bsr .cm
+        lbsr fnarg
+        bcs .r
         stb LBUF+9
+.r:     rts
+.cm:    lbsr chrgot             ; return from .cf unless at a ","
+        cmpa #','
+        beq .r
+        leas 2,s
+        rts
 .go:    ldd GX
         std LBUF+4
         std LINEX
@@ -468,6 +575,7 @@ s_line: cmpa #TK_FUNC
         sta LBUF+3
         clr LBUF+4
         clr LBUF+13
+        clr LBUF+14             ; 1: a character's lines
         lbsr chrgot
         beq .go
         ldb #','
@@ -482,9 +590,25 @@ s_line: cmpa #TK_FUNC
         incb
         cmpb #6
         blo .fl
-        lbsr frmbyt
+        lbsr frmevl             ; or a string: lines of its character
+        lda FAC1T
+        cmpa #3
+        beq .chr
+        lbsr frcint
+        tsta
+        lbne fcerr
         stb LBUF+3
         bra .b
+.chr:   lbsr frestr
+        ldb #' '
+        tsta
+        beq .ch1
+        ldb ,x
+.ch1:   stb LBUF+4
+        inc LBUF+14
+        lbsr nxtarg             ; [, [colour][, B | BF]]
+        bcs .b
+        stb LBUF+3
 .fn:    stb LBUF+4
         lbsr chrget
 .c:     lbsr nxtarg             ; the colour
@@ -506,7 +630,10 @@ s_line: cmpa #TK_FUNC
         lbsr chrget
 .go:    lbsr endchk
         lda #15h
-        sta LBUF+2
+        tst LBUF+14
+        beq .g2                 ; CLINE: the same block, character positions
+        lda #20h
+.g2:    sta LBUF+2
         ldb #14
         lbsr gcmd
         lbra nxtstt
@@ -646,12 +773,18 @@ s_symbol:
         lbsr gcmd
 .r:     lbra nxtstt
 
-; CIRCLE (x, y), r[, colour[, ratio[, start[, end[, F | N[, function]]]]]]
-; (start, end and F / N are read but not drawn: a whole ellipse)
-; WRK: +0 x, +2 y, +4 d, +6 r, +8 colour, +9 points waiting, +10 the x scale,
-; +12 the y scale (8.8; 256: none), +14 the function
+; CIRCLE[@] (x, y), r[, [colour][, [ratio][, [start][, [end][, [F | N][, function]]]]]]
+; The ratio is the height over the width (0.4495 looks round on the screen); start
+; and end are parts of a turn (0 right, 0.25 down, 0.5 left, 0.75 up; the same:
+; a whole turn), drawn in 1/4096 steps as short lines (CHAIN); F fills it (the
+; part of the turn with the centre). WRK: +0 / +2 the radii, +4 the angle, +6 r, +8 colour,
+; +10 / +12 the x / y scale (8.8), +14 the function, +15 F. FT5: +0 the start,
+; +2 how far is left, +4 the step.
 s_circle:
-        lbsr getxy
+        cmpa #'@'               ; (CIRCLE@ is the same)
+        bne .a
+        lbsr chrget
+.a:     lbsr getxy
         ldb #','
         lbsr synchr
         lbsr frmint
@@ -661,9 +794,15 @@ s_circle:
         lda FORECOL
         sta WRK+8
         clr WRK+14
+        clr WRK+15
         ldd #256
         std WRK+10
+        ldd #115                ; 0.4495: round on the screen
         std WRK+12
+        clra
+        clrb
+        std FT5                 ; start and end: a whole turn
+        std FT5+2
         lbsr nxtarg
         bcs .r
         stb WRK+8
@@ -694,6 +833,8 @@ s_circle:
 .k:     cmpd #256
         bhi .gt
         std WRK+12              ; flatter: y scaled
+        ldd #256
+        std WRK+10
         bra .skip
 .gt:    std TMP2                ; taller: x scaled by 256 / ratio
         ldd #0FFFFh
@@ -701,9 +842,15 @@ s_circle:
         lbsr udiv16
         ldd TMP1
         std WRK+10
-.skip:  lbsr nxtarg             ; the start and the end
-        lbsr nxtarg
-        lbsr chrgot             ; F or N
+        ldd #256
+        std WRK+12
+.skip:  lbsr cang               ; the start and the end
+        bcs .s2
+        std FT5
+.s2:    lbsr cang
+        bcs .s3
+        std FT5+2
+.s3:    lbsr chrgot             ; F or N
         beq .go
         cmpa #','
         lbne snerr
@@ -712,89 +859,454 @@ s_circle:
         cmpa #','
         beq .fn
         lbsr upcase
-        cmpa #'F'
-        beq .fn1
         cmpa #'N'
+        beq .fn1
+        cmpa #'F'
         lbne snerr
+        inc WRK+15
 .fn1:   lbsr chrget
 .fn:    lbsr fnarg              ; the function
         bcs .go
         stb WRK+14
-.go:    clr WRK+9
-        clra
-        clrb
-        std WRK                 ; x = 0, y = r, d = 1 - r
-        ldd WRK+6
-        std WRK+2
-        ldd #1
-        subd WRK+6
-        std WRK+4
-.lp:    ldd WRK
-        cmpd WRK+2
-        bgt .end
-        ldd WRK
-        ldx WRK+2
-        bsr plot4
-        ldd WRK                 ; (at 45 degrees they are the same points)
-        cmpd WRK+2
-        beq .np
-        ldd WRK+2
-        ldx WRK
-        bsr plot4
-.np:    ldd WRK+4
-        bpl .dp
-        ldd WRK                 ; d += 2x + 3
-        lslb
-        rola
-        addd #3
-        addd WRK+4
-        std WRK+4
-        bra .nx
-.dp:    ldd WRK                 ; d += 2(x - y) + 5, y - 1
-        subd WRK+2
-        lslb
-        rola
-        addd #5
-        addd WRK+4
-        std WRK+4
-        ldd WRK+2
-        subd #1
-        std WRK+2
-.nx:    ldd WRK
-        addd #1
+.go:    lbsr endchk
+        ldd WRK+6               ; the radii
+        ldx WRK+10
+        lbsr scal
         std WRK
-        bra .lp
-.end:   lbsr ptflush
+        ldd WRK+6
+        ldx WRK+12
+        lbsr scal
+        std WRK+2
+        cmpd WRK                ; the step: the larger radius
+        bhs .m
+        ldd WRK
+.m:     std TMP2
+        ldx #128
+        ldd TMP2
+        beq .st
+        ldd #652                ; about a dot of the edge (two past 64)
+        ldx TMP2
+        cmpx #64
+        bls .k1
+        ldd #1304
+.k1:    std TMP1
+        lbsr udiv16
+        ldx TMP1
+        bne .k3
+        ldx #1
+.k3:    cmpx #128
+        bls .st
+        ldx #128
+.st:    stx FT5+4
+        ldd FT5+2               ; how far: end - start (a whole turn if 0)
+        subd FT5
+        anda #0Fh
+        bne .ln
+        tstb
+        bne .ln
+        ldd #4096
+.ln:    std FT5+2
+        tst WRK+15
+        beq .ol
+        lbsr cfill              ; F: filled
+        lbra nxtstt
+.ol:    ldd FT5
+        std WRK+4               ; the angle
+        lda WRK+8               ; CHAIN: colour, function (each dot once; a
+        sta LBUF+3              ; whole turn ends on its first)
+        lda WRK+14
+        ora #80h
+        ldx FT5+2
+        cmpx #4096
+        bne .o1
+        ora #40h
+.o1:    sta LBUF+4
+        clr LBUF+5
+.pt:    lbsr cpt0
+        lbsr cadd
+        ldd FT5+2               ; on by the step, the last one at the end
+        beq .end
+        cmpd FT5+4
+        bhs .a2
+        std FT5+4
+.a2:    ldd FT5+2
+        subd FT5+4
+        std FT5+2
+        ldd WRK+4
+        addd FT5+4
+        anda #0Fh
+        std WRK+4
+        bra .pt
+.end:   lbsr cflush
         lbra nxtstt
 
-; The four points (GX +- D, GY +- X), scaled; each once (XOR)
-plot4:  pshs x
-        ldx WRK+10
-        bsr scal
-        std TMP3
-        puls d
-        ldx WRK+12
-        bsr scal
-        std TMP4
-        ldd GY
-        addd TMP4
-        bsr .two
-        ldd TMP4
+; Fill: in pieces of half a turn at most (each one convex), the outline of
+; each (the centre, the points of the edge, the centre) walked into a table of
+; each screen line's leftmost and rightmost dot (at ARYEND), then a line of
+; dots sent for each. FBUF: +0 the table, +2 the piece's start, +4 how far is
+; left, +6 how far is left of the piece, +8 the screen line
+cfill:  ldd ARYEND
+        std FBUF
+        addd #800
+        lbsr chkmem
+        ldd FT5
+        std FBUF+2
+        ldd FT5+2
+        std FBUF+4
+.pc:    ldd FBUF+4
         beq .r
+        cmpd #2048
+        bls .1
+        ldd #2048
+.1:     std FBUF+6
+        ldd FBUF+4
+        subd FBUF+6
+        std FBUF+4
+        ldx FBUF                ; none on any line yet
+        ldb #200
+.i:     ldu #7FFFh
+        stu ,x++
+        ldu #8000h
+        stu ,x++
+        decb
+        bne .i
+        ldd GX
+        std FT1
         ldd GY
-        subd TMP4
-.two:   tfr d,x                 ; (GX +- TMP3, X)
-        ldd GX
-        addd TMP3
-        pshs x
-        bsr ptadd
-        puls x
-        ldd TMP3
-        beq .r
-        ldd GX
-        subd TMP3
-        bra ptadd
+        std FT1+2
+        ldd FBUF+2
+        std WRK+4
+        lbsr cpt0               ; the centre to the first point
+        lbsr cwalk
+.a:     ldd FBUF+6              ; the points on
+        beq .c
+        cmpd FT5+4
+        bls .2
+        ldd FT5+4
+.2:     pshs d
+        ldd FBUF+6
+        subd ,s
+        std FBUF+6
+        ldd WRK+4
+        addd ,s++
+        anda #0Fh
+        std WRK+4
+        lbsr cpt0
+        bsr cwalk
+        bra .a
+.c:     ldd WRK+4               ; (the next piece from here)
+        std FBUF+2
+        ldd GX                  ; back to the centre
+        ldx GY
+        bsr cwalk
+        bsr cspan
+        bra .pc
 .r:     rts
+
+; Send the table's lines (LINE, filled box, a line high)
+cspan:  clr FBUF+8
+        clr FBUF+9
+.l:     ldd FBUF+8
+        lslb
+        rola
+        lslb
+        rola
+        addd FBUF
+        tfr d,x
+        ldd ,x
+        cmpd 2,x
+        bgt .n
+        std LBUF+5
+        ldd 2,x
+        std LBUF+9
+        ldd FBUF+8
+        std LBUF+7
+        std LBUF+11
+        lda WRK+8
+        sta LBUF+3
+        lda WRK+14
+        sta LBUF+4
+        lda #2
+        sta LBUF+13
+        lda #15h
+        sta LBUF+2
+        ldb #14
+        lbsr gcmd
+.n:     inc FBUF+9
+        lda FBUF+9
+        cmpa #200
+        blo .l
+        rts
+
+; Walk from (FT1, FT1+2) to (D, X) as a line is drawn, widening each screen
+; line's entry. FT1: +0 / +2 the dot, +4 / +6 the end; FT2: +0 dx, +2 dy,
+; +4 the error, +6 / +7 the steps
+cwalk:  std FT1+4
+        stx FT1+6
+        ldd #0101h
+        std FT2+6
+        ldd FT1+4
+        subd FT1
+        bpl .x1
+        neg FT2+6
+        coma
+        comb
+        addd #1
+.x1:    std FT2
+        ldd FT1+6
+        subd FT1+2
+        bpl .y1
+        neg FT2+7
+        coma
+        comb
+        addd #1
+.y1:    std FT2+2
+        ldd FT2
+        subd FT2+2
+        std FT2+4
+.l:     ldd FT1+2               ; the dot into its line's entry
+        cmpd #200
+        bhs .s0
+        lslb
+        rola
+        lslb
+        rola
+        addd FBUF
+        tfr d,x
+        ldd FT1
+        cmpd ,x
+        bge .m1
+        std ,x
+.m1:    cmpd 2,x
+        ble .s0
+        std 2,x
+.s0:    ldd FT1
+        cmpd FT1+4
+        bne .s
+        ldd FT1+2
+        cmpd FT1+6
+        beq .r
+.s:     ldd FT2+4
+        lslb
+        rola
+        pshs d                  ; e2
+        addd FT2+2
+        ble .nx
+        ldd FT2+4
+        subd FT2+2
+        std FT2+4
+        ldb FT2+6
+        sex
+        addd FT1
+        std FT1
+.nx:    puls d
+        cmpd FT2
+        bge .l
+        ldd FT2+4
+        addd FT2
+        std FT2+4
+        ldb FT2+7
+        sex
+        addd FT1+2
+        std FT1+2
+        bra .l
+.r:     rts
+
+; "," and a part of a turn (0-1) -> D in 1/4096; carry set if left out
+cang:   lbsr chrgot
+        beq .no
+        cmpa #','
+        lbne snerr
+        lbsr chrget
+        beq .no
+        cmpa #','
+        beq .no
+        lbsr frmnum
+        lda #4
+        lbsr fcvt
+        tst FAC1+8
+        lbmi fcerr
+        lda FAC1
+        beq .z
+        adda #12
+        sta FAC1
+.z:     lbsr frcint
+        cmpd #4096
+        lbhi fcerr
+        anda #0Fh
+        andcc #0FEh
+        rts
+.no:    orcc #01h
+        rts
+
+; The point of the ellipse at the angle WRK+4 -> (D, X)
+cpt0:   ldd WRK+4
+        addd #1024              ; cos t = sin(t + 1/4 turn)
+        lbsr csin
+        pshs cc
+        ldx WRK
+        lbsr umulh
+        puls cc
+        bcc .p
+        coma
+        comb
+        addd #1
+.p:     addd GX
+        pshs d
+        ldd WRK+4
+        bsr csin
+        pshs cc
+        ldx WRK+2
+        lbsr umulh
+        puls cc
+        bcc .q
+        coma
+        comb
+        addd #1
+.q:     addd GY
+        tfr d,x
+        puls d,pc
+
+; The point (D, X) to the CHAIN at LBUF; a full one is sent, its last point
+; starting the next
+cadd:   pshs d,x
+        lda LBUF+5
+        cmpa #30
+        blo .s
+        bsr cflush
+        lda LBUF+4              ; (the next goes on from its last dot)
+        ora #40h
+        sta LBUF+4
+        ldd LBUF+6+116
+        std LBUF+6
+        ldd LBUF+6+118
+        std LBUF+8
+        lda #1
+        sta LBUF+5
+.s:     ldb LBUF+5
+        lda #4
+        mul
+        ldx #LBUF+6
+        abx
+        puls d
+        std ,x
+        puls d
+        std 2,x
+        inc LBUF+5
+        rts
+; Draw the CHAIN at LBUF (2 points or more)
+cflush: lda LBUF+5
+        cmpa #2
+        blo .r
+        lda #16h
+        sta LBUF+2
+        ldb LBUF+5
+        lda #4
+        mul
+        addb #6
+        lbra gcmd
+.r:     rts
+
+; D = |sin| of the angle D (1/4096 of a turn) x 65535; carry set if negative
+csin:   anda #0Fh
+        sta FT4+7               ; bit 3: the lower half, bit 2: falling
+        anda #03h
+        std FT4+4
+        lda FT4+7
+        bita #04h
+        beq .u
+        ldd #1024
+        subd FT4+4
+        std FT4+4
+.u:     ldb FT4+5               ; 1/16 of the way to the next in the table
+        andb #0Fh
+        stb FT4+6
+        ldd FT4+4
+        lsra
+        rorb
+        lsra
+        rorb
+        lsra
+        rorb
+        lsra
+        rorb
+        aslb
+        ldx #sintab
+        abx
+        ldd ,x
+        tst FT4+6
+        beq .s
+        ldd 2,x                 ; + (next - this) * f / 16
+        subd ,x
+        pshs a
+        lda FT4+6
+        mul
+        std FT4+4
+        puls b
+        lda FT4+6
+        mul
+        tfr b,a
+        clrb
+        addd FT4+4
+        lsra
+        rorb
+        lsra
+        rorb
+        lsra
+        rorb
+        lsra
+        rorb
+        addd ,x
+.s:     pshs d
+        lda FT4+7
+        lsra
+        lsra
+        lsra
+        lsra
+        puls d,pc
+
+; D * X / 65536, rounded (unsigned)
+umulh:  pshs d,x
+        lda 1,s
+        ldb 3,s
+        mul
+        std FT3+2
+        lda ,s
+        ldb 2,s
+        mul
+        std FT3
+        lda 1,s
+        ldb 2,s
+        mul
+        addd FT3+1
+        std FT3+1
+        bcc .1
+        inc FT3
+.1:     lda ,s
+        ldb 3,s
+        mul
+        addd FT3+1
+        std FT3+1
+        bcc .2
+        inc FT3
+.2:     ldd FT3
+        tst FT3+2
+        bpl .r
+        addd #1
+.r:     leas 4,s
+        rts
+
+; sin of 0 to 1/4 turn in 64 steps, x 65535
+sintab:
+        fdb 00000h, 00648h, 00C90h, 012D5h, 01918h, 01F56h, 02590h, 02BC4h
+        fdb 031F1h, 03817h, 03E34h, 04447h, 04A50h, 0504Dh, 0563Eh, 05C22h
+        fdb 061F7h, 067BDh, 06D74h, 07319h, 078ADh, 07E2Eh, 0839Ch, 088F5h
+        fdb 08E39h, 09368h, 0987Fh, 09D7Fh, 0A267h, 0A736h, 0ABEBh, 0B085h
+        fdb 0B504h, 0B968h, 0BDAEh, 0C1D8h, 0C5E3h, 0C9D0h, 0CD9Eh, 0D14Ch
+        fdb 0D4DAh, 0D847h, 0DB93h, 0DEBDh, 0E1C5h, 0E4A9h, 0E76Bh, 0EA09h
+        fdb 0EC82h, 0EED8h, 0F108h, 0F313h, 0F4F9h, 0F6B9h, 0F853h, 0F9C7h
+        fdb 0FB14h, 0FC3Ah, 0FD3Ah, 0FE12h, 0FEC3h, 0FF4Dh, 0FFB0h, 0FFEBh
+        fdb 0FFFFh
 
 ; D * X / 256 (X < 256; else D)
 scal:   cmpx #256
@@ -811,38 +1323,6 @@ scal:   cmpx #256
         adca #0
         leas 4,s
 .r:     rts
-
-; The point (D, X) to the POINT command at LBUF (sent at 20)
-ptadd:  pshs d,x
-        ldb WRK+9
-        lda #6
-        mul
-        ldu #LBUF+4
-        leau d,u
-        puls d,x
-        std ,u
-        stx 2,u
-        lda WRK+8
-        sta 4,u
-        lda WRK+14
-        sta 5,u
-        inc WRK+9
-        lda WRK+9
-        cmpa #20
-        blo ptret
-; Send the points waiting
-ptflush:
-        ldb WRK+9
-        beq ptret
-        stb LBUF+3
-        lda #17h
-        sta LBUF+2
-        lda #6
-        mul
-        addb #4
-        lbsr gcmd
-        clr WRK+9
-ptret:  rts
 
 ; POINT(x, y): the dot's colour (-1 off the screen), read through the sub
 ; system's TEST command (copies of the three planes' bytes to its shared RAM)
@@ -1310,7 +1790,8 @@ mmllen: lbsr mmlnum
 
 ; ---------------------------------------------------------------- devices
         org auto
-; No printer in this ROM: LPT0 is not available
+; No printer (and no RS-232C) here: LPT0, LLIST, LPRINT, HARDC and TERM are
+; Device Unavailable
 lpopen: ldb #60                 ; D9A7h: Device Unavailable
         lbra error
 lpout1:                         ; D617h
@@ -1875,10 +2356,12 @@ fsrch:  tst FILEMOD
         ldb #8
 .c:     lda ,x+
         cmpa ,u+
-        bne .l
+        bne .sk
         decb
         bne .c
 .f:     lbsr motrof
+        ldx #.fm                ; "Found:name"
+        bsr .msg
         ldx #CASBUF
         ldu #CASHDR
         ldb #20
@@ -1896,6 +2379,17 @@ fsrch:  tst FILEMOD
         lda #1
         sta FILEMOD
         rts
+.sk:    ldx #.sm                ; "Skip :name", and on
+        bsr .msg
+        bra .l
+.msg:   ldb #6
+        lbsr strout2
+        ldx #CASBUF
+        ldb #8
+        lbsr strout2
+        lbra crdo
+.fm:    fcc "Found:"
+.sm:    fcc "Skip :"
 
 ; The next block of the file being read
 crnext: lbsr motron
@@ -2887,3 +3381,503 @@ dload:  lda FDEV
         tst RFLAG
         lbne runprg
         lbra ready
+
+; ---------------------------------------------------------------- MON
+        org auto
+; MON: the machine code monitor. "*" asks for M [address] (change the memory),
+; D [address] (64 bytes), G [address] (run it; its RTS comes back here), R (the
+; registers, changed as with M). BREAK, CTRL-C or CTRL-X goes back to BASIC.
+mon:    lbsr endchk
+        pshs u,y,x,dp,b,a,cc    ; the registers to start with
+        ldx #MREG
+        ldb #10
+.c:     lda ,s+
+        sta ,x+
+        decb
+        bne .c
+        ldd #mon
+        std ,x
+mloop:  lbsr crdo2
+        ldx #.ast
+        ldb #1
+        bsr mgetl
+.sp:    lda ,x+
+        beq mloop
+        cmpa #' '
+        beq .sp
+        anda #0DFh
+        cmpa #'M'
+        lbeq mmod
+        cmpa #'D'
+        lbeq mdump
+        cmpa #'G'
+        lbeq mgo
+        cmpa #'R'
+        lbeq mreg
+        bra mloop
+.ast:   fcc "*"
+
+; A line after the prompt at X (B bytes) -> X = LBUF; BREAK and the like end MON
+mgetl:  pshs b
+        lbsr getln
+        cmpa #1
+        lbeq ready
+        lbsr getdrop
+        ldx #LBUF
+        puls b                  ; the line has the prompt in front
+.sk:    tst ,x
+        beq .k
+        leax 1,x
+        decb
+        bne .sk
+.k:     pshs x
+.c:     lda ,x+
+        beq .r
+        cmpa #03h
+        lbeq ready
+        cmpa #18h
+        lbeq ready
+        bra .c
+.r:     puls x,pc
+
+; Up to 4 hex digits at X (spaces first) -> D, X after them; carry set if none
+mhex:   clra
+        clrb
+        pshs d
+        pshs a                  ; the digits
+.sp:    lda ,x
+        cmpa #' '
+        bne .l
+        leax 1,x
+        bra .sp
+.l:     lda ,x
+        cmpa #'a'
+        blo .u
+        suba #20h
+.u:     suba #'0'
+        bcs .e
+        cmpa #9
+        bls .d
+        suba #7
+        cmpa #10
+        blo .e
+        cmpa #15
+        bhi .e
+.d:     pshs a
+        ldd 2,s
+        aslb
+        rola
+        aslb
+        rola
+        aslb
+        rola
+        aslb
+        rola
+        orb ,s+
+        std 1,s
+        inc ,s
+        leax 1,x
+        bra .l
+.e:     puls a
+        tsta
+        puls d
+        bne .ok
+        orcc #01h
+        rts
+.ok:    andcc #0FEh
+        rts
+
+; M [address]: "aaaa dd-" and the new value, RETURN keeps it, else back to "*"
+mmod:   bsr mhex
+        bcs .l
+        std MADR
+.l:     ldu #FBUF
+        ldd MADR
+        lbsr mh4u
+        lda #' '
+        sta ,u+
+        lda [MADR]
+        lbsr mh2u
+        bsr mprm
+        lda ,x
+        beq .n
+        bsr mhex
+        lbcs mloop
+        stb [MADR]
+.n:     ldx MADR
+        leax 1,x
+        stx MADR
+        bra .l
+
+; "-" at U, then the line after the prompt at FBUF
+mprm:   lda #'-'
+        sta ,u+
+        tfr u,d
+        subd #FBUF
+        ldx #FBUF
+        lbra mgetl
+
+; R: CC A B DP X Y U PC in turn, each as with M
+mreg:   clr MRI
+.l:     ldb MRI
+        cmpb #8
+        lbhs mloop
+        ldx #.tab
+        lslb
+        lslb
+        abx
+        ldu #FBUF
+        ldd ,x
+        std ,u++
+        lda #' '
+        sta ,u+
+        ldy #MREG
+        ldb 3,x
+        leay b,y
+        sty MRP
+        lda 2,x
+        sta MRS
+        lda ,y
+        bsr mh2u
+        dec MRS
+        beq .p
+        lda 1,y
+        bsr mh2u
+.p:     bsr mprm
+        lda ,x
+        beq .n
+        lbsr mhex
+        lbcs mloop
+        ldy MRP
+        tst MRS
+        beq .b
+        std ,y
+        bra .n
+.b:     stb ,y
+.n:     inc MRI
+        bra .l
+.tab:   fcc "CC"
+        fcb 1,0
+        fcc "A "
+        fcb 1,1
+        fcc "B "
+        fcb 1,2
+        fcc "DP"
+        fcb 1,3
+        fcc "X "
+        fcb 2,4
+        fcc "Y "
+        fcb 2,6
+        fcc "U "
+        fcb 2,8
+        fcc "PC"
+        fcb 2,10
+
+; D at U as 4 hex digits / A as 2
+mh4u:   pshs b
+        bsr mh2u
+        puls a
+mh2u:   pshs a
+        lsra
+        lsra
+        lsra
+        lsra
+        bsr .n
+        puls a
+        anda #0Fh
+.n:     adda #'0'
+        cmpa #'9'
+        bls .s
+        adda #7
+.s:     sta ,u+
+        rts
+
+; D [address]: 8 lines of 8 bytes
+mdump:  lbsr mhex
+        bcs .k
+        std MDADR
+.k:     lda #8
+        sta MRI
+.l:     ldu #FBUF
+        ldd MDADR
+        bsr mh4u
+        ldx MDADR
+        ldb #8
+.b:     lda #' '
+        sta ,u+
+        lda ,x+
+        bsr mh2u
+        decb
+        bne .b
+        stx MDADR
+        clr ,u
+        ldx #FBUF
+        lbsr strout0
+        lbsr crdo
+        dec MRI
+        bne .l
+        lbra mloop
+
+; G [address]: the registers loaded, to PC; an RTS comes back with them
+mgo:    lbsr mhex
+        bcs .r
+        std MREG+10
+.r:     ldx #mret
+        pshs x
+        ldd MREG+10
+        pshs d
+        ldd MREG+8
+        pshs d
+        ldd MREG+6
+        pshs d
+        ldd MREG+4
+        pshs d
+        lda MREG+3
+        pshs a
+        ldd MREG+1
+        pshs d
+        lda MREG
+        ora #80h                ; (all of them)
+        pshs a
+        rti
+mret:   pshs u,y,x,dp,b,a,cc
+        ldx #MREG
+        ldb #10
+.c:     lda ,s+
+        sta ,x+
+        decb
+        bne .c
+        clra
+        tfr a,dp
+        lbra mloop
+
+; ---------------------------------------------------------------- the clock
+        org auto
+; FM-7-COMPAT has a clock (an RP5C01 at FD60h/FD61h: not on a real FM-7, where
+; DATE$ and TIME$ start at 0). Carry set if there is none; block 0 selected.
+rtcchk: pshs d
+        ldd #0D08h              ; MODE: block 0 (the time), the timer on
+        sta RTCA
+        stb RTCD
+        lda RTCD                ; read back: F8h (not 00h / FFh from nothing)
+        cmpa #0F8h
+        bne .no
+        andcc #0FEh
+        puls d,pc
+.no:    orcc #01h
+        puls d,pc
+
+; Register B -> A (0-15)
+rtcrd:  stb RTCA
+        lda RTCD
+        anda #0Fh
+        rts
+
+; The date (02FAh) from the clock
+rtcdat: pshs d,x,u
+        bsr rtcchk
+        bcs .r
+        ldu #02FAh
+        ldx #rtcdr
+        ldb #6
+.d:     pshs b
+        ldb ,x+
+        bsr rtcrd
+        sta ,u+
+        puls b
+        decb
+        bne .d
+        ldb #80                 ; its year counts from 1980
+        bsr rtcyr
+.r:     puls d,x,u,pc
+
+; The year at 02FAh (two digits) + B, kept below 100
+rtcyr:  lda 02FAh
+        pshs b
+        ldb #10
+        mul
+        addb 02FBh
+        addb ,s+
+        cmpb #100
+        blo .s
+        subb #100
+.s:     lda #0FFh
+.dv:    inca
+        subb #10
+        bcc .dv
+        addb #10
+        sta 02FAh
+        stb 02FBh
+        rts
+
+; The date and the sub system's clock from the clock (at the start)
+rtcget: bsr rtcdat
+        bsr rtcchk
+        bcs .r
+        ldx #rtctr
+        ldu #SUBBUF+5
+        ldb #3
+.t:     pshs b
+        ldb ,x+                 ; tens
+        bsr rtcrd
+        ldb #10
+        mul
+        pshs b
+        ldb ,x+                 ; units
+        bsr rtcrd
+        adda ,s+
+        sta ,u+
+        puls b
+        decb
+        bne .t
+        clr ,u
+        ldd #3D02h              ; SETIME: T1
+        std SUBBUF+2
+        ldb #9
+        lbsr subcmd
+.r:     rts
+
+; The time at SUBBUF+5 (h, m, s) to the clock
+rtcpt:  lbsr rtcchk
+        bcs .r
+        ldx #rtctr
+        ldu #SUBBUF+5
+        ldb #3
+.t:     pshs b
+        lda ,u+
+        ldb #0FFh               ; A / 10
+.dv:    incb
+        suba #10
+        bcc .dv
+        adda #10
+        pshs a
+        lda ,x+
+        sta RTCA
+        stb RTCD
+        puls b
+        lda ,x+
+        sta RTCA
+        stb RTCD
+        puls b
+        decb
+        bne .t
+.r:     rts
+
+; The date (02FAh) to the clock
+rtcpd:  lbsr rtcchk
+        bcs .r
+        ldb #20                 ; (the year from 1980)
+        lbsr rtcyr
+        ldx #rtcdr
+        ldu #02FAh
+        ldb #6
+.d:     lda ,x+
+        sta RTCA
+        lda ,u+
+        sta RTCD
+        decb
+        bne .d
+        ldb #80
+        lbsr rtcyr
+.r:     rts
+
+rtcdr:  fcb 0Ch, 0Bh, 0Ah, 09h, 08h, 07h        ; year, month, day (tens, units)
+rtctr:  fcb 05h, 04h, 03h, 02h, 01h, 00h        ; hour, minute, second
+
+; ---------------------------------------------------------------- kanji
+        org auto
+; PRINT@ [(x, y),] kanji code[{, | ;}[kanji code]]...: the kanji (JIS codes)
+; from the kanji ROM, 16 x 16 dots each at the graphic position (x, y) on, in
+; the foreground colour, 40 to a line. Without "," or ";" at the end the next
+; PRINT@ starts at the left of the next line.
+prkanj: lbsr chrget
+        cmpa #'('
+        bne .l
+        lbsr getxy
+        ldd GX
+        std KJX
+        ldd GY
+        std KJY
+        ldb #','
+        lbsr synchr
+.l:     lbsr frmint
+        bsr kjput
+        lbsr chrgot
+        beq .nl
+        cmpa #','
+        beq .s
+        cmpa #';'
+        lbne snerr
+.s:     lbsr chrget
+        bne .l
+        lbra nxtstt
+.nl:    clra
+        clrb
+        std KJX
+        ldd KJY
+        addd #16
+        std KJY
+        lbra nxtstt
+
+; The kanji D at (KJX, KJY): its cell cleared to the background, then its dots
+kjput:  std FBUF+4
+        ldd KJX                 ; past the right edge: the next line
+        cmpd #624
+        ble .x
+        clra
+        clrb
+        std KJX
+        ldd KJY
+        addd #16
+        std KJY
+.x:     lda #15h                ; LINE, a filled box: the background
+        sta LBUF+2
+        lda BACKCOL
+        sta LBUF+3
+        clr LBUF+4
+        bsr kjbox
+        lda #2
+        sta LBUF+13
+        ldb #14
+        lbsr gcmd
+        ldd #LBUF+14            ; the pattern (KANJIR) as PGBLK1's data
+        std FBUF+2
+        pshs y
+        ldx #FBUF
+        lbsr bikanj
+        puls y
+        lda #1Ch                ; PGBLK1: the dots
+        sta LBUF+2
+        bsr kjbox
+        lda FORECOL
+        sta LBUF+11
+        clr LBUF+12
+        lda #32
+        sta LBUF+13
+        ldb #46
+        lbsr gcmd
+        ldd KJX
+        addd #16
+        std KJX
+        rts
+; The cell to LBUF+5 (LINE) and LBUF+3 (PGBLK1): LBUF+3 / +4 kept for LINE
+kjbox:  ldd KJX
+        std LBUF+5
+        addd #15
+        std LBUF+9
+        ldd KJY
+        std LBUF+7
+        addd #15
+        std LBUF+11
+        lda LBUF+2
+        cmpa #15h
+        beq .r
+        ldd LBUF+5
+        std LBUF+3
+        ldd LBUF+7
+        std LBUF+5
+        ldd LBUF+9
+        std LBUF+7
+        ldd LBUF+11
+        std LBUF+9
+.r:     rts
