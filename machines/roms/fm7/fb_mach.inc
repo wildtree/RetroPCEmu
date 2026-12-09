@@ -609,6 +609,7 @@ s_line: cmpa #TK_FUNC
         lbsr nxtarg             ; [, [colour][, B | BF]]
         bcs .b
         stb LBUF+3
+        bra .b
 .fn:    stb LBUF+4
         lbsr chrget
 .c:     lbsr nxtarg             ; the colour

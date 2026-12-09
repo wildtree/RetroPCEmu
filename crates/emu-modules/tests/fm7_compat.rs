@@ -1574,6 +1574,25 @@ fn circle_draws_arcs_and_fills_and_print_at_draws_kanji() {
     assert!(n(&mut m, 16) > 30 && n(&mut m, 32) > 10, "{} {}", n(&mut m, 16), n(&mut m, 32));
 }
 
+/// LINE with a string (the manual's form 1): lines and boxes of its first character
+/// at text positions, with a colour and B / BF after it
+#[test]
+fn line_with_a_string_draws_characters() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls
+line@(5,10)-(15,10),\"A\"
+line@-(25,17),\"BASIC\",1,B
+line@(27,10)-(30,12),\"C\",4,BF
+", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    let l = lines(&m);
+    assert_eq!(&l[10][5..31], "AAAAAAAAAABBBBBBBBBBB CCCC");
+    assert_eq!(&l[11][15..31], "B         B CCCC");
+    assert_eq!(&l[17][15..26], "BBBBBBBBBBB");
+    let blue = (80..88).flat_map(|y| (120..128).map(move |x| (x, y))).filter(|&(x, y)| dot(&mut m, x, y) == 1).count();
+    assert!(blue > 5, "B in blue: {}", blue);
+}
+
 /// MON: M changes bytes (RETURN keeps one), D shows them, a letter goes back
 #[test]
 fn mon_changes_and_shows_memory() {
