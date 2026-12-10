@@ -25,8 +25,12 @@ subhlt: lda SUBCTL
         rts
 
 ; Send B bytes (1-128) from U to the shared RAM from +0 and let the sub system run
-; the command. A, B, X, U kept.
+; the command. A, B, X, U kept. The wait for the last command to finish takes the
+; interrupts as the caller lets them in (a game's timer music plays on while the
+; sub system draws); the shared RAM is written with them off.
 subsnd: pshs cc,d,x,u
+.w:     lda SUBCTL
+        bmi .w
         orcc #50h
         bsr subhlt
         ldx #SHARED
@@ -40,6 +44,8 @@ subsnd: pshs cc,d,x,u
 ; Wait for the sub system to finish and copy the shared RAM (128 bytes) to SUBBUF.
 ; Returns A = its error (+0 bits 6-0).
 subrcv: pshs cc,b,x,u
+.w:     lda SUBCTL              ; (as subsnd)
+        bmi .w
         orcc #50h
         bsr subhlt
         ldx #SHARED
@@ -351,7 +357,14 @@ bios:   pshs u,y,x,dp,d,cc
         ldb ,x
         cmpb #1Bh
         bhi .bad
-        lslb
+        cmpb #10h               ; the sub system's requests (10h-14h): the
+        blo .go                 ; interrupts as the caller had them (subsnd)
+        cmpb #14h
+        bhi .go
+        lda ,s
+        ora #0AFh
+        tfr a,cc
+.go:    lslb
         ldu #.tab
         jsr [b,u]
 .fin:   dec BIOSF

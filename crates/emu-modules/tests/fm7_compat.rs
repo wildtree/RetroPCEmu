@@ -1361,6 +1361,39 @@ fn machine_code_from_basic_gets_the_timer_irq() {
     assert!(n > 10, "the timer hook ran {} times", n);
 }
 
+/// The BIOS waits for the sub system with the interrupts as its caller had them: a
+/// game's timer music plays on while the sub system draws (PACMAN's sounds).
+#[test]
+fn the_timer_irq_runs_while_the_bios_waits_for_the_sub_system() {
+    let mut m = basic();
+    let w = |m: &mut Machine, a: u32, b: &[u8]| {
+        for (i, v) in b.iter().enumerate() {
+            m.mem_write("main", a + i as u32, *v).unwrap();
+        }
+    };
+    // LDA #4, STA FD02h, LDB #10, STB 6102h, loop: LDX #6200h, JSR [FBFAh] (SUBOUT),
+    // DEC 6102h, BNE loop, CLR FD02h, INC 6103h, RTS
+    w(&mut m, 0x6000, &[0x86, 0x04, 0xB7, 0xFD, 0x02, 0xC6, 0x0A, 0xF7, 0x61, 0x02, 0x8E, 0x62, 0x00, 0xAD, 0x9F, 0xFB, 0xFA, 0x7A, 0x61, 0x02, 0x26, 0xF4, 0x7F, 0xFD, 0x02, 0x7C, 0x61, 0x03, 0x39]);
+    // the timer hook: LDX 6100h, LEAX 1,X, STX 6100h, RTS
+    w(&mut m, 0x6020, &[0xBE, 0x61, 0x00, 0x30, 0x01, 0xBF, 0x61, 0x00, 0x39]);
+    w(&mut m, 0x6100, &[0, 0, 0, 0]);
+    // SUBOUT: LINE (0, 0)-(639, 199), 7, BF
+    w(&mut m, 0x6200, &[0x10, 0, 0x62, 0x10, 0, 14]);
+    w(&mut m, 0x6210, &[0, 0, 0x15, 7, 0, 0, 0, 0, 0, 0x02, 0x7F, 0, 0xC7, 2]);
+    w(&mut m, 0x05E0, &[0x60, 0x20]);
+    typ(&mut m, "exec &h6000
+");
+    let mut ms = 0;
+    while m.peek("main", 0x6103).unwrap() == 0 && ms < 20000 {
+        m.run_for(MS);
+        ms += 1;
+    }
+    assert!(ms < 20000, "the program did not finish");
+    let n = (m.peek("main", 0x6100).unwrap() as u32) << 8 | m.peek("main", 0x6101).unwrap() as u32;
+    // a tick each 2.03 ms
+    assert!(n as f64 * 2.0345 > ms as f64 * 0.8, "the timer hook ran {} times in {} ms", n, ms);
+}
+
 /// CE4Bh closes the file whose number is at BFh, and only that one; CE81h closes
 /// them all
 #[test]
