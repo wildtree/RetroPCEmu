@@ -77,6 +77,7 @@ cold:   orcc #50h
         lbsr strout1
         tst AUTORN              ; a program to run (the disk BASIC's AUTOUTY)
         lbeq ready
+        andcc #0EFh             ; (the IRQ on, as at the command level)
         ldx #LBUF               ; RUN "0:name" as if it were typed
         ldd #'R'*256+'U'
         std ,x++
@@ -192,8 +193,9 @@ ready:  ldx TOPSTK                ; (the program's frames stay for CONT)
         lbsr crdo2
         ldx #msgrdy-1
         lbsr strout1
-mainlp: ldx TOPSTK
-        ldd OLDTXT
+mainlp: andcc #0EFh              ; BASIC runs with the IRQ on (FD02h masks its
+        ldx TOPSTK                ; causes): a program it runs that turns on the
+        ldd OLDTXT                ; timer gets it (FIRQ: BREAK is polled)
         beq .s
         ldx OLDSTK
 .s:     tfr x,s

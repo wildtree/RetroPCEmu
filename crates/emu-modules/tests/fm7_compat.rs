@@ -1247,6 +1247,28 @@ fn machine_code_saves_and_loads_through_ce1b_and_cf77() {
     assert_eq!(back, data);
 }
 
+/// BASIC runs with the IRQ on, so machine code it starts that turns on the timer
+/// (FD02h) gets it without an ANDCC of its own (PACMAN waits for its music so)
+#[test]
+fn machine_code_from_basic_gets_the_timer_irq() {
+    let mut m = basic();
+    let w = |m: &mut Machine, a: u32, b: &[u8]| {
+        for (i, v) in b.iter().enumerate() {
+            m.mem_write("main", a + i as u32, *v).unwrap();
+        }
+    };
+    // LDA #4, STA FD02h, LDX #0, loop: LEAX 1,X, CMPX #4000h, BNE loop, CLR FD02h, RTS
+    w(&mut m, 0x6000, &[0x86, 0x04, 0xB7, 0xFD, 0x02, 0x8E, 0x00, 0x00, 0x30, 0x01, 0x8C, 0x40, 0x00, 0x26, 0xF9, 0x7F, 0xFD, 0x02, 0x39]);
+    // the timer hook: INC 6100h, RTS
+    w(&mut m, 0x6020, &[0x7C, 0x61, 0x00, 0x39]);
+    w(&mut m, 0x6100, &[0]);
+    w(&mut m, 0x05E0, &[0x60, 0x20]);
+    let t = run_basic(&mut m, "exec &h6000\n", 3);
+    assert!(t.trim_end().ends_with("exec &h6000\nReady"), "{}", t);
+    let n = m.mem_read("main", 0x6100).unwrap();
+    assert!(n > 10, "the timer hook ran {} times", n);
+}
+
 /// CE4Bh closes the file whose number is at BFh, and only that one; CE81h closes
 /// them all
 #[test]
