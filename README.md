@@ -734,7 +734,12 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 * カートリッジ: 「メディア → Cartridge slot 1 / 2」で `.rom` などを挿し、リセットします (`carta` / `cartb`)。
   64KB までは普通の ROM (先頭の "AB" ヘッダから置き場所を決める)、それより大きいものはメガ ROM として
   バンク切り替えの方式を中身から推定します (ASCII 8KB / ASCII 16KB / コナミ / コナミ SCC。fMSX と同じく、
-  バンクレジスタへの書き込み命令の数で決める)。SCC 音源も鳴ります。
+  バンクレジスタへの書き込み命令の数で決める)。ファイル名に `ASCII16` / `ASCII8` とあればそれに従います
+  (推定では 6000h だけで切り替える ROM をコナミと取り違えるため。Nextor の配布 ROM はこの名前)。SCC 音源も鳴ります。
+* Nextor: `Nextor-*.StandaloneASCII8.ROM` / `StandaloneASCII16.ROM` をカートリッジに挿すと Nextor が起動し、
+  本体のディスク ROM のドライブ (A: / B:) をそのまま使います (Nextor 3.0.1 の両方の ROM で、`CALL FORMAT`・
+  SAVE・LOAD と MSX-DOS 2.20 の起動を確認)。DOS として起動するには、ディスクに NEXTOR.SYS (または MSXDOS2.SYS) と
+  COMMAND2.COM が要ります
 * ディスク: 2DD のドライブが 2 台 (`fdd0` / `fdd1`)。`.dsk` (720KB の 2DD、360KB の 1DD のベタイメージ) と
   `.d88` が使えます。「新しいブランクディスク」は未フォーマットなので、`CALL FORMAT` でフォーマットします。
 * MSX-MUSIC: YM2413 (ポート 7Ch・7Dh) は常に載っています。FMBIOS.ROM が無いときは、ゲームが OPLL を探す

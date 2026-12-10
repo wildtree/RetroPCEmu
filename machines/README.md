@@ -365,7 +365,7 @@ layers = [                      # 奥から手前へ
 | `ym2413` | YM2413 OPLL (FM 9ch / 6ch + リズム 5 音、内蔵音色 15 + ユーザー音色)。レジスタ 0 アドレス, 1 データ | クロックは部品の `clock` (3.58MHz) |
 | `tms9918a`, `v9938`, `v9958` | VDP (MSX / MSX2 / MSX2+)。レジスタ 0 VRAM データ, 1 ステータス / 制御, 2 パレット, 3 間接レジスタ (V99x8)。全画面モード、スプライト (モード 1・2)、V99x8 のコマンド、V9958 の YJK と横スクロール。レイヤーは 544x240 | `vram_kb`; out: `int`, `vsync` (screen の `vsync` へ); クロックはマスタークロック (21.477MHz) |
 | `rp5c01` | RP5C01 時計 + RAM (4 ビット x 13 x 2 ブロック)。レジスタ 0 番号, 1 データ | `utc_offset_hours` |
-| `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
+| `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源。32KB を超える ROM はファイル名に `ASCII16` / `ASCII8` とあればそれに従う) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
 | `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |
 | `msx_kanji` | MSX の漢字 ROM (D8h〜DBh: 第 1 水準・第 2 水準) | `region` |
 | `msx_tape` | MSX のカセット (.cas を 1200 ボーの FSK にする。録音は波形から .cas に戻す) | in: `motor`, `wdata`; out: `rdata` |

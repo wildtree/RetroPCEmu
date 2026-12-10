@@ -73,6 +73,20 @@ pub fn guess_mapper(rom: &[u8]) -> Mapper {
     [Mapper::KonamiScc, Mapper::Konami, Mapper::Ascii8, Mapper::Ascii16][best]
 }
 
+/// The mapper a file name states, as ROM sets and Nextor's builds name them
+/// ("...ASCII16.ROM", "[ASCII8]"): it wins over the guess, which cannot tell a
+/// ROM that switches only through 6000h (Nextor's ASCII 16KB build) from a Konami one.
+pub fn mapper_from_name(name: &str) -> Option<Mapper> {
+    let n: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    if n.contains("ascii16") {
+        Some(Mapper::Ascii16)
+    } else if n.contains("ascii8") {
+        Some(Mapper::Ascii8)
+    } else {
+        None
+    }
+}
+
 /// Konami SCC: five wavetable channels (32 signed samples each; the fifth plays
 /// the fourth's waveform).
 struct Scc {
@@ -176,7 +190,8 @@ impl MsxCartridge {
     }
 
     fn setup(&mut self) {
-        self.mapper = guess_mapper(&self.rom);
+        let named = if self.rom.len() > 0x8000 { mapper_from_name(&self.name) } else { None };
+        self.mapper = named.unwrap_or_else(|| guess_mapper(&self.rom));
         self.banks = [0, 1, 2, 3];
         self.scc_on = false;
         self.scc = Scc::new();
@@ -908,5 +923,22 @@ mod tests {
             rom[i * 3 + 2] = (*a >> 8) as u8;
         }
         assert_eq!(guess_mapper(&rom), Mapper::Ascii8);
+    }
+
+    /// Nextor's ASCII 16KB build switches only through 6000h, which the guess
+    /// counts for Konami too (and a stray write or two to 8000h / A000h tips it);
+    /// its file name says which it is.
+    #[test]
+    fn mapper_named_in_the_file_name_wins() {
+        let mut rom = vec![0u8; 0x20000];
+        for (i, a) in [0x6000u16, 0x6000, 0x6000, 0x8000, 0xA000].iter().enumerate() {
+            rom[i * 3] = 0x32;
+            rom[i * 3 + 1] = *a as u8;
+            rom[i * 3 + 2] = (*a >> 8) as u8;
+        }
+        assert_eq!(guess_mapper(&rom), Mapper::Konami);
+        assert_eq!(mapper_from_name("Nextor-3.0.1.StandaloneASCII16.ROM"), Some(Mapper::Ascii16));
+        assert_eq!(mapper_from_name("game [ASCII 8].rom"), Some(Mapper::Ascii8));
+        assert_eq!(mapper_from_name("Gradius 2.rom"), None);
     }
 }
