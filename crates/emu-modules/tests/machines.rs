@@ -30,6 +30,27 @@ fn boots_to_n88_basic() {
     assert!(screen_text(&m).contains("How many files(0-15)?"), "BASIC prompt not found");
 }
 
+/// A key held through a reset is still down for the ROM (the matrix is only
+/// switches), and a second press of a host key does not make it stick.
+#[test]
+fn keys_held_through_a_reset_stay_down() {
+    let Some(mut m) = machine() else { return };
+    let stop = emu_core::key_code("Pause").unwrap();
+    let pc = emu_core::key_code("AltRight").unwrap();
+    m.run_for(100 * MS);
+    m.key_event(stop, true);
+    m.key_event(pc, true);
+    m.reset();
+    assert_eq!(m.io_read("main_io", 0x09).unwrap() & 0x01, 0, "STOP let go by the reset");
+    assert_eq!(m.io_read("main_io", 0x0D).unwrap() & 0x04, 0, "PC let go by the reset");
+    // a release that never arrived: pressing and releasing the key lets it go
+    m.key_event(stop, true);
+    m.key_event(stop, false);
+    m.key_event(pc, false);
+    assert_eq!(m.io_read("main_io", 0x09).unwrap() & 0x01, 0x01, "STOP still down");
+    assert_eq!(m.io_read("main_io", 0x0D).unwrap() & 0x04, 0x04, "PC still down");
+}
+
 #[test]
 fn cpu_clock_switch_takes_effect_without_restart() {
     let Some(mut m) = machine() else { return };

@@ -170,6 +170,8 @@ pub struct MatrixKeyboard {
     cols: SigId,
     map: Vec<Vec<(u8, u8)>>, // KeyCode -> matrix positions
     count: Vec<u8>,          // per matrix position: number of host keys holding it
+    /// host keys held down (a second press of one changes nothing)
+    down: Vec<KeyCode>,
     chars: std::collections::HashMap<char, (Vec<(u8, u8)>, bool)>,
     shift: Vec<(u8, u8)>,
     grounded: Vec<(u8, u8)>,
@@ -246,6 +248,7 @@ impl MatrixKeyboard {
             cols: bc.output("cols"),
             map,
             count: vec![0; rows * 8],
+            down: vec![],
             chars: char_map,
             shift: shift_pos,
             grounded,
@@ -295,9 +298,9 @@ impl MatrixKeyboard {
 }
 
 impl Device for MatrixKeyboard {
+    /// The matrix is only switches: a key held through a reset is still down,
+    /// which is how a ROM sees keys held at start (the PC-8801's STOP).
     fn reset(&mut self, ctx: &mut Ctx) {
-        self.count.iter_mut().for_each(|c| *c = 0);
-        self.held.clear();
         self.update_cols(ctx);
     }
     fn io_regs(&self) -> u32 {
@@ -328,6 +331,15 @@ impl Device for MatrixKeyboard {
         let Some(pos) = self.map.get(key as usize) else { return false };
         if pos.is_empty() {
             return false;
+        }
+        // a key whose release was lost is let go by pressing and releasing it
+        if down {
+            if self.down.contains(&key) {
+                return true;
+            }
+            self.down.push(key);
+        } else {
+            self.down.retain(|k| *k != key);
         }
         for &(r, b) in pos {
             let c = &mut self.count[r as usize * 8 + b as usize];
