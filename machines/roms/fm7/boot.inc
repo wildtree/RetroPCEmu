@@ -22,8 +22,12 @@
 ; other) with the carry set on an error. They do not depend on DP. Each drive's
 ; head position is kept at FFE1h-FFE4h (FFh: not known yet: restore first).
 ;
-; The interrupt vectors at FFF2h-FFFDh are RAM: they are pointed at an RTI here, so
-; a stray interrupt before the software sets its own does no harm.
+; The interrupt vectors at FFF2h-FFFDh are RAM. In DOS mode they are pointed at an
+; RTI here, so a stray interrupt before the software sets its own does no harm. In
+; BASIC mode they are pointed at F-BASIC's jumps at 01D1h-01E2h, which the boot
+; sector of an F-BASIC disk (read to 0100h) carries, so a program started from it
+; gets the IRQ through F-BASIC's handler and its timer hook; without a disk F-BASIC
+; sets the jumps itself.
 
         cpu 6809
 
@@ -60,10 +64,20 @@ reset:
         tfr a,dp
         ; the RAM vectors: SWI3 SWI2 FIRQ IRQ SWI NMI
         ldx #0FFF2h
+  if DOS
         leay noint,pcr
 .vec:   sty ,x++
         cmpx #0FFFEh
         bne .vec
+  else
+        ; F-BASIC's jumps at 01D1h-01E2h, which a boot sector read to 0100h
+        ; brings with it (RTI, JMP D2FCh for the IRQ, JMP C952h for the FIRQ)
+        leay vecs,pcr
+.vec:   ldd ,y++
+        std ,x++
+        cmpx #0FFFEh
+        bne .vec
+  endif
         ldd #0FFFFh             ; no head position known
         std HEADS
         std HEADS+2
@@ -274,6 +288,9 @@ finish: sta 1,x
         puls b,u,pc
 
 noint:  rti
+  if DOS == 0
+vecs:   fdb 01D1h, 01D4h, 01E0h, 01DDh, 01D7h, 01DAh
+  endif
 
         assert $ <= 0FFE0h, "the boot ROM ends at FFDFh"
 

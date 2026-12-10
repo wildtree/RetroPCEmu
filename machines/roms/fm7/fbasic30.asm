@@ -480,7 +480,10 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp outchr              ; character A to device [BFh]
         org 0D2FCh
         jmp irqh
-        org 0C953h
+        org 0ED72h              ; the IRQ hooks' own end: a program's hook at
+hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
+        org 0C952h              ; (disks' boot sectors carry JMP C952h as the
+        nop                     ; FIRQ jump: both work)
         jmp firqh
         org 0D617h
         jmp lpout1

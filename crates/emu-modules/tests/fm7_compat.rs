@@ -295,6 +295,47 @@ near:   fcb 10, 0
 // ---------------------------------------------------------------- the sub system
 
 /// The machine with the sub system started (it clears the screen first).
+/// A program started from a disk's boot sector sets only the address of the timer
+/// hook (05E0h) and lets the timer interrupt in: the IRQ goes through the boot ROM's
+/// vectors and F-BASIC's jumps (01DDh, carried by the sector as on F-BASIC disks)
+/// to the hook, which ends with RTS or with JMP ED72h.
+#[test]
+fn a_boot_program_gets_the_timer_through_the_hook_address() {
+    for end in ["rts", "jmp 0ED72h"] {
+        let src = format!(
+            "        cpu 6809
+        org 0100h
+        orcc #50h
+        ldx #0
+        stx 2000h
+        ldd #hook
+        std 05E0h
+        lda #04h            ; the timer only
+        sta 0FD02h
+        andcc #0AFh
+loop:   bra loop
+hook:   ldx 2000h
+        leax 1,x
+        stx 2000h
+        {}
+        org 01D1h           ; F-BASIC's jumps: RTI x 4, IRQ, FIRQ
+        fcb 3Bh, 0, 0, 3Bh, 0, 0, 3Bh, 0, 0, 3Bh, 0, 0
+        fcb 7Eh, 0D2h, 0FCh, 7Eh, 0C9h, 52h
+",
+            end
+        );
+        let prog = emu_asm::assemble(&src).expect("boot program assembles");
+        let mut m = machine();
+        m.insert_media("fdd0", boot_disk(&prog.bytes), "boot.d77").unwrap();
+        m.reset();
+        m.run_for(2 * SEC);
+        let n = u16::from_be_bytes([m.peek("main", 0x2000).unwrap(), m.peek("main", 0x2001).unwrap()]);
+        assert!(n > 100, "{}: {} timer interrupts", end, n);
+        let loop_at = prog.symbols["loop"] as u32;
+        assert_eq!(pc(&m), loop_at, "{}: the program goes on", end);
+    }
+}
+
 fn ready() -> Machine {
     let mut m = machine();
     // the main CPU kept in a loop of its own (BASIC would use the sub system)
@@ -483,6 +524,35 @@ fn init_sets_40_columns_and_reports_bad_parameters() {
     assert_eq!(vram(&mut m, 79), 0xFF, "the background is blue");
     let r = send(&mut m, &[0, 0x01, 0, 50, 25, 0, 25, 0, 1, 0]);
     assert_eq!(r[0], 0x3C);
+}
+
+/// In 40 columns the console keeps 40 bytes a line (C000h-C3E7h, attributes from
+/// C7D0h), and C400h-C7CFh is free: programs put code there with TEST, then
+/// erase and scroll the screen. A width change that keeps the screen keeps the text.
+#[test]
+fn forty_columns_leave_c400h_alone() {
+    let mut m = ready();
+    assert_eq!(send(&mut m, &[0, 0x01, 0, 40, 25, 0, 25, 0, 1, 0])[0], 0);
+    for i in 0..100 {
+        m.mem_write("sub", 0xC400 + i, i as u8 ^ 0x5A).unwrap();
+    }
+    assert_eq!(send(&mut m, &[0, 0x02, 0, 0])[0], 0, "ERASE");
+    let mut text = vec![];
+    for i in 0..27u8 {
+        text.extend_from_slice(&[b'a' + i % 26, 0x0D]);
+    }
+    assert_eq!(put(&mut m, &text[..text.len() - 1])[0], 0);
+    assert_eq!(send(&mut m, &[0, 0x02, 0, 0])[0], 0, "ERASE");
+    put(&mut m, b"ab\x0Dcd");
+    assert!((0..100).all(|i| m.peek("sub", 0xC400 + i) == Some(i as u8 ^ 0x5A)), "C400h was overwritten");
+    assert_eq!(m.peek("sub", 0xC000 + 40), Some(b'c'), "the second line at C028h");
+    // back to 80 columns, the screen kept: the second line at C050h
+    assert_eq!(send(&mut m, &[0, 0x01, 0, 80, 25, 0, 25, 0, 0, 0])[0], 0);
+    assert_eq!(m.peek("sub", 0xC000 + 1), Some(b'b'));
+    assert_eq!(m.peek("sub", 0xC000 + 80), Some(b'c'));
+    assert_eq!(m.peek("sub", 0xC000 + 81), Some(b'd'));
+    assert_eq!(m.peek("sub", 0xC000 + 40), Some(0), "the new columns are blank");
+    assert_eq!(cell(&mut m, 1, 1)[0], glyph(b'd'));
 }
 
 #[test]

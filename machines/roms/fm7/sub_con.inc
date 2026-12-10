@@ -2,7 +2,8 @@
 ;
 ; The screen is NC x NL characters (80/40 x 25/20); a character is 8 dots high in 25
 ; lines and 10 (8 and a gap of 2) in 20 lines, 8 dots wide in 80 columns and 16 in
-; 40. The character and attribute buffers keep 80 bytes a line in both widths.
+; 40. The character and attribute buffers keep NC bytes a line (a width change
+; that keeps the screen packs them again).
 ; Attribute: bits 2-0 colour, 3 reverse, 4 protected, 6 changed by the operator,
 ; 7 a field starts here. A field also ends where a line ends that the text did not
 ; run over from (LINK), so an unformatted screen is a field a logical line.
@@ -16,7 +17,7 @@
 ; ---------------------------------------------------------------- addresses
 ; A = column, B = line -> X = the character's address (its attribute: CBSZ,x)
 caddr:  pshs d
-        lda #80
+        lda NCOL
         mul
         addb ,s
         adca #0
@@ -36,7 +37,7 @@ curadr: pshs d
         org auto
 vadr:   pshs d
         tfr b,a
-        bsr vrow
+        lbsr vrow
         ldb ,s
         lda NCOL
         cmpa #80
@@ -285,7 +286,7 @@ clrbuf: pshs d,x
         tfr a,b
         clra
         lbsr caddr
-        ldb #80
+        ldb NCOL
         lda FILLA
 .c:     clr ,x+
         sta CBSZ-1,x
@@ -310,40 +311,97 @@ clsall: pshs d,x,u
         ldx #0
         ldu #4000h
         lbsr vfill
-        ldx #CBUF
-.t:     clr ,x+
-        cmpx #ABUF
-        bne .t
-        lda FILLA
-.a:     sta ,x+
-        cmpx #ABUF+CBSZ
-        bne .a
-        ldx #LINK
-.k:     clr ,x+
-        cmpx #LINK+25
-        bne .k
+        lda #24                 ; the lines in use only
+.l:     lbsr clrbuf
+        deca
+        bpl .l
         puls d,x,u,pc
+
+        org auto
+; A width change that keeps the screen: the buffers' lines from NCOL to A
+; characters, the new columns cleared.
+repack: pshs d,x,y,u
+        cmpa NCOL
+        beq .r
+        sta TMP+4               ; the new width
+        blo .dn
+        lda #24                 ; wider: from the last line, each from its end
+        sta TMP+5
+.u1:    lda NCOL
+        sta TMP+6
+.u2:    dec TMP+6
+        bsr .mv
+        tst TMP+6
+        bne .u2
+        lda NCOL
+        sta TMP+6
+.u3:    bsr .dst
+        clr ,u
+        lda FILLA
+        sta CBSZ,u
+        inc TMP+6
+        lda TMP+6
+        cmpa TMP+4
+        blo .u3
+        dec TMP+5
+        bpl .u1
+        bra .r
+.dn:    clr TMP+5               ; narrower: from the first line
+.d1:    clr TMP+6
+.d2:    bsr .mv
+        inc TMP+6
+        lda TMP+6
+        cmpa TMP+4
+        blo .d2
+        inc TMP+5
+        lda TMP+5
+        cmpa #25
+        blo .d1
+.r:     puls d,x,y,u,pc
+; line TMP+5, column TMP+6: the character and attribute to their new place
+.mv:    ldb NCOL
+        bsr .adr
+        tfr d,x
+        bsr .dst
+        lda ,x
+        sta ,u
+        lda CBSZ,x
+        sta CBSZ,u
+        rts
+.dst:   ldb TMP+4
+        bsr .adr
+        tfr d,u
+        rts
+; D = CBUF + line TMP+5 * B + column TMP+6
+.adr:   lda TMP+5
+        mul
+        addb TMP+6
+        adca #0
+        addd #CBUF
+        rts
 
         org auto
 ; ---------------------------------------------------------------- scrolling
 ; Scroll the scroll area up one line; its last line is cleared.
 scroll: pshs d,x,y,u
         lda AREAT               ; the buffers
-        ldb #80
+        ldb NCOL
         mul
         addd #CBUF
         tfr d,x
+        ldb NCOL                ; U = the line below
+        leau b,x
         lda AREAB
         suba AREAT
-        ldb #80
         mul
         tfr d,y
         beq .lk
-.m:     lda 80,x
+.m:     lda ,u
         sta ,x
-        lda CBSZ+80,x
+        lda CBSZ,u
         sta CBSZ,x
         leax 1,x
+        leau 1,u
         leay -1,y
         bne .m
 .lk:    ldx #LINK
@@ -358,7 +416,8 @@ scroll: pshs d,x,y,u
         bra .l1
 .sf:    ldd SFCELL
         beq .hw
-        subd #80
+        subb NCOL
+        sbca #0
         std SFCELL
 .hw:    ldd VOFS                ; the whole picture up one line
         addd LINEB
@@ -864,7 +923,11 @@ init:   ldx #SH_DAT
         beq .ers
         clrb
 .ers:   pshs b
-        ldd ,x
+        tstb
+        bne .set
+        lda 1,x                 ; kept in another width
+        lbsr repack
+.set:   ldd ,x
         std BCOL
         ldd 2,x
         std NLIN

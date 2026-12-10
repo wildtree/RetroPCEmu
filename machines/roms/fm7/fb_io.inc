@@ -318,9 +318,25 @@ attnh:  pshs d,x
         sta TRAPF
 .h0:    rts
 
-; The IRQ (D2FCh): its causes are read away
-irqh:   lda IRQST
-        rti
+; The IRQ (D2FCh): its causes are read away (that clears the timer's). The timer
+; calls the address in the hook at 05DFh (JMP address: a program started from a
+; disk sets only the address, and its hook ends with RTS or JMP ED72h), a key
+; (when the main CPU takes the keys) the one at 05E2h; not while the address is
+; 0 (RAM never set).
+irqh:   lda IRQST               ; (0: that cause)
+        bita #04h
+        bne .k
+        ldx HTIMER+1
+        beq .k
+        pshs a
+        jsr ,x
+        puls a
+.k:     bita #01h
+        bne .r
+        ldx HKEY+1
+        beq .r
+        jsr ,x
+.r:     rti
 
 ; ---------------------------------------------------------------- BIOS
         org auto

@@ -7,8 +7,10 @@
 ;
 ; Memory of the sub CPU:
 ;   0000h-BFFFh  VRAM: blue, red, green planes of 640x200 (80 bytes a row)
-;   C000h-C7CFh  console character buffer (80 bytes a row, also in 40 columns)
-;   C7D0h-CF9Fh  console attribute buffer
+;   C000h-C7CFh  console character buffer (80 or 40 bytes a row: in 40 columns
+;                C000h-C3E7h, and C400h-C7CFh is left alone: programs put code
+;                there with TEST)
+;   C7D0h-CF9Fh  console attribute buffer (in 40 columns C7D0h-CBB7h)
 ;   D000h-D0DFh  work area (some fields where software expects them)
 ;   D0E0h-D1BFh  stack
 ;   D1C0h-D2BFh  PAINT's seed stack
@@ -279,9 +281,8 @@ mainlp: lds #STACK
         lda SH_ERR
         anda #7Fh
         sta SH_ERR
-        lda BUSYF               ; READY
-.wait:  lbsr idle
-        lda SH_CMD
+        lda BUSYF               ; READY (no cursor between commands: it shows
+.wait:  lda SH_CMD              ; while a command waits for keys)
         bne .cmd
         lda SH_ERR
         bpl .wait
@@ -316,7 +317,7 @@ badcmd: lda #46h
 cmderr: sta SH_ERR
         lbra mainlp
 
-; Between commands and while waiting for keys: blink the cursor.
+; While a command waits for keys: blink the cursor.
         org auto
 idle:   tst CURSR
         bmi .r

@@ -159,8 +159,12 @@ setvec: ldx #0FFF2h             ; SWI3 SWI2 FIRQ IRQ SWI NMI
 .h:     sta ,x+
         cmpx #02A2h
         blo .h
-        sta HTIMER
+        lda #7Eh                ; the timer and key IRQ hooks: JMP ED72h, an RTS
+        sta HTIMER              ; (a program changes only the address)
         sta HKEY
+        ldd #hkrts
+        std HTIMER+1
+        std HKEY+1
         ldd #fcerr
         std EXECAD
         ldx #USRAD

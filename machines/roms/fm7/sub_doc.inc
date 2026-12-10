@@ -351,7 +351,7 @@ ctobs:  lbsr setcad
 ctob:   pshs d,x,y
         ldx #CY
         ldy #BPY
-        bra cp8
+        lbra cp8
         org auto
 btoc:   pshs d,x,y
         ldx #BPY
@@ -415,13 +415,13 @@ geten:  pshs d,x
         stb CY
         puls d,x,pc
         org auto
-cshom0: bsr getena
+cshom0: lbsr getena
         lbsr curadr
         tst CBSZ,x
         lbmi gnr
         lbra ed_nfield
         org auto
-getbhm: bsr getena
+getbhm: lbsr getena
         lbsr curadr
         tst CBSZ,x
         lbmi gnr
@@ -566,7 +566,7 @@ ersv:   lsra
         lda #0
         bcc .z
         lda #0FFh
-.z:     bsr ersara
+.z:     lbsr ersara
         puls a,x,u
         leax 4000h,x
         leau 4000h,u
@@ -577,9 +577,9 @@ ersv:   lsra
         org auto
 vfill:  pshs a,x,u
         lda BCOL
-        bsr ersv
-        bsr ersv
-        bsr ersv
+        lbsr ersv
+        lbsr ersv
+        lbsr ersv
         puls a,x,u,pc
 
         org auto
