@@ -30,6 +30,43 @@ fn boots_to_n88_basic() {
     assert!(screen_text(&m).contains("How many files(0-15)?"), "BASIC prompt not found");
 }
 
+/// A 2D disk whose only formatted track (track 0, 16 x 256 bytes) starts with a
+/// boot sector that returns straight away: N88-BASIC calls it and goes on.
+fn boot_disk_that_returns() -> Vec<u8> {
+    let mut track = vec![];
+    for s in 1..=16u8 {
+        let mut hdr = [0u8; 16];
+        hdr[2] = s;
+        hdr[3] = 1;
+        hdr[4] = 16;
+        hdr[15] = 0x01; // 256 bytes
+        track.extend_from_slice(&hdr);
+        let mut data = [0u8; 256];
+        if s == 1 {
+            data[0] = 0xC9; // RET
+        }
+        track.extend_from_slice(&data);
+    }
+    let mut out = vec![0u8; 0x2B0];
+    out[0x20..0x24].copy_from_slice(&0x2B0u32.to_le_bytes());
+    out[0x1C..0x20].copy_from_slice(&(0x2B0 + track.len() as u32).to_le_bytes());
+    out.extend_from_slice(&track);
+    out
+}
+
+/// N88-BASIC counts the drives that the disk unit's INITIALIZE found (command 07h)
+/// and keeps the count at EC7Dh, where programs such as XFILES read it. An empty
+/// drive 2 is still a drive. (With no disk to boot at all, BASIC sets the count
+/// to 0 itself and starts without the disk.)
+#[test]
+fn n88_basic_counts_an_empty_drive_too() {
+    let Some(mut m) = machine() else { return };
+    m.insert_media("fdd0", boot_disk_that_returns(), "boot.d88").unwrap();
+    m.run_for(3 * SEC);
+    assert!(screen_text(&m).contains("How many files(0-15)?"), "disk BASIC did not start");
+    assert_eq!(m.peek("main", 0xEC7D), Some(2), "drives with a disk in drive 1 only");
+}
+
 /// A key held through a reset is still down for the ROM (the matrix is only
 /// switches), and a second press of a host key does not make it stick.
 #[test]

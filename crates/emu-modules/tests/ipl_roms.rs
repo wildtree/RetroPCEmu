@@ -274,11 +274,46 @@ fn boots_a_disk_and_serves_the_disk_commands() {
     let fast: Vec<u8> = (0..256).map(|i| peek(&m, 0x9000 + i)).collect();
     assert_eq!(fast, written, "fast transfer of the sector written");
     assert_eq!(peek(&m, 0xB003), 0x77, "program run in the disk unit");
-    assert_eq!(peek(&m, 0xB004), 0x1F, "drive status: a disk in drive 1");
+    assert_eq!(peek(&m, 0xB004), 0x3F, "drive status: both drives are there, drive 2 empty or not");
     // the write went to cylinder 1 head 0 (the ROM set both drives double-sided)
     let img = m.save_media("fdd0").unwrap();
     assert_eq!(sector(&img, 2, 5), written);
     assert_eq!(sector(&img, 2, 6), (0..256).map(|i| pattern(2, 6, i)).collect::<Vec<_>>());
+}
+
+/// The disk unit's uPD765 (no ROM involved: the unit's CPU is not run). RECALIBRATE
+/// ends normally on a drive with no disk in it, since the head finds track 0 all the
+/// same; only a drive that is not there fails (abnormal end, equipment check). NEC's
+/// disk ROM counts drives this way at INITIALIZE (one SENSE INTERRUPT STATUS after
+/// each RECALIBRATE, ST0 must be 20h + drive), and N88-BASIC (PEEK(&HEC7D)) and
+/// programs such as XFILES go by that count.
+#[test]
+fn an_empty_drive_is_still_a_drive() {
+    let mut m = machine();
+    // a disk put in: its ready change must not come before the seek ends below
+    m.insert_media("fdd0", d88(&boot_program()), "test.d88").unwrap();
+    let out = |m: &mut Machine, v: u8| {
+        assert_eq!(m.io_read("disk.io", 0xFA).unwrap() & 0xC0, 0x80, "FDC not ready for a byte");
+        m.io_write("disk.io", 0xFB, v).unwrap();
+    };
+    let st0_after_recalibrate = |m: &mut Machine, drive: u8| {
+        out(m, 0x07);
+        out(m, drive);
+        out(m, 0x08); // SENSE INTERRUPT STATUS
+        let st0 = m.io_read("disk.io", 0xFB).unwrap();
+        let pcn = m.io_read("disk.io", 0xFB).unwrap();
+        assert_eq!(pcn, 0, "drive {}: head not at track 0", drive);
+        st0
+    };
+    assert_eq!(st0_after_recalibrate(&mut m, 0), 0x20, "drive 1, a disk in");
+    assert_eq!(st0_after_recalibrate(&mut m, 1), 0x21, "drive 2, empty");
+    assert_eq!(st0_after_recalibrate(&mut m, 2) & 0xF0, 0x70, "drive 3 is not there");
+    // reading the empty drive still fails: not ready
+    for b in [0x46, 0x01, 0, 0, 1, 1, 1, 0x1B, 0xFF] {
+        out(&mut m, b);
+    }
+    let st0 = m.io_read("disk.io", 0xFB).unwrap();
+    assert_eq!(st0, 0x49, "READ DATA on the empty drive: abnormal end, not ready");
 }
 
 #[test]

@@ -12,7 +12,11 @@
 //!          acknowledge: the data register for the DMA controller)
 //! params:  dma (false: always non-DMA), drives (2), slot_prefix ("fdd"), byte_us (0 = data ready immediately),
 //!          sector_gap_us (100), gap3 (32: gap after each data field when a read runs past
-//!          the end of a sector and the raw track bytes have to be synthesized)
+//!          the end of a sector and the raw track bytes have to be synthesized),
+//!          seek_without_disk (false: SEEK / RECALIBRATE on a drive with no disk end
+//!          with not ready; true: they end normally, as on the PC-80S31, whose drives
+//!          give the FDC no ready signal for the disk and whose ROM counts the drives
+//!          that RECALIBRATE finds)
 
 use crate::d88::Disk;
 use emu_core::{MediaCmd, MediaInfo, MediaKind, MediaStatus};
@@ -117,6 +121,8 @@ pub struct Upd765 {
     dma_capable: bool,
     /// the DMA mode is selected (ND = 0)
     dma: bool,
+    /// SEEK / RECALIBRATE end normally on a drive with no disk in it
+    seek_without_disk: bool,
     drq_out: SigId,
 }
 
@@ -219,6 +225,7 @@ impl Upd765 {
             dd: false,
             dma_capable: bc.bool("dma", false),
             dma: false,
+            seek_without_disk: bc.bool("seek_without_disk", false),
             drq_out: bc.output("drq"),
         })
     }
@@ -578,10 +585,15 @@ impl Upd765 {
             0x07 | 0x0F => {
                 // RECALIBRATE / SEEK
                 let ncn = if self.cmd[0] & 0x1F == 0x07 { 0 } else { self.cmd[2] };
+                // A drive with no disk is not ready: abnormal end with NR. With
+                // `seek_without_disk` the head moves all the same (the track 0
+                // sensor needs no disk) and the command ends normally: only a
+                // drive that is not there never finds track 0 (abnormal end, EC).
+                // The PC-80S31 counts its drives this way at INITIALIZE.
                 let mut st0 = 0x20 | us as u8;
                 if let Some(d) = self.drives.get_mut(us) {
                     d.pcn = ncn.min(83);
-                    if d.disk().is_none() {
+                    if d.disk().is_none() && !self.seek_without_disk {
                         st0 |= 0x48;
                     }
                 } else {
@@ -593,18 +605,20 @@ impl Upd765 {
             }
             0x08 => {
                 // SENSE INTERRUPT STATUS
-                let mut res = vec![0x80];
-                for i in 0..4 {
-                    if let Some(st0) = self.seek_status[i].take() {
-                        res = vec![st0, self.drives.get(i).map(|d| d.pcn).unwrap_or(0)];
-                        break;
-                    }
-                    if self.drives.get(i).is_some_and(|d| d.ready_changed) {
-                        self.drives[i].ready_changed = false;
-                        res = vec![0xC0 | i as u8, self.drives[i].pcn];
-                        break;
-                    }
-                }
+                // The end of a seek first, then a ready change: a disk put in or
+                // taken out raises no interrupt here, so a program that only asks
+                // after its own seeks (the PC-80S31's ROM, which counts its drives
+                // by the ST0 of each RECALIBRATE) must get the seek's status, not a
+                // ready change of another drive left over from a disk put in.
+                let seek = (0..4).find_map(|i| self.seek_status[i].take().map(|st0| (i, st0)));
+                let res = if let Some((i, st0)) = seek {
+                    vec![st0, self.drives.get(i).map(|d| d.pcn).unwrap_or(0)]
+                } else if let Some(i) = (0..self.drives.len()).find(|&i| self.drives[i].ready_changed) {
+                    self.drives[i].ready_changed = false;
+                    vec![0xC0 | i as u8, self.drives[i].pcn]
+                } else {
+                    vec![0x80]
+                };
                 self.set_int(false, ctx);
                 self.result = res;
                 self.res_pos = 0;

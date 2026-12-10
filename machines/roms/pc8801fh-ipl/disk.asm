@@ -67,7 +67,8 @@ V_FDCCMD  equ WORK+15h  ; FDC read or write command for disk_rw
 V_CMDHD   equ WORK+16h  ; head << 2 | drive
 V_C       equ WORK+17h
 V_H       equ WORK+18h
-P_N       equ WORK+20h  ; parameters of the current command
+V_DRIVES  equ WORK+19h  ; what 07h sends: bit 4 + n set, drive n is there
+P_N      equ WORK+20h  ; parameters of the current command
 P_DRV     equ WORK+21h
 P_TRK     equ WORK+22h
 P_SEC     equ WORK+23h
@@ -108,6 +109,8 @@ start:  ld a,91h        ; A in, B out, C upper half out (all low), lower half in
         ld (V_MODE+1),a
         ld a,80h
         ld (V_STATUS),a
+        ld a,0Fh        ; no drives known before INITIALIZE
+        ld (V_DRIVES),a
         call fdc_specify
 
 ; ------------------------------------------------------------------ command loop
@@ -366,10 +369,23 @@ c_init:                         ; 00h
         ld a,03h
         out (MOTOR),a
         call fdc_specify
+        ; a drive is there when its head finds track 0 (a normal end, ST0 =
+        ; 20h + drive), with or without a disk in it
+        ld e,0Fh
         xor a
         call recalibrate
-        ld a,1
+        ld a,b
+        cp 20h
+        jr nz,.d1
+        set 4,e
+.d1:    ld a,1
         call recalibrate
+        ld a,b
+        cp 21h
+        jr nz,.d2
+        set 5,e
+.d2:    ld a,e
+        ld (V_DRIVES),a
         ld a,80h
         ld (V_STATUS),a
         ret
@@ -483,18 +499,9 @@ c_result:                       ; 06h
         ld a,(V_STATUS)
         jp send_byte
 
-c_drive:                        ; 07h: bit 4 + n: a disk in drive n
-        ld e,0Fh
-        ld a,0
-        call drive_ready
-        jr z,.d1
-        set 4,e
-.d1:    ld a,1
-        call drive_ready
-        jr z,.d2
-        set 5,e
-.d2:    ld a,e
-        jp send_byte
+c_drive:                        ; 07h: bit 4 + n: drive n is there (as INITIALIZE
+        ld a,(V_DRIVES)         ; found it; N88-BASIC counts these bits). Not
+        jp send_byte            ; whether a disk is in: that is 23h
 
 c_test:                         ; 08h: memory test result (always good)
         ld a,80h
@@ -761,7 +768,7 @@ seek:                           ; C: drive, D: cylinder
         call fdc_out
         jr sense_int
 
-; A: drive
+; A: drive. Returns ST0 in B.
 recalibrate:
         and 1
         ld c,a
@@ -771,8 +778,9 @@ recalibrate:
         call fdc_out
         call sense_int
         ld hl,V_CYL
-        ld b,0
-        add hl,bc
+        ld a,l
+        add a,c
+        ld l,a                  ; (V_CYL is 7F04h: no carry)
         ld (hl),0
         ret
 

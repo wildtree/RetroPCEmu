@@ -151,11 +151,13 @@ boot:   xor a
         call put_data
 
 wait_disk:
-        ld a,07h                ; drive status
+        ld a,23h                ; a disk in drive 1? (00h yes, FFh no)
         call put_cmd
+        xor a
+        call put_data
         call get_data
-        bit 4,a                 ; a disk in drive 1?
-        jr nz,read_ipl
+        or a
+        jr z,read_ipl
         ld hl,msg_insert
         call show
         call pause

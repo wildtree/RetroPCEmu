@@ -86,11 +86,16 @@ space = "io"
 port = 0xF4
 write = "drive_mode"
 
+# The drives give the FDC no ready signal for the disk: SEEK / RECALIBRATE end
+# normally on an empty drive. The ROM's INITIALIZE counts the drives whose RECALIBRATE
+# ends normally (ST0 = 20h + drive), and N88-BASIC goes by that count (EC7Dh), so a
+# drive 2 with no disk in it at start-up is still a drive.
 [[device]]
 name = "fdc"
 type = "upd765"
 drives = 2
 slot_prefix = "fdd"
+seek_without_disk = true
 inputs = { hd_mode = "drive_mode & 3" }
 io = [
   { space = "io", base = 0xFA, reg = 0, count = 2 },
