@@ -270,10 +270,11 @@ time_source = "host"
 inputs = { cmd = "cal & 7", stb = "cal[3]", clk = "cal[4]", din = "cal[5]" }
 outputs = { dout = "cal_dout" }
 
-# DIP switch 2 (read on 31h; 1 = off)
+# DIP switch 2 (read on 31h; 1 = off), as shipped: 2-3 on (80 columns), 2-4 on
+# (25 lines), 2-5 on (the memory switches are kept at reset)
 [[signal]]
 name = "dipsw2"
-expr = "0xFF"
+expr = "0xE3"
 
 # Port B (33h): bits 7-5 the RS-232C CI / CS / CD (1 = off), bit 3 a 24kHz
 # (400-line) monitor, bits 2-1 no parity errors, bit 0 the calendar's data.
@@ -289,7 +290,8 @@ outputs = { pc = "sys_pc" }
 
 # Port B (42h): bits 7-6 the system type (10), bit 5 the 8MHz system clock (the
 # timer at 1.9968MHz), bit 4 DIP SW 1-3 (1 = an RGB monitor, 0 = a plasma display),
-# bit 3 DIP SW 1-8 (0 = the 16-colour mode allowed), bit 2 the printer not busy.
+# bit 3 DIP SW 1-8 (0 = the 16-colour mode allowed), bit 2 the printer not busy,
+# bit 1 the CPU (1 = the V30).
 # Games pick a two-level palette for a plasma display when bit 4 is 0.
 [[device]]
 name = "prnport"
@@ -297,7 +299,7 @@ type = "i8255"
 sync = "none"
 io = [{ space = "io", base = 0x40, reg = 0, count = 1 }, { space = "io", base = 0x42, reg = 1, count = 1 },
       { space = "io", base = 0x44, reg = 2, count = 1 }, { space = "io", base = 0x46, reg = 3, count = 1 }]
-inputs = { pb = "0x94 | (clock10 ? 0 : 0x20) | (color16 ? 0 : 0x08)" }
+inputs = { pb = "0x96 | (clock10 ? 0 : 0x20) | (color16 ? 0 : 0x08)" }
 
 [[device]]
 name = "keyboard"
@@ -306,13 +308,12 @@ keymap = "pc98_keymap.toml"
 io = [{ space = "io", base = 0x41, reg = 0, count = 1 }, { space = "io", base = 0x43, reg = 1, count = 1 }]
 outputs = { int = "kb_int" }
 
-# the bus mouse interface (8255 at 7FD9h-7FDFh, the interrupt rate at BFDBh)
+# the bus mouse interface (8255 at 7FD9h-7FDFh; the VM2 has no interrupt rate port)
 [[device]]
 name = "mouse"
 type = "pc98_mouse"
 io = [{ space = "io", base = 0x7FD9, reg = 0, count = 1 }, { space = "io", base = 0x7FDB, reg = 1, count = 1 },
-      { space = "io", base = 0x7FDD, reg = 2, count = 1 }, { space = "io", base = 0x7FDF, reg = 3, count = 1 },
-      { space = "io", base = 0xBFDB, reg = 4, count = 1 }]
+      { space = "io", base = 0x7FDD, reg = 2, count = 1 }, { space = "io", base = 0x7FDF, reg = 3, count = 1 }]
 outputs = { int = "mouse_irq" }
 
 [[device]]
@@ -322,13 +323,16 @@ clocks = ["timer", "timer", "timer"]
 audio = 1
 volume = 0.4
 io = [{ space = "io", base = 0x71, reg = 0, count = 1 }, { space = "io", base = 0x73, reg = 1, count = 1 },
-      { space = "io", base = 0x75, reg = 2, count = 1 }, { space = "io", base = 0x77, reg = 3, count = 1 }]
+      { space = "io", base = 0x75, reg = 2, count = 1 }, { space = "io", base = 0x77, reg = 3, count = 1 },
+      # the beep counter and the control word again at 3FDBh / 3FDFh
+      { space = "io", base = 0x3FDB, reg = 1, count = 1 }, { space = "io", base = 0x3FDF, reg = 3, count = 1 }]
 inputs = { sound1 = "!sys_pc[3]" }
 outputs = { out0 = "timer_out0" }
 
 # ======================================================================= floppy disks
 
-# BEh bit 1: the interface the drives answer to (1MB / 640KB)
+# BEh bit 1: the interface the drives answer to (1MB / 640KB); bit 0 the drive
+# motor's mode. Bit 3 reads 1 (the drives are 2HD / 2DD drives).
 [[latch]]
 name = "fdmode"
 reset = 0x02
@@ -336,21 +340,25 @@ reset = 0x02
 [[io]]
 space = "io"
 port = 0xBE
-latch = "fdmode"
+write = "fdmode"
+read = "0x08 | (fdmode & 3)"
 
-# 94h / CCh: control (bit 7 reset, bit 6 ready, bit 4 DMA, bit 3 motor; latched only)
+# 94h / CCh: control (bit 7 the FDC's reset, bit 6 ready, bit 4 DMA, bit 3 motor).
+# Read: the interface's ID (94h: the 1MB one, 48h; CCh: the 640KB one, 78h).
 [[latch]]
 name = "fdctl"
 
 [[io]]
 space = "io"
-port = [0x94, 0x94]
+port = 0x94
 write = "fdctl"
+read = "0x48"
 
 [[io]]
 space = "io"
-port = [0xCC, 0xCC]
+port = 0xCC
 write = "fdctl"
+read = "0x78"
 
 [[device]]
 name = "fdc"
@@ -363,7 +371,7 @@ io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 
       { space = "io", base = 0xC8, reg = 0, count = 1 }, { space = "io", base = 0xCA, reg = 1, count = 1 },
       # DMA ch 2 (1MB) and ch 3 (640KB) both reach the data register
       { space = "dack", base = 2, reg = 4, count = 1 }, { space = "dack", base = 3, reg = 4, count = 1 }]
-inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc" }
+inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc", reset = "fdctl[7]" }
 outputs = { int = "fdc_int", drq = "fdc_drq" }
 
 # ======================================================================= video
@@ -387,6 +395,10 @@ io = [
   { space = "io", base = 0xA5, reg = 15, count = 1 }, { space = "io", base = 0xA9, reg = 16, count = 1 },
   # the GRCG
   { space = "io", base = 0x7C, reg = 17, count = 1, dir = "w" }, { space = "io", base = 0x7E, reg = 18, count = 1, dir = "w" },
+  # the line counter: PL, BL, CL, SSL, SUR, SDR
+  { space = "io", base = 0x70, reg = 19, count = 1, dir = "w" }, { space = "io", base = 0x72, reg = 20, count = 1, dir = "w" },
+  { space = "io", base = 0x74, reg = 21, count = 1, dir = "w" }, { space = "io", base = 0x76, reg = 22, count = 1, dir = "w" },
+  { space = "io", base = 0x78, reg = 23, count = 1, dir = "w" }, { space = "io", base = 0x7A, reg = 24, count = 1, dir = "w" },
 ]
 inputs = { board16 = "color16" }
 outputs = { crtv = "crtv", vsync = "vsync", access = "gaccess", grcg = "grcg" }
@@ -405,7 +417,7 @@ layers = [{ device = "video" }]
 [[module]]
 file = "parts/pc9801_26k.toml"
 prefix = "snd"
-connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq" }
+connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq", int_sel = "snd_int" }
 
 [[module]]
 file = "parts/pc98_iobank.toml"

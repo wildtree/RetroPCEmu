@@ -1,6 +1,6 @@
 //! PC-9801 bus mouse interface: an 8255 (7FD9h port A, 7FDBh port B, 7FDDh port C,
 //! 7FDFh control) with the mouse's two movement counters, and the interrupt timer
-//! (BFDBh).
+//! (its rate port is BFDBh on the models that have one; the PC-9801VM2 does not).
 //!
 //! The host mouse's movement adds to the counters (right and down positive). A write
 //! of port C with bit 7 (HC) going 0 -> 1 latches both counters (clamped to
@@ -8,7 +8,7 @@
 //! chosen by port C bits 6-5 (00 X low, 01 X high, 10 Y low, 11 Y high; with HC 0
 //! the live counters). Port A bit 7 is the left button and bit 5 the right one, 0
 //! when pressed. While port C bit 4 is 0 the interface raises its interrupt line
-//! (a short pulse) 120 times a second, or 60 / 30 / 15 by BFDBh bits 1-0.
+//! (a short pulse) 120 times a second, or 60 / 30 / 15 by the rate port's bits 1-0.
 //!
 //! regs:    0 port A (r), 1 port B (r: 00h), 2 port C (r / w: bits 7-4 as above,
 //!          bits 3-0 read 0), 3 control (w: bit 7 = 1 a mode word, ignored; 0 sets

@@ -3,7 +3,8 @@
 //! regs:    0 = main status (r), 1 = data (r/w), 2 = terminal count (r or w pulses TC),
 //!          3 = motor control (w: bit n = drive n motor)
 //! inputs:  tc (terminal count on its rising edge, for controllers that pulse it
-//!          through a register bit), hd_mode (when connected: bit n = 1 puts drive n
+//!          through a register bit), reset (the RESET pin: its rising edge resets the
+//!          controller, when connected), hd_mode (when connected: bit n = 1 puts drive n
 //!          in 2HD mode, 0 in 2D/2DD mode; a disk of the other density is not read
 //!          (no address mark), and FORMAT records the density in the image)
 //! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
@@ -172,6 +173,9 @@ impl Upd765 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let n = bc.int("drives", 2).clamp(1, 4) as usize;
         bc.input_listen("tc", 0, 0);
+        if bc.has_input("reset") {
+            bc.input_listen("reset", 0, 1);
+        }
         let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
         let mut drives = vec![];
         for _ in 0..n {
@@ -746,6 +750,8 @@ impl Device for Upd765 {
     fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
         if input == 0 && value != 0 {
             self.terminal_count(ctx);
+        } else if input == 1 && value != 0 {
+            self.reset(ctx);
         }
     }
     fn reset(&mut self, ctx: &mut Ctx) {

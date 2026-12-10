@@ -2,7 +2,8 @@
 #
 # The OPN at 0188h (address / status) and 018Ah (data, and reading back the SSG
 # registers), clocked at 3.9936MHz. The SSG's port A reads the joystick port
-# (bits 0-3 up / down / left / right, bits 4-5 triggers, active low); port B is
+# (bits 0-3 up / down / left / right, bits 4-5 triggers, active low; bits 7-6 the
+# interrupt jumper: 00 INT0, 10 INT41, 11 INT5, 01 INT6); port B is
 # an output (bit 6 selects which of the two joysticks is read: only one is wired
 # here). The board's interrupt goes to one of INT0 / INT41 / INT5 / INT6 by a
 # jumper: the machine picks the line (`irq` below).
@@ -11,12 +12,15 @@
 #   [[module]]
 #   file = "parts/pc9801_26k.toml"
 #   prefix = "snd"
-#   connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq" }
+#   connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq",
+#               int_sel = "snd_int" }
 #
 #   host_io    the machine's I/O space
 #   host_mem   the machine's memory space (for the board's sound BIOS ROM)
 #   connected  non-zero while the board is fitted (a [[switch]] of the machine)
 #   irq        the OPN's interrupt (timer A / B)
+#   int_sel    the interrupt jumper, as port A reports it: 0 INT0, 1 INT41, 2 INT5,
+#              3 INT6 (the machine routes `irq` to that line itself)
 #
 # ROM (optional, from the machine's ROM folder): SOUND.ROM, the board's 16KB sound
 # BIOS, at CC000h-CFFFFh. Without it the area reads FFh (N88-BASIC(86) then has
@@ -45,7 +49,7 @@ type = "ym2203"
 clock = "opn"
 io = [{ space = "host_io", base = 0x188, reg = 0, count = 1 },
       { space = "host_io", base = 0x18A, reg = 1, count = 1 }]
-inputs = { porta = "~joy & 0x3F | 0xC0", enable = "connected" }
+inputs = { porta = "~joy & 0x3F | (int_sel == 0 ? 0x00 : int_sel == 1 ? 0x80 : int_sel == 2 ? 0xC0 : 0x40)", enable = "connected" }
 outputs = { irq = "opn_irq" }
 volume = 1.0
 

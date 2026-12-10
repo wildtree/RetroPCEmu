@@ -219,6 +219,67 @@ fn int18_42_shows_the_upper_or_lower_200_lines() {
     }
 }
 
+/// Keys with GRPH, CTRL and SHIFT through INT 18h 00h, then the 20-line mode
+/// (INT 18h 0Ah) and an unknown disk command (INT 1Bh).
+#[test]
+fn int18_keys_line_counter_and_an_unknown_disk_command() {
+    let src = "
+        cpu 8086
+        org 0
+        xor ax, ax
+        mov es, ax
+        mov di, 0600h
+        mov cx, 6
+    next:
+        mov ah, 0
+        int 18h
+        stosw
+        loop next
+        mov ax, 0A01h           ; 20 lines a screen
+        int 18h
+        mov ax, 0B90h           ; command 0Bh: none
+        int 1Bh
+        pushf
+        mov [es:0610h], ah
+        pop ax
+        mov [es:0612h], ax
+    stop: hlt
+        jmp stop
+    ";
+    let boot = emu_asm::assemble(src).unwrap().bytes;
+    let mut m = machine();
+    m.insert_media("fdd0", fdi_2hd(&boot), "boot.fdi").unwrap();
+    m.run_for(1500 * MS);
+    let id = m.device_id("video").unwrap();
+    let lc = |m: &Machine| m.devs[id as usize].borrow().query("line_counter").unwrap();
+    assert_eq!(lc(&m), 0x10_0F_00, "25 rows: PL 00h, BL 0Fh, CL 10h");
+    let chord = |m: &mut Machine, held: Option<&str>, key: &str| {
+        let h = held.map(|n| key_code(n).unwrap());
+        if let Some(h) = h {
+            m.key_event(h, true);
+            m.run_for(60 * MS);
+        }
+        keys(m, &[key]);
+        if let Some(h) = h {
+            m.key_event(h, false);
+            m.run_for(60 * MS);
+        }
+    };
+    chord(&mut m, Some("AltLeft"), "KeyQ");
+    chord(&mut m, Some("ControlLeft"), "Escape");
+    chord(&mut m, Some("ShiftLeft"), "F1");
+    chord(&mut m, Some("ControlLeft"), "F1");
+    chord(&mut m, Some("AltLeft"), "F1"); // GRPH + f.1: no key data
+    chord(&mut m, None, "F11");
+    chord(&mut m, Some("ShiftLeft"), "F11");
+    m.run_for(200 * MS);
+    let got: Vec<u16> = (0..6).map(|i| word(&m, 0x600 + i * 2)).collect();
+    assert_eq!(got, [0x109C, 0x001B, 0x8200, 0x9200, 0x5200, 0xC200], "{:04X?}", got);
+    assert_eq!(lc(&m), 0x10_11_1E, "20 rows: PL 1Eh, BL 11h, CL 10h");
+    assert_eq!(rd(&m, 0x610), 0x00, "an unknown disk command ends normally");
+    assert_eq!(word(&m, 0x612) & 1, 0, "CF clear");
+}
+
 /// Folder of the MS-DOS images: $PC98_DISKS.
 fn disks() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var_os("PC98_DISKS")?);

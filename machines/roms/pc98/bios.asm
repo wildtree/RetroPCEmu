@@ -7,16 +7,19 @@
 ; would start ROM BASIC, says so.
 ;
 ; Done:
-;   reset: the interrupt controllers, timer, DMA, the two GDCs, the text screen,
-;     the memory switches (in the text VRAM), the work area, the vectors
+;   reset: the interrupt controllers, timer, DMA, the two GDCs, the line counter,
+;     the text screen, the memory switches (in the text VRAM), the work area, the
+;     vectors. Checked against NEC's PC-9800 technical data books (key data,
+;     the CRT and disk calls, the status codes).
 ;   INT 09h  keyboard: key status, shift keys, the 16-word key buffer, the eight
 ;            key tables at FD80:0E00h (normal, SHIFT, CAPS, SHIFT+CAPS, kana,
-;            SHIFT+kana, GRPH, CTRL)
+;            SHIFT+kana, GRPH, CTRL; STOP, COPY and f.1-f.15 with SHIFT / CTRL)
 ;   INT 18h  keyboard 00h-05h; text 0Ah-14h, 16h-18h, 1Ah, 1Bh; graphics 40h-43h
 ;   INT 1Bh  floppy disks on the 1MB (DA 90h, 30h / B0h for 1.44MB disks, 10h) and
 ;            640KB (70h, 50h, F0h) interfaces through the uPD765A and DMA:
 ;            seek, verify, read, write, read ID, format, sense, recalibrate,
-;            initialize; hard disks (00h, 80h): not ready
+;            initialize; hard disks (00h, 80h): not ready; other commands end
+;            normally
 ;   INT 1Ch  the calendar clock (00h, 01h), the interval timer (02h, 03h)
 ;   INT 08h  the interval timer's count, calling the user's routine through INT 07h
 ;   INT 19h / 1Ah  RS-232C and printer: present, do nothing
@@ -95,7 +98,8 @@ start:
         out     11h, al         ; command: (DACK active high on the PC-9801)
         mov     al, 0Fh
         out     1Fh, al         ; mask all
-        ; timer: ch 0 interval (stopped), ch 1 the beep (2kHz), ch 2 RS-232C
+        ; timer: ch 0 interval (stopped), ch 1 the beep (2kHz: 1229 at 2.4576MHz,
+        ; 998 at 1.9968MHz), ch 2 RS-232C
         mov     al, 30h
         out     77h, al
         xor     al, al
@@ -103,9 +107,13 @@ start:
         out     71h, al
         mov     al, 76h
         out     77h, al
-        mov     al, 0CDh
-        out     73h, al
-        mov     al, 04h
+        in      al, 42h         ; bit 5: the 8MHz clock
+        test    al, 20h
+        mov     ax, 1229
+        jz      .beep
+        mov     ax, 998
+.beep:  out     73h, al
+        mov     al, ah
         out     73h, al
         mov     al, 0B6h
         out     77h, al
@@ -404,7 +412,7 @@ kb_translate:
         mov     si, [KB_SHIFT_TBL]
         cmp     al, 60h
         jae     .func
-        cmp     al, 52h
+        cmp     al, 57h
         jae     .none
         mov     bl, al
         xor     bh, bh
@@ -415,28 +423,37 @@ kb_translate:
         cmp     ah, 3Eh
         je      .code
         cmp     ah, 51h
-        je      .code
+        jae     .code
         cmp     al, 0FFh
         je      .none
         jmp     .x
-        ; XFER / HOME / NFER: the table gives the code in AH, AL = 0
+        ; XFER / HOME CLR / NFER / f.11-f.15: the table gives AH, AL = 0
 .code:  cmp     al, 0FFh
         je      .none
         mov     ah, al
         xor     al, al
         jmp     .x
-        ; f.1-f.10 (62h-6Bh): table entries 56h-5Fh give AH
-.func:  cmp     al, 62h
-        jb      .none
-        cmp     al, 6Bh
+        ; STOP, COPY, f.1-f.10 (60h-6Bh): none with GRPH; f.n + 20h with SHIFT,
+        ; + 30h with CTRL
+.func:  cmp     al, 6Bh
         ja      .none
-        sub     al, 0Ch
-        mov     bl, al
-        xor     bh, bh
-        mov     ah, [es:bx+si]
+        mov     ah, al
         xor     al, al
-        cmp     ah, 0FFh
-        jne     .x
+        mov     bl, [SHIFT_STS]
+        test    bl, 10h
+        jnz     .ctrl
+        test    bl, 08h
+        jnz     .none
+        test    bl, 01h
+        jz      .x
+        cmp     ah, 62h
+        jb      .x
+        add     ah, 20h
+        jmp     .x
+.ctrl:  cmp     ah, 62h
+        jb      .x
+        add     ah, 30h
+        jmp     .x
 .none:  mov     ax, 0FFFFh
 .x:     pop     si
         pop     bx
@@ -653,6 +670,8 @@ crt_init:
         xor     al, al
         out     0A4h, al
         out     0A6h, al
+        mov     al, 0Fh                 ; the line counter: 25 rows of 16 lines
+        call    lc_set
         mov     byte [CRT_STS], 80h
         mov     byte [CRT_RASTER], 0Fh
         mov     word [CRT_W_RASTER], 1900h
@@ -701,11 +720,30 @@ c0A:    push    ax
         jz      .r
         mov     al, 13h
 .r:     mov     [CRT_RASTER], al
+        call    lc_set
         pop     cx
         pop     ax
         push    ax
         xor     al, al
         call    c10
+        pop     ax
+        ret
+; the line counter for rows of AL + 1 lines (0Fh: 16, 13h: 20): the character
+; face (16 lines) in the middle, the underline on the last line
+lc_set: push    ax
+        cmp     al, 13h
+        mov     ax, 0F00h               ; PL 00h, BL 0Fh
+        jne     .s
+        mov     ax, 111Eh               ; PL 1Eh, BL 11h
+.s:     out     70h, al
+        mov     al, ah
+        out     72h, al
+        mov     al, 10h                 ; CL: 16 lines
+        out     74h, al
+        xor     al, al                  ; no smooth scroll
+        out     76h, al
+        out     78h, al
+        out     7Ah, al
         pop     ax
         ret
 ; 0Bh: AL = mode
@@ -744,7 +782,8 @@ c0E:    push    ax
         call    tprm
         pop     ax
         ret
-; 0Fh: DL areas from DH, table at BX:CX (start byte, rows: a word each)
+; 0Fh: DL areas from DH, table at BX:CX (start word as the GDC sees it, rows: a
+; word each)
 c0F:    push    ax
         push    bx
         push    cx
@@ -763,7 +802,6 @@ c0F:    push    ax
         xor     ch, ch
         jcxz    .x
 .a:     mov     ax, [es:si]
-        shr     ax, 1
         call    tprm
         mov     al, ah
         call    tprm
@@ -931,12 +969,11 @@ c16:    push    ax
         xor     ah, ah
         mov     cx, 1000h
         rep stosw
-        mov     di, 2000h
-        mov     al, dh
+        mov     di, 2000h               ; attributes (the odd bytes 0), up to the
+        mov     al, dh                  ; memory switches
+        xor     ah, ah
         mov     cx, 0FF0h
-.a:     stosb
-        inc     di
-        loop    .a
+        rep stosw
         pop     es
         pop     di
         pop     cx
@@ -1008,7 +1045,8 @@ g41:    push    ax
         call    gcmd
         pop     ax
         ret
-; 42h: CH bits 7-6: 11 = 400 lines, 10 = the upper 200, 01 = the lower 200;
+; 42h: CH bits 7-6: 11 = ALL (400 lines), 10 = LOWER (200 lines from 0), 01 =
+; UPPER (200 lines from byte 16000);
 ; bit 4: the page shown; bit 5: monochrome
 g42:    push    ax
         push    cx
@@ -1029,10 +1067,10 @@ g42:    push    ax
         and     al, 0C0h
         cmp     al, 0C0h
         je      .all
-        xor     cx, cx                  ; 80h: the upper 200 lines, from 0
+        xor     cx, cx                  ; 80h: LOWER, from 0
         cmp     al, 40h
         jne     .area
-        mov     cx, 1F40h               ; 40h: the lower, from line 200 (8000 words)
+        mov     cx, 1F40h               ; 40h: UPPER, from line 200 (8000 words)
 .area:  mov     al, 09h                 ; 200 lines (the odd lines blank)
         out     68h, al
         mov     al, cl                  ; area 1: 200 lines from CX
@@ -1242,9 +1280,7 @@ int1b:
         je      .rw
         cmp     al, 01h
         je      .rw
-        mov     ah, 40h
-        jmp     .ret
-.ok:    xor     ah, ah
+.ok:    xor     ah, ah                  ; 03h, 0Eh and unknown commands: done
         jmp     .ret
 .sense: mov     al, 04h             ; SENSE DRIVE STATUS
         call    fdc_out
@@ -1256,11 +1292,20 @@ int1b:
         mov     al, [bp+L_ST]       ; ST3
         test    al, 20h
         jz      .ret
-        xor     ah, ah
+        mov     ah, 01h             ; double-sided (the 1MB / 640KB drives always)
         test    byte [bp+L_CH], 1
-        jnz     .s640
-        or      ah, 01h             ; a 2HD drive
-.s640:  test    al, 40h
+        jz      .s1m
+        mov     cl, [bp+L_AX]       ; 640KB: bit 2 = 80 cylinders (F2HD_MODE bit 4 + unit)
+        and     cl, 3
+        add     cl, 4
+        xor     bx, bx
+        mov     ds, bx              ; (BX and DS are restored on the way out)
+        mov     ch, [F2HD_MODE]
+        shr     ch, cl
+        test    ch, 1
+        jz      .s1m
+        or      ah, 04h
+.s1m:   test    al, 40h
         jz      .ret
         or      ah, 10h             ; write protected
         jmp     .ret
@@ -1645,6 +1690,12 @@ fdc_status:
 .ma:    mov     ah, 30h
         test    al, 80h
         jnz     .x
+        mov     ah, 0D0h            ; bad cylinder
+        test    byte [bp+L_ST+2], 02h
+        jnz     .x
+        mov     ah, 40h             ; equipment check
+        test    byte [bp+L_ST], 10h
+        jnz     .x
         mov     ah, 80h
 .x:     ret
 
@@ -1968,79 +2019,69 @@ msg_insert: db  "Insert a system disk.", 0
 msg_basic:  db  "ROM BASIC is not available.", 0
 
 ; ================================================================== key tables
-; FD80:0E00h: 8 tables of 60h bytes, by key code; FFh = no character. For 35h
-; (XFER), 3Eh (HOME CLR), 51h (NFER) the entry is the code for AH (AL = 0); 56h-5Fh
-; give AH for f.1-f.10 (62h-6Bh).
+; FD80:0E00h: 8 tables of 60h bytes (the shift states: normal, SHIFT, CAPS,
+; SHIFT + CAPS, kana, SHIFT + kana, GRPH, CTRL), by key code: AL for the key;
+; FFh = no character. For 35h (XFER), 3Eh (HOME CLR), 51h (NFER) and 52h-56h
+; (f.11-f.15) the entry is AH instead (AL = 0); 36h-3Dh and 3Fh give AL = 0.
         org     KEYTBL_AT
         assert  $ < 8000h
 
 ; 0: normal
-        db      1Bh, "1234567890-^", 5Ch, 08h, 09h                  ; 00h-0Fh
-        db      "qwertyuiop@[", 0Dh, "asdfghjkl;:", "]"              ; 10h-28h
-        db      "zxcvbnm,./_", 20h                                  ; 29h-34h
-        db      35h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 3Eh, 00h ; 35h-3Fh
-        db      "-/789*456+123=0,."                                 ; 40h-50h
-        db      51h, 0FFh, 0FFh, 0FFh, 0FFh                         ; 51h-55h
-        db      62h, 63h, 64h, 65h, 66h, 67h, 68h, 69h, 6Ah, 6Bh    ; 56h-5Fh
+        db      1Bh, 31h, 32h, 33h, 34h, 35h, 36h, 37h, 38h, 39h, 30h, 2Dh, 5Eh, 5Ch, 08h, 09h  ; 00h-0Fh
+        db      71h, 77h, 65h, 72h, 74h, 79h, 75h, 69h, 6Fh, 70h, 40h, 5Bh, 0Dh, 61h, 73h, 64h  ; 10h-1Fh
+        db      66h, 67h, 68h, 6Ah, 6Bh, 6Ch, 3Bh, 3Ah, 5Dh, 7Ah, 78h, 63h, 76h, 62h, 6Eh, 6Dh  ; 20h-2Fh
+        db      2Ch, 2Eh, 2Fh, 0FCh, 20h, 35h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 3Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 51h, 52h, 53h, 54h, 55h, 56h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 1: SHIFT
-        db      1Bh, "!", 22h, "#$%&'()0=`", "|", 08h, 09h
-        db      "QWERTYUIOP~{", 0Dh, "ASDFGHJKL+*", "}"
-        db      "ZXCVBNM<>?_", 20h
-        db      0A5h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 0AEh, 00h
-        db      "-/789*456+123=0,."
-        db      0A1h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      82h, 83h, 84h, 85h, 86h, 87h, 88h, 89h, 8Ah, 8Bh
+        db      1Bh, 21h, 22h, 23h, 24h, 25h, 26h, 27h, 28h, 29h, 30h, 3Dh, 60h, 7Ch, 08h, 09h  ; 00h-0Fh
+        db      51h, 57h, 45h, 52h, 54h, 59h, 55h, 49h, 4Fh, 50h, 7Eh, 7Bh, 0Dh, 41h, 53h, 44h  ; 10h-1Fh
+        db      46h, 47h, 48h, 4Ah, 4Bh, 4Ch, 2Bh, 2Ah, 7Dh, 5Ah, 58h, 43h, 56h, 42h, 4Eh, 4Dh  ; 20h-2Fh
+        db      3Ch, 3Eh, 3Fh, 5Fh, 20h, 0A5h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 5Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 0A1h, 0C2h, 0C3h, 0C4h, 0C5h, 0C6h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 2: CAPS
-        db      1Bh, "1234567890-^", 5Ch, 08h, 09h
-        db      "QWERTYUIOP@[", 0Dh, "ASDFGHJKL;:", "]"
-        db      "ZXCVBNM,./_", 20h
-        db      35h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 3Eh, 00h
-        db      "-/789*456+123=0,."
-        db      51h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      62h, 63h, 64h, 65h, 66h, 67h, 68h, 69h, 6Ah, 6Bh
+        db      1Bh, 31h, 32h, 33h, 34h, 35h, 36h, 37h, 38h, 39h, 30h, 2Dh, 5Eh, 5Ch, 08h, 09h  ; 00h-0Fh
+        db      51h, 57h, 45h, 52h, 54h, 59h, 55h, 49h, 4Fh, 50h, 40h, 5Bh, 0Dh, 41h, 53h, 44h  ; 10h-1Fh
+        db      46h, 47h, 48h, 4Ah, 4Bh, 4Ch, 3Bh, 3Ah, 5Dh, 5Ah, 58h, 43h, 56h, 42h, 4Eh, 4Dh  ; 20h-2Fh
+        db      2Ch, 2Eh, 2Fh, 0FCh, 20h, 35h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 3Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 51h, 52h, 53h, 54h, 55h, 56h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 3: SHIFT + CAPS
-        db      1Bh, "!", 22h, "#$%&'()0=`", "|", 08h, 09h
-        db      "qwertyuiop~{", 0Dh, "asdfghjkl+*", "}"
-        db      "zxcvbnm<>?_", 20h
-        db      0A5h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 0AEh, 00h
-        db      "-/789*456+123=0,."
-        db      0A1h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      82h, 83h, 84h, 85h, 86h, 87h, 88h, 89h, 8Ah, 8Bh
+        db      1Bh, 21h, 22h, 23h, 24h, 25h, 26h, 27h, 28h, 29h, 30h, 3Dh, 60h, 7Ch, 08h, 09h  ; 00h-0Fh
+        db      71h, 77h, 65h, 72h, 74h, 79h, 75h, 69h, 6Fh, 70h, 7Eh, 7Bh, 0Dh, 61h, 73h, 64h  ; 10h-1Fh
+        db      66h, 67h, 68h, 6Ah, 6Bh, 6Ch, 2Bh, 2Ah, 7Dh, 7Ah, 78h, 63h, 76h, 62h, 6Eh, 6Dh  ; 20h-2Fh
+        db      3Ch, 3Eh, 3Fh, 5Fh, 20h, 0A5h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 5Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 0A1h, 0C2h, 0C3h, 0C4h, 0C5h, 0C6h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 4: kana
-        db      1Bh, 0C7h, 0CCh, 0B1h, 0B3h, 0B4h, 0B5h, 0D4h, 0D5h, 0D6h, 0DCh, 0CEh, 0CDh, 0B0h, 08h, 09h
-        db      0C0h, 0C3h, 0B2h, 0BDh, 0B6h, 0DDh, 0C5h, 0C6h, 0D7h, 0BEh, 0DEh, 0DFh, 0Dh
-        db      0C1h, 0C4h, 0BCh, 0CAh, 0B7h, 0B8h, 0CFh, 0C9h, 0D8h, 0DAh, 0B9h, 0D1h
-        db      0C2h, 0BBh, 0BFh, 0CBh, 0BAh, 0D0h, 0D3h, 0C8h, 0D9h, 0D2h, 0DBh, 20h
-        db      35h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 3Eh, 00h
-        db      "-/789*456+123=0,."
-        db      51h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      62h, 63h, 64h, 65h, 66h, 67h, 68h, 69h, 6Ah, 6Bh
+        db      1Bh, 0C7h, 0CCh, 0B1h, 0B3h, 0B4h, 0B5h, 0D4h, 0D5h, 0D6h, 0DCh, 0CEh, 0CDh, 0B0h, 08h, 09h  ; 00h-0Fh
+        db      0C0h, 0C3h, 0B2h, 0BDh, 0B6h, 0DDh, 0C5h, 0C6h, 0D7h, 0BEh, 0DEh, 0DFh, 0Dh, 0C1h, 0C4h, 0BCh  ; 10h-1Fh
+        db      0CAh, 0B7h, 0B8h, 0CFh, 0C9h, 0D8h, 0DAh, 0B9h, 0D1h, 0C2h, 0BBh, 0BFh, 0CBh, 0BAh, 0D0h, 0D3h  ; 20h-2Fh
+        db      0C8h, 0D9h, 0D2h, 0DBh, 20h, 35h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 3Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 51h, 52h, 53h, 54h, 55h, 56h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 5: SHIFT + kana
-        db      1Bh, 0C7h, 0CCh, 0A7h, 0A9h, 0AAh, 0ABh, 0ACh, 0ADh, 0AEh, 0A6h, 0CEh, 0CDh, 0B0h, 08h, 09h
-        db      0C0h, 0C3h, 0A8h, 0BDh, 0B6h, 0DDh, 0C5h, 0C6h, 0D7h, 0BEh, 0DEh, 0A2h, 0Dh
-        db      0C1h, 0C4h, 0BCh, 0CAh, 0B7h, 0B8h, 0CFh, 0C9h, 0D8h, 0DAh, 0B9h, 0A3h
-        db      0AFh, 0BBh, 0BFh, 0CBh, 0BAh, 0D0h, 0D3h, 0A4h, 0A1h, 0A5h, 0DBh, 20h
-        db      0A5h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 0AEh, 00h
-        db      "-/789*456+123=0,."
-        db      0A1h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      82h, 83h, 84h, 85h, 86h, 87h, 88h, 89h, 8Ah, 8Bh
-; 6: GRPH (the characters of the normal table)
-        db      1Bh, "1234567890-^", 5Ch, 08h, 09h
-        db      "qwertyuiop@[", 0Dh, "asdfghjkl;:", "]"
-        db      "zxcvbnm,./_", 20h
-        db      35h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 3Eh, 00h
-        db      "-/789*456+123=0,."
-        db      51h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      62h, 63h, 64h, 65h, 66h, 67h, 68h, 69h, 6Ah, 6Bh
+        db      1Bh, 0C7h, 0CCh, 0A7h, 0A9h, 0AAh, 0ABh, 0ACh, 0ADh, 0AEh, 0A6h, 0CEh, 0CDh, 0B0h, 08h, 09h  ; 00h-0Fh
+        db      0C0h, 0C3h, 0A8h, 0BDh, 0B6h, 0DDh, 0C5h, 0C6h, 0D7h, 0BEh, 0DEh, 0A2h, 0Dh, 0C1h, 0C4h, 0BCh  ; 10h-1Fh
+        db      0CAh, 0B7h, 0B8h, 0CFh, 0C9h, 0D8h, 0DAh, 0B9h, 0A3h, 0AFh, 0BBh, 0BFh, 0CBh, 0BAh, 0D0h, 0D3h  ; 20h-2Fh
+        db      0A4h, 0A1h, 0A5h, 0DBh, 20h, 0A5h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 5Eh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 0A1h, 0C2h, 0C3h, 0C4h, 0C5h, 0C6h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
+; 6: GRPH
+        db      1Bh, 0FFh, 0FFh, 0FFh, 0FFh, 0F2h, 0F3h, 0F4h, 0F5h, 0F6h, 0F7h, 8Ch, 8Bh, 0F1h, 08h, 09h  ; 00h-0Fh
+        db      9Ch, 9Dh, 0E4h, 0E5h, 0EEh, 0EFh, 0F0h, 0E8h, 0E9h, 8Dh, 8Ah, 0FFh, 0Dh, 9Eh, 9Fh, 0E6h  ; 10h-1Fh
+        db      0E7h, 0ECh, 0EDh, 0EAh, 0EBh, 8Eh, 89h, 94h, 0FFh, 80h, 81h, 82h, 83h, 84h, 85h, 86h  ; 20h-2Fh
+        db      87h, 88h, 97h, 0FFh, 20h, 35h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 0FFh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 98h, 91h, 99h, 95h, 0E1h, 0E2h, 0E3h, 0E0h, 93h, 8Fh, 92h, 96h, 9Ah, 90h  ; 40h-4Fh
+        db      9Bh, 51h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 ; 7: CTRL
-        db      0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 1Eh, 1Ch, 08h, 09h
-        db      11h, 17h, 05h, 12h, 14h, 19h, 15h, 09h, 0Fh, 10h, 00h, 1Bh, 0Dh
-        db      01h, 13h, 04h, 06h, 07h, 08h, 0Ah, 0Bh, 0Ch, 0FFh, 0FFh, 1Dh
-        db      1Ah, 18h, 03h, 16h, 02h, 0Eh, 0Dh, 0FFh, 0FFh, 0FFh, 1Fh, 20h
-        db      0B5h, 00h, 00h, 00h, 7Fh, 0Bh, 08h, 0Ch, 0Ah, 3Eh, 00h
-        db      "-/789*456+123=0,."
-        db      0B1h, 0FFh, 0FFh, 0FFh, 0FFh
-        db      92h, 93h, 94h, 95h, 96h, 97h, 98h, 99h, 9Ah, 9Bh
+        db      1Bh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 1Eh, 1Ch, 08h, 09h  ; 00h-0Fh
+        db      11h, 17h, 05h, 12h, 14h, 19h, 15h, 09h, 0Fh, 10h, 00h, 1Bh, 0Dh, 01h, 13h, 04h  ; 10h-1Fh
+        db      06h, 07h, 08h, 0Ah, 0Bh, 0Ch, 0FFh, 0FFh, 1Dh, 1Ah, 18h, 03h, 16h, 02h, 0Eh, 0Dh  ; 20h-2Fh
+        db      0FFh, 0FFh, 0FFh, 1Fh, 20h, 0B5h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 00h, 0FFh, 00h  ; 30h-3Fh
+        db      2Dh, 2Fh, 37h, 38h, 39h, 2Ah, 34h, 35h, 36h, 2Bh, 31h, 32h, 33h, 3Dh, 30h, 2Ch  ; 40h-4Fh
+        db      2Eh, 0B1h, 0D2h, 0D3h, 0D4h, 0D5h, 0D6h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 key_end:
         assert  key_end - KEYTBL_AT == 8 * 60h, "the key tables are 8 x 60h bytes"
 

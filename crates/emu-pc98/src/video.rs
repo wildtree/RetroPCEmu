@@ -33,9 +33,15 @@
 //!       (A5h: bits 3-0 line, bit 5 = 1 left half), 16 pattern (A9h: read, or
 //!       write a user-defined character, rows 76h-77h), 17 GRCG mode (7Ch, w:
 //!       bit 7 on, bit 6 RMW (0 = TDW / TCR), bits 3-0 planes I G R B left alone;
-//!       a write restarts the tiles at B), 18 GRCG tile (7Eh, w: B, R, G, I in turn)
+//!       a write restarts the tiles at B), 18 GRCG tile (7Eh, w: B, R, G, I in turn),
+//!       19-24 the line counter (70h PL, 72h BL, 74h CL, 76h SSL, 78h SUR, 7Ah
+//!       SDR, w: bits 4-0): a row's first line counts PL, the character face is
+//!       counts 0 to CL - 1 and the underline is at BL; the rows from the one
+//!       counting SUR as 0 to SDR are the smooth scroll area, whose lines run SSL
+//!       ahead (into the next row)
 //! mem:  the CG window (A4000h-A4FFFh, with KAC dot access: the selected
-//!       character, line n at 2n (left half) and 2n + 1 (right half)); from
+//!       character, line n at 2n (left half) and 2n + 1 (right half); for rows
+//!       2Ch-2Fh, 76h-77h and 79h-7Ch only the odd bytes, the half by A5h); from
 //!       10000h the graphic VRAM of the access page through the GRCG (map it
 //!       over A8000h-BFFFFh at 10000h and E0000h-E7FFFh at 28000h while the
 //!       `grcg` output is 1). TDW writes the tiles into every plane in use, TCR
@@ -46,7 +52,11 @@
 //! high byte; a kanji has JIS first byte - 20h in the low byte (bit 7 set in the
 //! right half's cell) and the second byte in the high byte. Attributes (even
 //! bytes at A2000h): bit 0 shown (0 = secret), 1 blink, 2 reverse, 3 underline,
-//! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B.
+//! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B. Secret
+//! and blink hide the character only; reverse then inverts the cell (a secret one
+//! becomes a solid block); the vertical line and the underline (shifted half a
+//! cell right) are drawn over that. The cursor on a full-width character's left
+//! half covers both halves.
 //!
 //! The picture is 640x400: the graphic screen with the text over it. Timing:
 //! `frame_hz` (56.42) frames of `lines` (440) lines, 400 of them displayed; the
@@ -62,6 +72,9 @@ const EV_VBLANK: u32 = 0;
 const EV_VBLANK_END: u32 = 1;
 
 const USER_ROWS: usize = 2;
+
+/// The line counter at reset: 16-line character faces, no smooth scroll.
+const LC_RESET: [u8; 6] = [0x00, 0x0F, 0x10, 0x00, 0x00, 0x00];
 
 pub struct Pc98Video {
     id: DevId,
@@ -96,6 +109,8 @@ pub struct Pc98Video {
     cg_lo: u8,
     cg_hi: u8,
     cg_line: u8,
+    /// the line counter (70h-7Ah): PL, BL, CL, SSL, SUR, SDR
+    lc: [u8; 6],
     /// user-defined characters (JIS rows 76h-77h): 96 x 32 bytes per row
     user: Vec<u8>,
     crtv_armed: bool,
@@ -195,6 +210,7 @@ impl Pc98Video {
             cg_lo: 0,
             cg_hi: 0,
             cg_line: 0,
+            lc: LC_RESET,
             user: vec![0; USER_ROWS * 96 * 32],
             crtv_armed: false,
             vblank: false,
@@ -309,6 +325,19 @@ impl Pc98Video {
         if (0x56..0x56 + USER_ROWS).contains(&c1) && (0x20..0x80).contains(&c2) {
             let o = ((c1 - 0x56) * 96 + (c2 - 0x20)) * 32 + if right { 16 } else { 0 } + (line & 15);
             self.user[o] = v;
+        }
+    }
+
+    /// The CG window's byte at `offset`: the half it reaches (true = right), or
+    /// None. Rows 2Ch-2Fh, 76h-77h and 79h-7Ch answer on the odd bytes only, the
+    /// half chosen by A5h bit 5; the others have the left half at 2n, the right at
+    /// 2n + 1.
+    fn window_half(&self, offset: u32) -> Option<bool> {
+        let c1 = self.cg_hi & 0x7F;
+        if matches!(c1, 0x0C..=0x0F | 0x56..=0x57 | 0x59..=0x5C) {
+            (offset & 1 != 0).then_some(self.cg_line & 0x20 == 0)
+        } else {
+            Some(offset & 1 != 0)
         }
     }
 
@@ -438,6 +467,9 @@ impl Pc98Video {
         let blink_on = (self.frame / 16) & 1 == 0;
         let cursor_on = g.cursor_shown() && (g.cursor_steady() || (self.frame / g.blink_rate()) & 1 == 0);
         let lines = g.active_lines().clamp(1, 400) as usize;
+        let [pl, bl, cl, ssl, sur, sdr] = self.lc.map(|v| v as usize & 0x1F);
+        let cols = if wide { 40 } else { 80 };
+        let cw = if wide { 16 } else { 8 };
         // areas: (start, lines) in rasters
         let mut y = 0usize;
         for n in 0..4 {
@@ -445,42 +477,60 @@ impl Pc98Video {
             let len = if len == 0 { lines } else { len as usize };
             let end = (y + len).min(lines);
             for yy in y..end {
-                let r = (yy - y) / rl;
-                let l = (yy - y) % rl;
+                let mut r = (yy - y) / rl;
+                let raster = (yy - y) % rl;
+                let mut l = raster;
+                // the smooth scroll area: its lines run SSL ahead, into the next row
+                if (sur + r) & 0x1F <= sdr {
+                    l += ssl;
+                    r += l / rl;
+                    l %= rl;
+                }
+                // the line counter: PL at a row's first line; the character face is
+                // counts 0 to CL - 1, the underline at BL
+                let count = (pl + l) & 0x1F;
+                let glyph_line = if count < cl.min(16) { Some(count) } else { None };
+                let ul_line = count == bl;
+                let cursor_line = cursor_on && (g.cursor_top() as usize..=g.cursor_bottom() as usize).contains(&raster);
                 let row_addr = sad as usize + r * pitch;
                 let dst = &mut out.pixels[yy * 640..(yy + 1) * 640];
-                let cols = if wide { 40 } else { 80 };
+                let mut cursor_next = false;
                 for c in 0..cols {
                     let word = (row_addr + if wide { c * 2 } else { c }) & 0xFFF;
                     let code = u16::from_le_bytes([tv[word * 2], tv[word * 2 + 1]]);
                     let attr = tv[0x2000 + word * 2];
-                    let mut bits = if attr & 0x01 == 0 || (attr & 0x02 != 0 && !blink_on) {
+                    // bit 7 marks a kanji's right half; ANK codes use all 8 bits
+                    let kanji = code & 0xFF00 != 0;
+                    let shown = attr & 0x01 != 0 && (attr & 0x02 == 0 || blink_on);
+                    let mut bits = if !shown {
                         0
                     } else if sg && attr & 0x10 != 0 {
                         // simple graphics: 2 x 4 blocks
                         let k = (l * 4 / rl).min(3);
                         ((code as u8 >> k) & 1) * 0xF0 | ((code as u8 >> (k + 4)) & 1) * 0x0F
-                    } else {
-                        // bit 7 marks a kanji's right half; ANK codes use all 8 bits
-                        let kanji = code & 0xFF00 != 0;
+                    } else if let Some(gl) = glyph_line {
                         let right = kanji && code & 0x80 != 0;
-                        let mut b = self.pattern(font, if kanji { code & !0x80 } else { code }, l, right);
-                        if attr & 0x08 != 0 && l == rl.min(16) - 1 {
-                            b = 0xFF;
-                        }
-                        if !sg && attr & 0x10 != 0 {
-                            b |= 0x80;
-                        }
-                        b
+                        self.pattern(font, if kanji { code & !0x80 } else { code }, gl, right)
+                    } else {
+                        0
                     };
-                    if attr & 0x04 != 0 && attr & 0x01 != 0 {
+                    // reverse covers secret and blinked-off cells too (a solid block);
+                    // the vertical line and the underline are not reversed
+                    if attr & 0x04 != 0 {
                         bits = !bits;
                     }
-                    if cursor_on && word as u32 == (g.ead & 0xFFF) && (g.cursor_top() as usize..=g.cursor_bottom() as usize).contains(&l) {
-                        bits = !bits;
+                    if !sg && attr & 0x10 != 0 {
+                        bits |= 0x80;
                     }
-                    if bits == 0 {
-                        continue;
+                    let mut cursor = cursor_next;
+                    cursor_next = false;
+                    if cursor_line && word as u32 == (g.ead & 0xFFF) {
+                        cursor = true;
+                        // on a full-width character's left half it covers both halves
+                        cursor_next = kanji && code & 0x80 == 0 && !(0x09..=0x0B).contains(&(code & 0x7F));
+                    }
+                    if cursor {
+                        bits = !bits;
                     }
                     let color = OPAQUE | digital_rgb(attr >> 5);
                     for bit in 0..8 {
@@ -491,6 +541,13 @@ impl Pc98Video {
                             } else {
                                 dst[c * 8 + bit] = color;
                             }
+                        }
+                    }
+                    // the underline runs half a cell to the right of its cell
+                    if ul_line && attr & 0x08 != 0 {
+                        let x = c * cw + cw / 2;
+                        for p in &mut dst[x..(x + cw).min(640)] {
+                            *p = color;
                         }
                     }
                 }
@@ -515,6 +572,7 @@ impl Device for Pc98Video {
         self.graph.reset();
         self.mode1 = 0;
         self.mode2 = 0;
+        self.lc = LC_RESET;
         self.disp_page = 0;
         self.set_access(0, ctx);
         self.set_grcg(0, ctx);
@@ -530,7 +588,7 @@ impl Device for Pc98Video {
     }
 
     fn io_regs(&self) -> u32 {
-        19
+        25
     }
 
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
@@ -610,6 +668,7 @@ impl Device for Pc98Video {
                 self.grcg_tile[self.grcg_next as usize & 3] = v;
                 self.grcg_next = (self.grcg_next + 1) & 3;
             }
+            19..=24 => self.lc[reg as usize - 19] = v & 0x1F,
             _ => {}
         }
     }
@@ -621,8 +680,9 @@ impl Device for Pc98Video {
         if self.mode1 & 0x20 == 0 {
             return 0xFF;
         }
+        let Some(right) = self.window_half(offset) else { return 0xFF };
         let font = ctx.w.mem.region(self.font);
-        self.cg_byte(font, (offset as usize >> 1) & 15, offset & 1 != 0)
+        self.cg_byte(font, (offset as usize >> 1) & 15, right)
     }
 
     fn mem_write(&mut self, offset: u32, v: u8, ctx: &mut Ctx) {
@@ -630,7 +690,9 @@ impl Device for Pc98Video {
             return self.grcg_write(offset - 0x10000, v, ctx);
         }
         if self.mode1 & 0x20 != 0 {
-            self.cg_write((offset as usize >> 1) & 15, offset & 1 != 0, v);
+            if let Some(right) = self.window_half(offset) {
+                self.cg_write((offset as usize >> 1) & 15, right, v);
+            }
         }
     }
 
@@ -677,6 +739,8 @@ impl Device for Pc98Video {
             "text_ead" => Some(self.text.ead as i64),
             "graph_ead" => Some(self.graph.ead as i64),
             "graph_dad" => Some(self.graph.dad as i64),
+            // PL, BL, CL, SSL, SUR, SDR from the low byte up
+            "line_counter" => Some(self.lc.iter().rev().fold(0i64, |a, &v| a << 8 | v as i64)),
             _ => None,
         }
     }
@@ -716,6 +780,7 @@ impl Device for Pc98Video {
         s.f(&mut self.cg_lo);
         s.f(&mut self.cg_hi);
         s.f(&mut self.cg_line);
+        s.f(&mut self.lc);
         s.block(&mut self.user);
         s.f(&mut self.crtv_armed);
         s.f(&mut self.vblank);

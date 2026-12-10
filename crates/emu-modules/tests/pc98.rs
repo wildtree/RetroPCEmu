@@ -253,11 +253,19 @@ fn opn_registers_on_the_26k() {
     out(&mut m, 0x18A, 0x5A);
     out(&mut m, 0x188, 0x00);
     assert_eq!(inp(&mut m, 0x18A), 0x5A);
-    // the joystick port (nothing pressed: all high)
+    // the joystick port (nothing pressed: bits 5-0 high), bits 7-6 the interrupt
+    // jumper (INT5: 11)
     out(&mut m, 0x188, 0x07);
     out(&mut m, 0x18A, 0xBF);
     out(&mut m, 0x188, 0x0E);
     assert_eq!(inp(&mut m, 0x18A), 0xFF);
+    for (sw, bits) in [(0, 0x00), (1, 0x80), (3, 0x40)] {
+        let mut m = idle(&[("snd_int", sw)]);
+        out(&mut m, 0x188, 0x07);
+        out(&mut m, 0x18A, 0xBF);
+        out(&mut m, 0x188, 0x0E);
+        assert_eq!(inp(&mut m, 0x18A), 0x3F | bits, "jumper {}", sw);
+    }
 }
 
 #[test]
@@ -331,17 +339,6 @@ fn bus_mouse_counters_buttons_and_interrupt() {
     out(&mut m, 0x7FDF, 0x08);
     m.run_for(10 * MS);
     assert_eq!(inp(&mut m, 0x08) & 0x20, 0x20, "slave IRR5");
-    // 15Hz: none within the first 50ms after the change
-    out(&mut m, 0x08, 0x11);
-    for (p, v) in [(0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
-        out(&mut m, p, v);
-    }
-    out(&mut m, 0xBFDB, 0x03);
-    m.run_for(50 * MS);
-    out(&mut m, 0x0A, 0x0A);
-    assert_eq!(inp(&mut m, 0x08) & 0x20, 0, "15Hz: not yet");
-    m.run_for(30 * MS);
-    assert_eq!(inp(&mut m, 0x08) & 0x20, 0x20, "15Hz: after 67ms");
 }
 
 // ---------------------------------------------------------------- display
@@ -403,6 +400,99 @@ fn text_screen_ank_kanji_and_attributes() {
     out(&mut m, 0x68, 0x0E);
     m.run_for(40 * MS);
     assert_eq!(pixel(&m, 0, 0), 0);
+}
+
+#[test]
+fn text_attributes_cursor_and_line_counter() {
+    let mut m = idle(&[]);
+    text_on(&mut m);
+    let cell = |m: &mut Machine, w: u32, lo: u8, hi: u8, attr: u8| {
+        wr(m, 0xA0000 + w * 2, lo);
+        wr(m, 0xA0000 + w * 2 + 1, hi);
+        wr(m, 0xA2000 + w * 2, attr);
+    };
+    let (white, red, green) = (0xFFFFFF, 0xFF0000, 0x00FF00);
+    cell(&mut m, 0, 0x41, 0x00, 0xE1);
+    // secret + reverse: a solid green block
+    cell(&mut m, 1, 0x41, 0x00, 0x84);
+    // underlined blanks, the second one secret: the line still shows
+    cell(&mut m, 2, 0x00, 0x00, 0x89);
+    cell(&mut m, 3, 0x41, 0x00, 0x88);
+    // kanji 3021h in red at columns 5-6, the cursor on its left half (steady,
+    // lines 0-15)
+    cell(&mut m, 5, 0x10, 0x21, 0x41);
+    cell(&mut m, 6, 0x90, 0x21, 0x41);
+    gdc(&mut m, 0x62, 0x4B, &[0x8F, 0x20, 0x78]);
+    gdc(&mut m, 0x62, 0x49, &[0x05, 0x00, 0x00]);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), white);
+    assert_eq!(pixel(&m, 8, 0), green, "reverse covers secret");
+    assert_eq!(pixel(&m, 15, 15), green);
+    // the underline on line 15, half a cell to the right
+    assert_eq!(pixel(&m, 19, 15), 0);
+    assert_eq!(pixel(&m, 20, 15), green);
+    assert_eq!(pixel(&m, 27, 15), green);
+    assert_eq!(pixel(&m, 20, 14), 0);
+    assert_eq!(pixel(&m, 24, 0), 0, "secret");
+    assert_eq!(pixel(&m, 28, 15), green, "a secret cell's underline");
+    // the cursor inverts both halves: AAh -> 55h, 55h -> AAh
+    assert_eq!(pixel(&m, 40, 0), 0);
+    assert_eq!(pixel(&m, 41, 0), red);
+    assert_eq!(pixel(&m, 48, 0), red);
+    assert_eq!(pixel(&m, 49, 0), 0);
+    gdc(&mut m, 0x62, 0x4B, &[0x0F, 0x00, 0x00]);
+
+    // the line counter: PL 1Eh puts the character face two lines down
+    out(&mut m, 0x70, 0x1E);
+    out(&mut m, 0x72, 0x11);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 0), 0);
+    assert_eq!(pixel(&m, 0, 1), 0);
+    assert_eq!(pixel(&m, 0, 2), white);
+    assert_eq!(pixel(&m, 20, 15), 0, "the underline is at BL");
+    // CL 0Ch: a 12-line character face
+    out(&mut m, 0x70, 0x00);
+    out(&mut m, 0x72, 0x0F);
+    out(&mut m, 0x74, 0x0C);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 0, 11), white);
+    assert_eq!(pixel(&m, 0, 12), 0);
+    out(&mut m, 0x74, 0x10);
+
+    // smooth scroll: row 0 is the scroll area (SUR 0, SDR 0) and runs 4 lines
+    // ahead, into row 1's 'A'
+    cell(&mut m, 90, 0x41, 0x00, 0xE1);
+    out(&mut m, 0x76, 0x04);
+    m.run_for(40 * MS);
+    assert_eq!(pixel(&m, 80, 11), 0);
+    assert_eq!(pixel(&m, 80, 12), white);
+    assert_eq!(pixel(&m, 80, 16), white, "row 1 itself is outside the area");
+    assert_eq!(pixel(&m, 0, 11), white);
+    assert_eq!(pixel(&m, 0, 12), 0, "row 0's 'A' scrolled up by 4 lines");
+}
+
+#[test]
+fn cg_window_odd_bytes_for_user_characters() {
+    let mut m = idle(&[]);
+    out(&mut m, 0x68, 0x0B); // KAC dot access
+    // user character 7621h: only the odd bytes, the half by A5h bit 5
+    out(&mut m, 0xA3, 0x56);
+    out(&mut m, 0xA1, 0x21);
+    out(&mut m, 0xA5, 0x20);
+    m.mem_write("main", 0xA4001, 0x3C).unwrap();
+    m.mem_write("main", 0xA4000, 0x99).unwrap();
+    out(&mut m, 0xA5, 0x00);
+    m.mem_write("main", 0xA4001, 0xC3).unwrap();
+    out(&mut m, 0xA5, 0x20);
+    assert_eq!(m.mem_read("main", 0xA4001), Some(0x3C));
+    assert_eq!(m.mem_read("main", 0xA4000), Some(0xFF), "even bytes are not there");
+    assert_eq!(inp(&mut m, 0xA9), 0x3C);
+    out(&mut m, 0xA5, 0x00);
+    assert_eq!(m.mem_read("main", 0xA4001), Some(0xC3));
+    // kanji 3021h: left at 2n, right at 2n + 1
+    out(&mut m, 0xA3, 0x10);
+    assert_eq!(m.mem_read("main", 0xA4000), Some(KANJI.0));
+    assert_eq!(m.mem_read("main", 0xA4001), Some(KANJI.1));
 }
 
 #[test]
@@ -697,8 +787,31 @@ fn fdc_reads_a_2hd_sector_by_dma() {
 #[test]
 fn system_ports() {
     let mut m = idle(&[]);
-    assert_eq!(inp(&mut m, 0x31), 0xFF, "DIP switch 2");
+    // 80 columns, 25 lines, the memory switches kept
+    assert_eq!(inp(&mut m, 0x31), 0xE3, "DIP switch 2");
     assert_eq!(inp(&mut m, 0x42) & 0x20, 0x00, "10MHz");
+    assert_eq!(inp(&mut m, 0x42) & 0x02, 0x02, "a V30");
+    // the floppy interfaces' IDs and the mode port
+    assert_eq!(inp(&mut m, 0x94), 0x48, "the 1MB interface");
+    assert_eq!(inp(&mut m, 0xCC), 0x78, "the 640KB interface");
+    assert_eq!(inp(&mut m, 0xBE), 0x0A, "the 1MB mode");
+    out(&mut m, 0xBE, 0x00);
+    assert_eq!(inp(&mut m, 0xBE), 0x08, "the 640KB mode");
+    // 94h bit 7 resets the FDC: a half-written command is dropped
+    out(&mut m, 0x92, 0x03);
+    assert_eq!(inp(&mut m, 0x90) & 0x10, 0x10, "SPECIFY under way");
+    out(&mut m, 0x94, 0x80);
+    out(&mut m, 0x94, 0x00);
+    assert_eq!(inp(&mut m, 0x90) & 0x10, 0x00, "reset");
+    // the beep counter (timer ch 1) again at 3FDBh, its control word at 3FDFh
+    out(&mut m, 0x3FDF, 0x76);
+    out(&mut m, 0x3FDB, 0x34);
+    out(&mut m, 0x3FDB, 0x12);
+    out(&mut m, 0x77, 0x40);
+    let lo = inp(&mut m, 0x73);
+    let hi = inp(&mut m, 0x73);
+    let n = u16::from_le_bytes([lo, hi]);
+    assert!((0x1000..=0x1234).contains(&n), "ch 1 counts from 1234h: {:04X}", n);
     let mut m = idle(&[("clock10", 0)]);
     assert_eq!(inp(&mut m, 0x42) & 0x20, 0x20, "8MHz");
     // the buzzer is gated by 37h bit 3 (port C bit 3 = 0 sounds): A, B in, C out

@@ -34,13 +34,13 @@
 # 16x16 kanji at 1800h, (ku - 21h) * 96 + (ten - 21h), left half then right),
 # SOUND.ROM (optional: the 26K's 16KB sound BIOS at CC000h).
 #
-# Not checked against a real BIOS yet (no dump of one at hand): the system
-# information bits of 33h / 42h, the DIP switches, the FDD interface bits (94h,
-# BEh) and the CG line port's half bit (A5h bit 5) are best guesses. The machine,
-# its chips and its picture are tested with small programs of our own
-# (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh, BFDBh;
-# interrupt INT6 by default, a switch) is the host mouse once a click on the
-# screen captures it. Not emulated: GRCG, the RS-232C, the printer, the hard disk.
+# The system information bits of 33h / 42h, the DIP switches, the FDD interface
+# bits (94h, BEh, CCh), the text attributes, the line counter (70h-7Ah) and the
+# CG window follow NEC's PC-9800 technical data books. The machine, its chips and
+# its picture are tested with small programs of our own
+# (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh; interrupt INT6
+# by default, a switch) is the host mouse once a click on the screen captures
+# it. Not emulated: the RS-232C, the printer, the hard disk.
 
 include = ["parts/pc9801vm2_hw.toml"]
 
