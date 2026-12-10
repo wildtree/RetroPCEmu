@@ -23,10 +23,12 @@
 ;   INT 1Ch  the calendar clock (00h, 01h), the interval timer (02h, 03h)
 ;   INT 08h  the interval timer's count, calling the user's routine through INT 07h
 ;   INT 19h / 1Ah  RS-232C and printer: present, do nothing
+;   LIO  the graphics library's table at F990:0000h (software copies its entries
+;        into INT A0h-AFh itself); every call returns AH = 0 and draws nothing
 ;   boot: the first drive with a readable disk: 1024 bytes of track 0 to 1FC0:0000h
 ;     (1MB / 640KB disks), or 512 bytes to 1FE0:0000h (1.44MB disks: 512-byte
 ;     sectors), DISK_BOOT (0584h) = its DA/UA, then a jump there
-; Not done: the graphics drawing calls (INT 18h 45h-4Ah), the CRT's 20-line row
+; Not done: the graphics drawing calls (INT 18h 45h-4Ah, LIO), the CRT's 20-line row
 ; raster table for 200-line monitors, the hard disk, the RS-232C, the printer.
 
         cpu     v30
@@ -74,6 +76,7 @@ MSW1            equ 3FE2h
 MSW8            equ 3FFEh       ; the calendar's year (BCD)
 
 KEYTBL          equ 0E00h       ; offset of the key tables in KEYSEG
+LIO_AT          equ 1900h       ; F990:0000h, the graphics library (LIO)
 KEYTBL_AT       equ 6600h       ; the same place in BIOSSEG (FD80:0E00h = F800:6600h)
 
 ; ================================================================== code
@@ -2057,6 +2060,80 @@ try_boot:
 msg_title:  db  "PC-9801 compatible BIOS (emu)", 0
 msg_insert: db  "Insert a system disk.", 0
 msg_basic:  db  "ROM BASIC is not available.", 0
+
+; ================================================================== LIO
+; F990:0000h: the graphics library's table (in a real machine the library is in
+; ROM BASIC). Software that finds no LIO driver in memory copies the entries from
+; here into INT A0h-AFh itself, and would otherwise jump into empty ROM. A count,
+; then for each call its interrupt number, 0 and the entry (an offset in F990h).
+; The calls (GINIT, GSCREEN, GVIEW, GCOLOR1, ...) only return AH = 0 (done).
+        assert  $ <= LIO_AT
+        org     LIO_AT
+        db      10h, 0, 0, 0
+        db      0A0h, 0
+        dw      lio_a0 - LIO_AT
+        db      0A1h, 0
+        dw      lio_a1 - LIO_AT
+        db      0A2h, 0
+        dw      lio_a2 - LIO_AT
+        db      0A3h, 0
+        dw      lio_a3 - LIO_AT
+        db      0A4h, 0
+        dw      lio_a4 - LIO_AT
+        db      0A5h, 0
+        dw      lio_a5 - LIO_AT
+        db      0A6h, 0
+        dw      lio_a6 - LIO_AT
+        db      0A7h, 0
+        dw      lio_a7 - LIO_AT
+        db      0A8h, 0
+        dw      lio_a8 - LIO_AT
+        db      0A9h, 0
+        dw      lio_a9 - LIO_AT
+        db      0AAh, 0
+        dw      lio_aa - LIO_AT
+        db      0ABh, 0
+        dw      lio_ab - LIO_AT
+        db      0ACh, 0
+        dw      lio_ac - LIO_AT
+        db      0ADh, 0
+        dw      lio_ad - LIO_AT
+        db      0AEh, 0
+        dw      lio_ae - LIO_AT
+        db      0AFh, 0
+        dw      lio_af - LIO_AT
+lio_a0:  mov     ah, 0
+        iret
+lio_a1:  mov     ah, 0
+        iret
+lio_a2:  mov     ah, 0
+        iret
+lio_a3:  mov     ah, 0
+        iret
+lio_a4:  mov     ah, 0
+        iret
+lio_a5:  mov     ah, 0
+        iret
+lio_a6:  mov     ah, 0
+        iret
+lio_a7:  mov     ah, 0
+        iret
+lio_a8:  mov     ah, 0
+        iret
+lio_a9:  mov     ah, 0
+        iret
+lio_aa:  mov     ah, 0
+        iret
+lio_ab:  mov     ah, 0
+        iret
+lio_ac:  mov     ah, 0
+        iret
+lio_ad:  mov     ah, 0
+        iret
+lio_ae:  mov     ah, 0
+        iret
+lio_af:  mov     ah, 0
+        iret
 
 ; ================================================================== key tables
 ; FD80:0E00h: 8 tables of 60h bytes (the shift states: normal, SHIFT, CAPS,

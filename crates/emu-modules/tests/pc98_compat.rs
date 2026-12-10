@@ -137,6 +137,21 @@ fn the_start_up_beep_goes_pi_po() {
     assert_eq!(m.signal_value("sys_pc").unwrap() & 8, 8, "off at the end");
 }
 
+/// Software that finds no LIO driver copies INT A0h-AFh from the table at
+/// F990:0006h (4 bytes an entry); each must lead to code that returns.
+#[test]
+fn the_lio_table_leads_to_calls_that_return() {
+    let mut m = machine();
+    m.run_for(100 * MS);
+    assert_eq!(rd(&m, 0xF9900), 0x10);
+    for i in 0..16 {
+        let e = 0xF9904 + i * 4;
+        assert_eq!(rd(&m, e), 0xA0 + i as u8);
+        let off = word(&m, e + 2) as u32;
+        assert_eq!((0..3).map(|k| rd(&m, 0xF9900 + off + k)).collect::<Vec<_>>(), [0xB4, 0x00, 0xCF], "INT {:X}h", 0xA0 + i);
+    }
+}
+
 #[test]
 fn boots_a_2hd_disk_into_1fc0() {
     let mut m = machine();
@@ -422,7 +437,7 @@ fn probe(m: &Machine) {
     let v = m.cpu_view(0).unwrap();
     eprintln!("pc {:X} {}", v.pc, near((v.pc & 0x7FFF) as i64));
     eprintln!("   bytes {}", (0..16).map(|i| format!("{:02X}", rd(m, v.pc + i))).collect::<Vec<_>>().join(" "));
-    for i in m.disasm(0, v.pc - 0x18, 14) {
+    for i in m.disasm(0, v.pc.saturating_sub(0x18), 14) {
         eprintln!("  {:X} {} {}", i.addr, i.text, near((i.addr & 0x7FFF) as i64));
     }
     let st = m.debug_state("cpu").unwrap();
