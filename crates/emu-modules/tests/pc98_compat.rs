@@ -115,6 +115,28 @@ fn without_a_disk_it_asks_for_one() {
     assert_eq!(word(&m, 0x18 * 4 + 2), 0xF800, "INT 18h");
 }
 
+/// The start-up beep: the buzzer on for about 140ms after reset, at 2kHz (beep
+/// counter 1229 at 2.4576MHz), then 1kHz (2458), then off with 2kHz set again.
+#[test]
+fn the_start_up_beep_goes_pi_po() {
+    let mut m = machine();
+    let id = m.device_id("timer").unwrap();
+    let mut on_ms = 0;
+    let mut counts = vec![];
+    for _ in 0..100 {
+        m.run_for(5 * MS);
+        if m.signal_value("sys_pc").unwrap() & 8 == 0 {
+            on_ms += 5;
+            counts.push(m.devs[id as usize].borrow().query("reload1").unwrap());
+        }
+    }
+    assert_eq!(m.devs[id as usize].borrow().query("reload1"), Some(1229), "2kHz again");
+    assert!((100..=200).contains(&on_ms), "the buzzer sounded {}ms", on_ms);
+    assert_eq!(counts.first(), Some(&1229), "2kHz first: {:?}", counts);
+    assert_eq!(counts.last(), Some(&2458), "then 1kHz: {:?}", counts);
+    assert_eq!(m.signal_value("sys_pc").unwrap() & 8, 8, "off at the end");
+}
+
 #[test]
 fn boots_a_2hd_disk_into_1fc0() {
     let mut m = machine();

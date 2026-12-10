@@ -432,6 +432,11 @@ impl Device for I8253 {
     fn sound_update(&mut self, until: Time, ctx: &mut Ctx) {
         self.render(until, ctx);
     }
+    fn query(&self, key: &str) -> Option<i64> {
+        // "reload0".."reload2": the count last written to a counter
+        let i: usize = key.strip_prefix("reload")?.parse().ok()?;
+        self.c.get(i).map(|c| c.reload as i64)
+    }
     fn debug_state(&self) -> String {
         self.c
             .iter()

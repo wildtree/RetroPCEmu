@@ -9,7 +9,7 @@
 ; Done:
 ;   reset: the interrupt controllers, timer, DMA, the two GDCs, the line counter,
 ;     the text screen, the memory switches (in the text VRAM), the work area, the
-;     vectors. Checked against NEC's PC-9800 technical data books (key data,
+;     vectors, the start-up beep (2kHz then 1kHz). Checked against NEC's PC-9800 technical data books (key data,
 ;     the CRT and disk calls, the status codes).
 ;   INT 09h  keyboard: key status, shift keys, the 16-word key buffer, the eight
 ;            key tables at FD80:0E00h (normal, SHIFT, CAPS, SHIFT+CAPS, kana,
@@ -166,6 +166,7 @@ start:
         call    kb_init
         call    crt_init
         call    fdd_init
+        call    start_beep
         ; interrupts: keyboard, the slave; on the slave the floppy disks
         mov     al, 7Dh
         out     02h, al
@@ -173,6 +174,45 @@ start:
         out     0Ah, al
         sti
         jmp     boot
+
+; the start-up beep ("pipo"): 2kHz, then 1kHz, 4 frames (about 70ms) each
+start_beep:
+        in      al, 42h                 ; bit 5: the 8MHz clock
+        test    al, 20h
+        mov     bx, 1229                ; the 2kHz count
+        jz      .c
+        mov     bx, 998
+.c:     mov     al, 06h                 ; buzzer on (2kHz, as set at reset)
+        out     37h, al
+        mov     cx, 4
+        call    frames
+        mov     ax, bx                  ; 1kHz
+        shl     ax, 1
+        call    .count
+        mov     cx, 4
+        call    frames
+        mov     al, 07h                 ; buzzer off, back to 2kHz
+        out     37h, al
+        mov     ax, bx
+.count: push    ax
+        mov     al, 76h                 ; counter 1, mode 3
+        out     77h, al
+        pop     ax
+        out     73h, al
+        mov     al, ah
+        out     73h, al
+        ret
+
+; wait for CX vertical syncs (the text GDC's status bit 5)
+frames:
+.a:     in      al, 60h
+        test    al, 20h
+        jnz     .a
+.b:     in      al, 60h
+        test    al, 20h
+        jz      .b
+        loop    .a
+        ret
 
 ; ------------------------------------------------------------------ vectors
 set_vectors:
