@@ -619,6 +619,98 @@ fn line_draws_lines_and_boxes() {
     assert_eq!(line(&mut m, 1, 9, [0, 0, 1, 1], 0), 0x40);
 }
 
+/// PGBLK1 (1Ch) and PGBLK2 (1Eh) on a box whose edges are not on byte
+/// boundaries, over a picture, checked dot by dot against what the commands say
+#[test]
+fn pgblk1_and_pgblk2_put_dots_in_the_box() {
+    let mut m = ready();
+    let mut seed = 12345u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        (seed >> 16) as u8
+    };
+    let (x1, y1, x2, y2) = (13u32, 5u32, 37u32, 9u32);
+    let n = ((x2 - x1 + 1) * (y2 - y1 + 1)) as usize;
+    let nb = n.div_ceil(8);
+    let picture = |m: &mut Machine, rnd: &mut dyn FnMut() -> u8| {
+        for p in 0..3 {
+            for y in 0..12 {
+                for x in 0..6 {
+                    m.mem_write("sub", p * 0x4000 + y * 80 + x, rnd()).unwrap();
+                }
+            }
+        }
+    };
+    let snap = |m: &mut Machine| (0..40u32).flat_map(|x| (0..12u32).map(move |y| (x, y))).map(|(x, y)| dot(m, x, y)).collect::<Vec<_>>();
+    let bit = |d: &[u8], i: usize| d[i / 8] & (0x80 >> (i % 8)) != 0;
+    let head = |cmd: u8| {
+        let mut c = vec![0, cmd];
+        for v in [x1, y1, x2, y2] {
+            c.extend_from_slice(&w(v as i16));
+        }
+        c
+    };
+    // PGBLK1: CL, F; the dots set get the colour by the function
+    let optab: [[u8; 2]; 6] = [[0, 1], [0, 1], [3, 1], [0, 3], [3, 2], [2, 2]];
+    for (cl, f) in [(5u8, 0u8), (3, 4), (6, 2), (1, 3)] {
+        picture(&mut m, &mut rnd);
+        let data: Vec<u8> = (0..nb).map(|_| rnd()).collect();
+        let before = snap(&mut m);
+        let mut c = head(0x1C);
+        c.extend_from_slice(&[cl, f, nb as u8]);
+        c.extend_from_slice(&data);
+        assert_eq!(send(&mut m, &c)[0], 0);
+        let after = snap(&mut m);
+        for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
+            let (x, y) = (k as u32 / 12, k as u32 % 12);
+            let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
+            let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
+            let mut want = b;
+            if inside && bit(&data, i) {
+                for p in 0..3 {
+                    match optab[f as usize][(cl >> p & 1) as usize] {
+                        0 => want &= !(1 << p),
+                        1 => want |= 1 << p,
+                        2 => want ^= 1 << p,
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(a, want, "PGBLK1 CL {} F {}: dot {}, {}", cl, f, x, y);
+        }
+    }
+    // PGBLK2: F; each plane's dots from a byte of its own
+    for f in [0u8, 2, 3, 4, 5] {
+        picture(&mut m, &mut rnd);
+        let data: Vec<u8> = (0..nb * 3).map(|_| rnd()).collect();
+        let before = snap(&mut m);
+        let mut c = head(0x1E);
+        c.extend_from_slice(&[0, f, (nb * 3) as u8]);
+        c.extend_from_slice(&data);
+        assert_eq!(send(&mut m, &c)[0], 0);
+        let after = snap(&mut m);
+        for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
+            let (x, y) = (k as u32 / 12, k as u32 % 12);
+            let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
+            let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
+            let mut want = b;
+            if inside {
+                for p in 0..3 {
+                    let one = bit(&data[p * nb..], i);
+                    let m = 1u8 << p;
+                    want = match (f, one) {
+                        (0, true) | (2, true) | (5, false) => want | m,
+                        (0, false) | (3, false) | (5, true) => want & !m,
+                        (4, true) => want ^ m,
+                        _ => want,
+                    };
+                }
+            }
+            assert_eq!(a, want, "PGBLK2 F {}: dot {}, {}", f, x, y);
+        }
+    }
+}
+
 #[test]
 fn paint_fills_up_to_the_boundary() {
     let mut m = ready();

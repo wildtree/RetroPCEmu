@@ -6,6 +6,19 @@
 ; 0 PSET, 1 PRESET (the background colour), 2 OR, 3 AND, 4 XOR, 5 NOT.
 
 PADR    equ 0D0DEh              ; a dot's line address
+PBA     equ 0D0E0h              ; PUT BLOCK: the blue byte the dots go to
+PBL     equ 0D0E2h              ;   the blue byte the line starts at
+PBS     equ 0D0E4h              ;   a line's first dot, last dot in their bytes (0-7)
+PBE     equ 0D0E5h
+PBNB0   equ 0D0E6h              ;   bytes a line
+PBNB    equ 0D0E7h              ;   bytes left in the line
+PBNL    equ 0D0E8h              ;   lines left
+PBK     equ 0D0E9h              ;   dots left in the byte
+PBCV    equ 0D0EAh              ;   the dots of the byte in the box
+PBSH    equ 0D0EBh              ;   the byte's bits past the box
+PBD     equ 0D0ECh              ;   the dots so far (low bits)
+PBJ     equ 0D0EDh              ;   bits left in the data byte
+PBFL    equ 0D0EEh              ;   what puts them in VRAM
 
         org auto
 ; ---------------------------------------------------------------- dots
@@ -942,7 +955,7 @@ plane:  ldb XST
         decb
         bne .l
 .r:     rts
-; the box from its first dot again
+; the box from its first dot again (and PUT BLOCK's bytes from it)
         org auto
 restart:
         ldd GDX
@@ -950,6 +963,88 @@ restart:
         ldd GDY
         std GY1
         clr GERR
+; PUT BLOCK's dots go to VRAM a byte at a time: a dot only goes into a byte in
+; a register (pgb); the bytes and the lines are counted (pbput, pbbyte).
+; From the box's first dot (GDX, GDY to GX2, GY2), nothing gathered
+pbinit: ldx GDX
+        ldy GDY
+        lbsr gaddr
+        stu PBL
+        lda GDX+1
+        anda #7
+        sta PBS                 ; a line's first dot in its byte
+        lda GX2+1
+        anda #7
+        sta PBE                 ;   and its last
+        ldd GX2
+        subd GDX
+        addb PBS
+        adca #0
+        lbsr lsrd3
+        incb
+        stb PBNB0               ; bytes a line
+        ldb GY2+1
+        subb GDY+1
+        incb
+        stb PBNL                ; lines
+        clr PBD
+; a line from its first byte
+pbln:   ldd PBL
+        std PBA
+        lda PBNB0
+        sta PBNB
+; a byte: PBK dots in it, PBCV the ones the box covers, PBSH the bits past
+; the last one
+pbbyte: ldx #lmasks
+        clra
+        ldb PBNB
+        cmpb PBNB0
+        bne .m
+        lda PBS                 ; the line's first byte
+.m:     ldb a,x
+        stb PBCV
+        nega
+        adda #8
+        clr PBSH
+        ldb PBNB
+        decb
+        bne .k
+        ldb PBE                 ; the line's last byte
+        ldx #rmasks
+        ldb b,x
+        andb PBCV
+        stb PBCV
+        ldb #7
+        subb PBE
+        stb PBSH
+        pshs b
+        suba ,s+
+.k:     sta PBK
+        rts
+; The byte's dots (PBD, in the low bits) to VRAM through PBFL, then the next
+; byte, or the next line; GERR set past the box's end
+pbput:  ldb PBD
+        lda PBSH
+        beq .p
+.s:     lslb
+        deca
+        bne .s
+.p:     tfr b,a
+        ldb PBCV
+        ldx PBA
+        jsr [PBFL]              ; A the dots set, B the dots covered, X the byte
+        clr PBD
+        ldx PBA
+        leax 1,x
+        stx PBA
+        dec PBNB
+        bne pbbyte
+        ldd PBL
+        addd #80
+        std PBL
+        dec PBNL
+        bne pbln
+        inc GERR
         rts
 
         org auto
@@ -964,23 +1059,20 @@ pgblk1: lda SH_DAT+8
         lbsr setop
         ldx #SH_DAT
         lbsr gbox
-        ldu #pg1b
-pggo:   ldx #SH_DAT+11
+        lda #2                  ; one pass (as the last plane of PGBLK2)
+        sta XST
+        ldx #pbf1
+pggo:   stx PBFL
+        lbsr pbinit
+        ldu #pgb
+        ldx #SH_DAT+11
         ldb SH_DAT+10
         lbra eachgo
+; the dots set drawn as PLOP says
         org auto
-pg1b:   sta TMP+6
-        lda #8
-        sta TMP+5
-.b:     tst GERR
-        bne .n
-        lsl TMP+6
-        bcc .z
-        lbsr plot
-.z:     lbsr gnext
-        dec TMP+5
-        bne .b
-.n:     rts
+pbf1:   tsta
+        lbne hbyte
+        rts
 
 ; PGBLK2 1E: +1 S', +3 box, +C F (0, 2-5), +D B, +E the blue dots, red, green
         org auto
@@ -992,60 +1084,59 @@ pgblk2: lda SH_DAT+9
         sta GFN
         ldx #SH_DAT
         lbsr gbox
-        ldu #pg2b
+        ldx #pbf2
         lbra pggo
+; A byte of PUT BLOCK's dots
         org auto
-pg2b:   sta TMP+6
-        lda #8
-        sta TMP+5
-.b:     tst GERR
-        bne .x                  ; all three planes done
-        lbsr paddr
-        lbsr plane
-        lsl TMP+6
-        lbsr pg2dot
-        lbsr gnext
+pgb:    tst GERR
+        bne .x                  ; all the planes done
+        ldb #8
+        stb PBJ
+        ldb PBD
+.b:     lsla
+        rolb
+        dec PBK
+        beq .e
+.n:     dec PBJ
+        bne .b
+        stb PBD
+.x:     rts
+.e:     stb PBD
+        pshs a
+        lbsr pbput
+        puls a
+        clrb
         tst GERR
-        beq .more
+        beq .n
         lda XST                 ; the plane is done: the rest of the byte is padding
         cmpa #2
         bhs .x
         inc XST
-        lbsr restart
-        bra .x
-.more:  dec TMP+5
-        bne .b
-.x:     rts
-; bit (carry) on dot A of byte X, function GFN
+        lbra restart
+; the dots covered put in plane XST's byte as GFN says (0 PSET, 2 OR, 3 AND,
+; 4 XOR, 5 NOT: the pattern inverted, as PSET)
         org auto
-pg2dot: pshs cc
-        ldb GFN
-        cmpb #5
-        bne .f
-        puls cc                 ; NOT: the pattern inverted, as PSET
-        bcs .clr
-        bra .set
-.f:     puls cc
-        bcs .one
-        tstb                    ; a 0
-        beq .clr
-        cmpb #3
-        beq .clr
-        rts
-.one:   cmpb #4                 ; a 1
-        beq .inv
-        cmpb #3
+pbf2:   tstb
         beq .r
-.set:   ora ,x
-        sta ,x
+        pshs d
+        lbsr plane
+        ldu #pb2op
+        ldb GFN
+        lslb
+        leau b,u
+        lda ,s                  ; the 1s
+        ldb ,u
+        lbsr apply
+        lda ,s                  ; the 0s
+        coma
+        anda 1,s
+        ldb 1,u
+        lbsr apply
+        puls d
 .r:     rts
-.clr:   coma
-        anda ,x
-        sta ,x
-        rts
-.inv:   eora ,x
-        sta ,x
-        rts
+; for each function: what a 1, a 0 does (apply)
+        org auto
+pb2op:  fcb 1,0, 3,3, 1,3, 3,0, 2,3, 0,1
 
         org auto
 ; ---------------------------------------------------------------- CCOLOR
