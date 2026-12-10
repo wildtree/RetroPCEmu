@@ -15,7 +15,8 @@
 //!   the first gap of the pools big enough for it, after the fixed (`org addr`)
 //!   blocks; blocks may come in any order but must not overlap. If they do not all
 //!   fit so in the source's order, the biggest go first, each in the smallest gap
-//!   that holds it. Gaps read FFh.
+//!   that holds it; failing that, the gaps are filled from the smallest, each with
+//!   the blocks that leave the least of it. Gaps read FFh.
 //! * `output lo, hi` keeps only the code in lo-hi in the output (the last one
 //!   counts), so a source can include another for its labels without its code
 //! * numbers: `123`, `0x7F`, `7Fh`, `$7F`, `%1010`, `0b1010`, `'A'`; `$` alone is
@@ -248,7 +249,7 @@ impl Asm {
 
     /// Put the `org auto` blocks of pass 2 into the pools: each in the first gap that
     /// holds it, in the source's order; if they do not all fit so, the biggest first,
-    /// each in the smallest gap that holds it.
+    /// each in the smallest gap that holds it; failing that, gap by gap ([`Asm::fill`]).
     fn place(&mut self) -> Result<(), String> {
         let n = self.blocks.iter().filter(|b| b.auto).count();
         let order: Vec<usize> = (0..n).collect();
@@ -258,10 +259,55 @@ impl Asm {
                 let lens: Vec<usize> = self.blocks.iter().filter(|b| b.auto).map(|b| b.bytes.len()).collect();
                 let mut big = order;
                 big.sort_by(|a, b| lens[*b].cmp(&lens[*a]));
-                self.placed = self.fit(&big, true)?;
+                match self.fit(&big, true) {
+                    Ok(p) => self.placed = p,
+                    Err(e) => self.placed = self.fill().ok_or(e)?,
+                }
             }
         }
         Ok(())
+    }
+
+    /// The gaps from the smallest up, each filled with the blocks not placed yet that
+    /// leave the least of it free (the most bytes that fit, a subset sum); None if
+    /// some are left over. Small gaps take the small blocks, and the big ones are left
+    /// for the big gaps.
+    fn fill(&self) -> Option<Vec<i64>> {
+        let used: Vec<(i64, i64)> = self.blocks.iter().filter(|b| !b.auto && !b.bytes.is_empty()).map(|b| (b.start, b.start + b.bytes.len() as i64)).collect();
+        let lens: Vec<usize> = self.blocks.iter().filter(|b| b.auto).map(|b| b.bytes.len()).collect();
+        let mut placed = vec![self.pools.first().map_or(0, |p| p.0); lens.len()];
+        let mut left: Vec<usize> = (0..lens.len()).filter(|&i| lens[i] > 0).collect();
+        let mut gaps = self.gaps(&used);
+        gaps.sort_by_key(|g| (g.1, g.0));
+        for (at, size) in gaps {
+            let size = size as usize;
+            // from[s]: the block that first made s bytes reachable (usize::MAX: none)
+            let mut from = vec![usize::MAX; size + 1];
+            let mut reach = vec![false; size + 1];
+            reach[0] = true;
+            for &i in &left {
+                let n = lens[i];
+                if n > size {
+                    continue;
+                }
+                for s in (n..=size).rev() {
+                    if reach[s - n] && !reach[s] {
+                        reach[s] = true;
+                        from[s] = i;
+                    }
+                }
+            }
+            let mut s = (0..=size).rev().find(|&s| reach[s]).unwrap_or(0);
+            let mut a = at;
+            while s > 0 {
+                let i = from[s];
+                placed[i] = a;
+                a += lens[i] as i64;
+                s -= lens[i];
+                left.retain(|&j| j != i);
+            }
+        }
+        left.is_empty().then_some(placed)
     }
 
     /// Where the `org auto` blocks go, placed in this order (indices among them), each
@@ -1317,6 +1363,11 @@ mod tests {
         let a = assemble(" pool 0C000h, 0C009h\n org 0C004h\n nop\n org auto\none: nop\n org auto\ntwo: db 1, 2, 3, 4\n org auto\nthree: db 5, 6, 7, 8\n").unwrap();
         assert_eq!((a.symbols["two"], a.symbols["three"], a.symbols["one"]), (0xC000, 0xC005, 0xC009));
         assert_eq!(a.bytes, vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 0]);
+        // neither in order (3 and 4 leave 2 + 1 apart) nor biggest first (4 in the 5,
+        // 3 in the 6, 2 in the 3 left): the gaps filled from the smallest, 2 + 3 in
+        // the 5, 2 + 4 in the 6
+        let a = assemble(" pool 0C000h, 0C00Bh\n org 0C006h\n nop\n org auto\nb: db 2, 2, 2\n org auto\na: db 1, 1, 1, 1\n org auto\nc: db 3, 3\n org auto\nd: db 4, 4\n").unwrap();
+        assert_eq!(a.bytes, vec![4, 4, 1, 1, 1, 1, 0x00, 3, 3, 2, 2, 2]);
         let e = assemble(" pool 0C000h, 0C003h\n org auto\none: db 1, 2, 3\n org auto\ntwo: db 4, 5\n").err().unwrap();
         assert!(e.contains("no room") && e.contains("at two"), "{}", e);
     }
