@@ -1255,6 +1255,18 @@ fn basic_starts_with_its_banner_and_prints() {
     assert!(t.contains(" 10"), "{}", t);
 }
 
+/// CLEAR [string space] [, top + 1]: without the string space it stays as it is.
+#[test]
+fn clear_may_leave_out_the_string_space() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "clear 500,&h6000:print fre(\"\")\n", 1);
+    assert!(t.contains(" 500\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls:clear ,&h4fff:print fre(\"\")\n", 1);
+    assert!(t.contains(" 500\nReady") && !t.contains("Error"), "{}", t);
+    let top = (m.peek("main", 0x45).unwrap() as u32) << 8 | m.peek("main", 0x46).unwrap() as u32;
+    assert_eq!(top, 0x4FFE);
+}
+
 /// SAVE / LOAD of a program in binary and in ascii, and a data file, on the tape
 /// (the format: see fb_mach.inc).
 #[test]

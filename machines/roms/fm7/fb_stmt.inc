@@ -155,15 +155,22 @@ deftyp: stb TMP5
         lbsr chrget
         bra .l
 
-; CLEAR [string space [, top + 1]]
+; CLEAR [string space] [, top + 1] (no string space: the one there is)
 s_clear:
         beq .def
-        lbsr frmadr
+        cmpa #','
+        bne .n
+        ldd MEMTOP
+        addd #1
+        subd STRBOT
+        std TMP3
+        bra .c
+.n:     lbsr frmadr
         std TMP3
         lbsr chrgot
         cmpa #','
         bne .s
-        lbsr chrget
+.c:     lbsr chrget
         lbsr frmadr
         subd #1
         cmpd USRTOP             ; (below the disk BASIC in DISK mode)
