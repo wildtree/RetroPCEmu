@@ -147,6 +147,7 @@ f2to1:  ldd <FAC2
         sta <FAC1T
         rts
 
+        org auto
 ; FAC1 <-> FAC2 with the types
 fswap:  ldx #FAC1
         ldb #10

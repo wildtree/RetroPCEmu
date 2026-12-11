@@ -172,6 +172,9 @@ FDRV    equ 078Ch           ; the device of the last file name (as FDEVT)
 MAXFN   equ 078Dh           ; the highest file number (16; DISK mode: the files asked)
 MAXDRV  equ 078Eh           ; the highest drive number (3; DISK mode: the drives asked - 1)
 TEXT    equ 0790h           ; the program text in ROM mode
+VCACHE  equ 0FC00h          ; the simple variables found: 16 x 2 entries, by the name's
+                            ; first and last characters and length (0: none). Below
+                            ; the stack the start-ups use, cleared with the variables
 
 ; The disk BASIC's routines, at DSKVEC (each the address of the routine). File
 ; CURFN (B too); they raise BASIC errors themselves.

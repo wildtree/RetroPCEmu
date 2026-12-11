@@ -124,6 +124,7 @@ hot:    orcc #50h
         clr OUTCNT
         clr AUTOF
         lbsr scrini
+        lbsr vcclr              ; (the stack may have run into it)
         lbra ready
 
 ; The interrupt vectors through the RAM jumps, the BIOS jump, the hooks
@@ -643,6 +644,7 @@ fndlin: std TMP1
 
 ; The link pointers from TXTTAB (C730h); VARTAB after the end
 relink: pshs d,x,u
+        lbsr vcclr
         ldx TXTTAB
 .l:     ldd ,x
         beq .end
@@ -727,29 +729,38 @@ conint: ldb 1,x
         andcc #0FEh
         rts
 
-; Move D bytes from X to U (either way). D, X, U lost.
-bmove:  std TMP4
+; Move D bytes from X to U (either way), a word at a time. D, X, U lost.
+bmove:  pshs y
+        std TMP4
         beq .r
+        tfr d,y
         pshs x
         cmpu ,s++
         bhi .up
-.dn:    lda ,x+
+        lsrb                    ; an odd count: a byte first
+        bcc .dn
+        lda ,x+
         sta ,u+
-        ldd TMP4
-        subd #1
-        std TMP4
+        leay -1,y
+        beq .r
+.dn:    ldd ,x++
+        std ,u++
+        leay -2,y
         bne .dn
-.r:     rts
-.up:    ldd TMP4                ; from the top
-        leax d,x
+.r:     puls y,pc
+.up:    leax d,x                ; from the top
         leau d,u
-.u:     lda ,-x
+        lsrb
+        bcc .u
+        lda ,-x
         sta ,-u
-        ldd TMP4
-        subd #1
-        std TMP4
+        leay -1,y
+        beq .r
+.u:     ldd ,--x
+        std ,--u
+        leay -2,y
         bne .u
-        rts
+        puls y,pc
 
 ; Put line D (the tokens at KBUF) in the program, or delete it if there are none;
 ; the variables are cleared (inslnx: they are not, and the stack stays)
@@ -835,6 +846,7 @@ newprg: ldx TXTTAB
 runptr:
 clrvar: puls y
         lbsr trapof
+        lbsr vcclr
         ldd VARTAB
         std ARYTAB
         std ARYEND
@@ -1043,39 +1055,42 @@ msgin:  fcc " in "
 ; ---------------------------------------------------------------- text scanning
         org auto
 ; TP + 1, then chrgot
-chrget: pshs x
-        ldx TP
-        leax 1,x
-        bra chrg2
+chrget: inc TP+1
+        bne chrgot
+        inc TP
 ; A = the character at TP after the spaces (TP moves to it). Z set at the end of
 ; a statement (0, ":", ELSE, '), carry set for a digit or a number (FEh). X kept.
-chrgot: pshs x
-        ldx TP
-chrg2:  lda ,x
+chrgot: lda [TP]
         cmpa #' '
-        bne .ns
-        leax 1,x
-        bra chrg2
-.ns:    stx TP
-        cmpa #':'
-        beq .z
+        beq .sp
+.cls:   cmpa #'0'
+        blo .lo
+        cmpa #':'               ; 0-9: carry set, Z clear; ":": Z set
+        bls .z
+        tsta
+        bpl .nd                 ; a letter or a sign
         cmpa #TK_ELSE
         beq .z
         cmpa #TK_REM2
         beq .z
-        cmpa #0
-        beq .z
         cmpa #TK_CON
-        beq .c
-        cmpa #'0'
-        blo .nd
-        cmpa #':'               ; carry set for 0-9, Z clear
-        puls x,pc
-.c:     andcc #0FBh
+        bne .nd
+        andcc #0FBh             ; a number: carry set, Z clear
         orcc #01h
-        puls x,pc
+        rts
+.lo:    cmpa #0                 ; the end of the line: Z set
+        rts
 .nd:    andcc #0FAh
-.z:     puls x,pc
+.z:     rts
+.sp:    pshs x                  ; past the spaces
+        ldx TP
+.s:     leax 1,x
+        lda ,x
+        cmpa #' '
+        beq .s
+        stx TP
+        puls x
+        bra .cls
 
 ; The character at TP must be B (Syntax Error), then chrget
 synchr: pshs b

@@ -620,7 +620,8 @@ fn line_draws_lines_and_boxes() {
 }
 
 /// PGBLK1 (1Ch) and PGBLK2 (1Eh) on a box whose edges are not on byte
-/// boundaries, over a picture, checked dot by dot against what the commands say
+/// boundaries and on one whose lines are whole bytes (the data byte is a VRAM
+/// byte), over a picture, checked dot by dot against what the commands say
 #[test]
 fn pgblk1_and_pgblk2_put_dots_in_the_box() {
     let mut m = ready();
@@ -629,84 +630,85 @@ fn pgblk1_and_pgblk2_put_dots_in_the_box() {
         seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
         (seed >> 16) as u8
     };
-    let (x1, y1, x2, y2) = (13u32, 5u32, 37u32, 9u32);
-    let n = ((x2 - x1 + 1) * (y2 - y1 + 1)) as usize;
-    let nb = n.div_ceil(8);
-    let picture = |m: &mut Machine, rnd: &mut dyn FnMut() -> u8| {
-        for p in 0..3 {
-            for y in 0..12 {
-                for x in 0..6 {
-                    m.mem_write("sub", p * 0x4000 + y * 80 + x, rnd()).unwrap();
-                }
-            }
-        }
-    };
-    let snap = |m: &mut Machine| (0..40u32).flat_map(|x| (0..12u32).map(move |y| (x, y))).map(|(x, y)| dot(m, x, y)).collect::<Vec<_>>();
-    let bit = |d: &[u8], i: usize| d[i / 8] & (0x80 >> (i % 8)) != 0;
-    let head = |cmd: u8| {
-        let mut c = vec![0, cmd];
-        for v in [x1, y1, x2, y2] {
-            c.extend_from_slice(&w(v as i16));
-        }
-        c
-    };
-    // PGBLK1: CL, F; the dots set get the colour by the function
-    let optab: [[u8; 2]; 6] = [[0, 1], [0, 1], [3, 1], [0, 3], [3, 2], [2, 2]];
-    for (cl, f) in [(5u8, 0u8), (3, 4), (6, 2), (1, 3)] {
-        picture(&mut m, &mut rnd);
-        let data: Vec<u8> = (0..nb).map(|_| rnd()).collect();
-        let before = snap(&mut m);
-        let mut c = head(0x1C);
-        c.extend_from_slice(&[cl, f, nb as u8]);
-        c.extend_from_slice(&data);
-        assert_eq!(send(&mut m, &c)[0], 0);
-        let after = snap(&mut m);
-        for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
-            let (x, y) = (k as u32 / 12, k as u32 % 12);
-            let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
-            let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
-            let mut want = b;
-            if inside && bit(&data, i) {
-                for p in 0..3 {
-                    match optab[f as usize][(cl >> p & 1) as usize] {
-                        0 => want &= !(1 << p),
-                        1 => want |= 1 << p,
-                        2 => want ^= 1 << p,
-                        _ => {}
+    for (x1, y1, x2, y2) in [(13u32, 5u32, 37u32, 9u32), (16, 2, 39, 9)] {
+        let n = ((x2 - x1 + 1) * (y2 - y1 + 1)) as usize;
+        let nb = n.div_ceil(8);
+        let picture = |m: &mut Machine, rnd: &mut dyn FnMut() -> u8| {
+            for p in 0..3 {
+                for y in 0..12 {
+                    for x in 0..6 {
+                        m.mem_write("sub", p * 0x4000 + y * 80 + x, rnd()).unwrap();
                     }
                 }
             }
-            assert_eq!(a, want, "PGBLK1 CL {} F {}: dot {}, {}", cl, f, x, y);
-        }
-    }
-    // PGBLK2: F; each plane's dots from a byte of its own
-    for f in [0u8, 2, 3, 4, 5] {
-        picture(&mut m, &mut rnd);
-        let data: Vec<u8> = (0..nb * 3).map(|_| rnd()).collect();
-        let before = snap(&mut m);
-        let mut c = head(0x1E);
-        c.extend_from_slice(&[0, f, (nb * 3) as u8]);
-        c.extend_from_slice(&data);
-        assert_eq!(send(&mut m, &c)[0], 0);
-        let after = snap(&mut m);
-        for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
-            let (x, y) = (k as u32 / 12, k as u32 % 12);
-            let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
-            let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
-            let mut want = b;
-            if inside {
-                for p in 0..3 {
-                    let one = bit(&data[p * nb..], i);
-                    let m = 1u8 << p;
-                    want = match (f, one) {
-                        (0, true) | (2, true) | (5, false) => want | m,
-                        (0, false) | (3, false) | (5, true) => want & !m,
-                        (4, true) => want ^ m,
-                        _ => want,
-                    };
-                }
+        };
+        let snap = |m: &mut Machine| (0..40u32).flat_map(|x| (0..12u32).map(move |y| (x, y))).map(|(x, y)| dot(m, x, y)).collect::<Vec<_>>();
+        let bit = |d: &[u8], i: usize| d[i / 8] & (0x80 >> (i % 8)) != 0;
+        let head = |cmd: u8| {
+            let mut c = vec![0, cmd];
+            for v in [x1, y1, x2, y2] {
+                c.extend_from_slice(&w(v as i16));
             }
-            assert_eq!(a, want, "PGBLK2 F {}: dot {}, {}", f, x, y);
+            c
+        };
+        // PGBLK1: CL, F; the dots set get the colour by the function
+        let optab: [[u8; 2]; 6] = [[0, 1], [0, 1], [3, 1], [0, 3], [3, 2], [2, 2]];
+        for (cl, f) in [(5u8, 0u8), (3, 4), (6, 2), (1, 3)] {
+            picture(&mut m, &mut rnd);
+            let data: Vec<u8> = (0..nb).map(|_| rnd()).collect();
+            let before = snap(&mut m);
+            let mut c = head(0x1C);
+            c.extend_from_slice(&[cl, f, nb as u8]);
+            c.extend_from_slice(&data);
+            assert_eq!(send(&mut m, &c)[0], 0);
+            let after = snap(&mut m);
+            for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
+                let (x, y) = (k as u32 / 12, k as u32 % 12);
+                let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
+                let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
+                let mut want = b;
+                if inside && bit(&data, i) {
+                    for p in 0..3 {
+                        match optab[f as usize][(cl >> p & 1) as usize] {
+                            0 => want &= !(1 << p),
+                            1 => want |= 1 << p,
+                            2 => want ^= 1 << p,
+                            _ => {}
+                        }
+                    }
+                }
+                assert_eq!(a, want, "PGBLK1 CL {} F {}: dot {}, {}", cl, f, x, y);
+            }
+        }
+        // PGBLK2: F; each plane's dots from a byte of its own
+        for f in [0u8, 2, 3, 4, 5] {
+            picture(&mut m, &mut rnd);
+            let data: Vec<u8> = (0..nb * 3).map(|_| rnd()).collect();
+            let before = snap(&mut m);
+            let mut c = head(0x1E);
+            c.extend_from_slice(&[0, f, (nb * 3) as u8]);
+            c.extend_from_slice(&data);
+            assert_eq!(send(&mut m, &c)[0], 0);
+            let after = snap(&mut m);
+            for (k, (&b, &a)) in before.iter().zip(&after).enumerate() {
+                let (x, y) = (k as u32 / 12, k as u32 % 12);
+                let inside = (x1..=x2).contains(&x) && (y1..=y2).contains(&y);
+                let i = if inside { ((y - y1) * (x2 - x1 + 1) + x - x1) as usize } else { 0 };
+                let mut want = b;
+                if inside {
+                    for p in 0..3 {
+                        let one = bit(&data[p * nb..], i);
+                        let m = 1u8 << p;
+                        want = match (f, one) {
+                            (0, true) | (2, true) | (5, false) => want | m,
+                            (0, false) | (3, false) | (5, true) => want & !m,
+                            (4, true) => want ^ m,
+                            _ => want,
+                        };
+                    }
+                }
+                assert_eq!(a, want, "PGBLK2 F {}: dot {}, {}", f, x, y);
+            }
         }
     }
 }
@@ -1280,6 +1282,21 @@ fn console_moves_the_cursor_into_its_area_and_scrolls_only_that() {
     assert_eq!(m.peek("main", 0x6000).unwrap(), 7);
     let t = run_basic(&mut m, "console 0,25:cls:print 5*5\n", 1);
     assert!(t.contains(" 25\nReady"), "{}", t);
+}
+
+/// The simple variables found are remembered by their names (VCACHE, two for
+/// each place): names that share a place, the same name with two types, and
+/// after CLEAR or a new line the variables made again in another order.
+#[test]
+fn variables_are_found_through_the_cache() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "x=1:an=2:dm=3:y=4:z=5:jy=6:x%=7:for i=1 to 3:x=x+an+dm+y+z+jy+x%:next:print x;an;dm;y;z;jy;x%\n", 1);
+    assert!(t.contains(" 82  2  3  4  5  6  7\n"), "{}", t);
+    let t = run_basic(&mut m, "clear:jy=60:z=50:x%=70:y=40:dm=30:an=20:x=10:print x;an;dm;y;z;jy;x%;q\n", 1);
+    assert!(t.contains(" 10  20  30  40  50  60  70  0\n"), "{}", t);
+    run_basic(&mut m, "10 a=1:b=2:dm=a+b:print dm;an\nrun\n", 1);
+    let t = run_basic(&mut m, "20 print \"x\";dm\nrun\n", 1);
+    assert!(t.contains(" 3  0\nx 3\nReady"), "{}", t);
 }
 
 /// CLEAR [string space] [, top + 1]: without the string space it stays as it is.

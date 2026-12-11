@@ -5,7 +5,7 @@
 ; ---------------------------------------------------------------- key buffer
 ; Key B into the buffer (FIRQ). Unbuffered mode keeps only the latest key.
 keyput: tst KEYMD
-        lbne keypush
+        bne keypush
         lda KEYW
         sta KEYR
 keypush:
@@ -69,7 +69,7 @@ timer:  ldx #T1
         bita #08h
         beq .al
         lda #40h
-        lbsr attn
+        bsr attn
 .al:    lda TC                  ; the alarm
         bita #01h
         beq .t2
@@ -80,11 +80,11 @@ timer:  ldx #T1
         cmpd T1I+2
         bne .t2
         lda #10h
-        lbsr attn
+        bsr attn
 .t2:    ldd T2                  ; the down counter
         bne .dec
         ldd T2+2
-        lbeq attnr
+        beq attnr
 .dec:   ldd T2+2
         bne .lo
         ldd T2
@@ -94,16 +94,16 @@ timer:  ldx #T1
         clrb
 .lo:    subd #1
         std T2+2
-        lbne attnr
+        bne attnr
         ldd T2
-        lbne attnr
+        bne attnr
         ldd T2D                 ; at 0: reload, interrupt
         std T2
         ldd T2D+2
         std T2+2
         lda TC
         bita #02h
-        lbeq attnr
+        beq attnr
         bita #04h
         beq .int
         anda #0FDh              ; one shot

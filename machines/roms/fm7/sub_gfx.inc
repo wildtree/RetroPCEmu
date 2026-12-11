@@ -19,6 +19,7 @@ PBSH    equ 0D0EBh              ;   the byte's bits past the box
 PBD     equ 0D0ECh              ;   the dots so far (low bits)
 PBJ     equ 0D0EDh              ;   bits left in the data byte
 PBFL    equ 0D0EEh              ;   what puts them in VRAM
+PBALN   equ 0D0F0h              ;   0: the lines are whole bytes (a data byte is a VRAM byte)
 
         org auto
 ; ---------------------------------------------------------------- dots
@@ -90,25 +91,24 @@ plot:   lbsr paddr
 
 ; dots A of byte X: B = 0 clear, 1 set, 2 invert, 3 nothing
         org auto
-apply:  cmpb #1
-        blo .clr
+apply:  decb                    ; (B lost)
+        bmi .clr
         beq .set
-        cmpb #2
+        decb
         bne .r
-        pshs a
-        eora ,x
-        sta ,x
-        puls a,pc
-.set:   pshs a
-        ora ,x
-        sta ,x
-        puls a,pc
-.clr:   pshs a
-        coma
-        anda ,x
-        sta ,x
-        puls a,pc
+        tfr a,b
+        eorb ,x
+        stb ,x
 .r:     rts
+.set:   tfr a,b
+        orb ,x
+        stb ,x
+        rts
+.clr:   tfr a,b
+        comb
+        andb ,x
+        stb ,x
+        rts
 
 ; The colour of dot GX1, GY1 in A; carry set off the screen.
         org auto
@@ -746,19 +746,19 @@ cline:  lda SH_DAT
         tfr d,x
         lda TMP
         ldb TMP+1
-        lbsr .seg
+        bsr .seg
         lda TMP+2
         ldb TMP+3
         tfr d,x
         lda TMP
         ldb TMP+3
-        lbsr .seg
+        bsr .seg
         lda TMP
         ldb TMP+3
         tfr d,x
         lda TMP
         ldb TMP+1
-        lbsr .seg
+        bsr .seg
         lda TMP+2
         ldb TMP+3
         tfr d,x
@@ -774,7 +774,7 @@ cline:  lda SH_DAT
         tfr d,x
         lda TMP
         ldb TMP+4
-        lbsr .seg
+        bsr .seg
         lda TMP+4
         cmpa TMP+3
         beq .r
@@ -976,6 +976,9 @@ pbinit: ldx GDX
         lda GX2+1
         anda #7
         sta PBE                 ;   and its last
+        eora #7
+        ora PBS
+        sta PBALN
         ldd GX2
         subd GDX
         addb PBS
@@ -1090,6 +1093,8 @@ pgblk2: lda SH_DAT+9
         org auto
 pgb:    tst GERR
         bne .x                  ; all the planes done
+        tst PBALN
+        beq .al
         ldb #8
         stb PBJ
         ldb PBD
@@ -1108,11 +1113,16 @@ pgb:    tst GERR
         clrb
         tst GERR
         beq .n
-        lda XST                 ; the plane is done: the rest of the byte is padding
+.pd:    lda XST                 ; the plane is done: the rest of the byte is padding
         cmpa #2
         bhs .x
         inc XST
         lbra restart
+.al:    sta PBD                 ; whole bytes: the data byte as it is
+        lbsr pbput
+        tst GERR
+        beq .x
+        bra .pd
 ; the dots covered put in plane XST's byte as GFN says (0 PSET, 2 OR, 3 AND,
 ; 4 XOR, 5 NOT: the pattern inverted, as PSET)
         org auto
@@ -1283,7 +1293,7 @@ gcurs:  lda SH_DAT+1
         bra .loop
 .k2:    ldx #gckeys
 .kf:    lda ,x
-        lbeq .loop
+        beq .loop
         pshs b
         cmpa ,s+
         beq .hit
@@ -1306,7 +1316,7 @@ gcurs:  lda SH_DAT+1
         ble .sx
         ldd #639
 .sx:    std GSX
-        lbra .loop
+        bra .loop
 .lt:    ldd GSX
         subd TMP+4
         bpl .sx

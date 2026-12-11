@@ -78,12 +78,14 @@ fnarg:  lbsr chrgot
 fnwtab: fcb 0A6h, 0A7h, TK_OR, TK_AND, TK_XOR, TK_NOT ; PSET PRESET OR AND XOR NOT
 
 ; Send the command at LBUF (B bytes) and wait for it (A = the error)
-gcmd:   lbsr outfl
+gcmd:   bsr gcmdn
+        lbra subrcv
+; ... and go on while the sub system draws (the next command waits for it)
+gcmdn:  lbsr outfl
         clr LBUF
         clr LBUF+1
         ldu #LBUF
-        lbsr subsnd
-        lbra subrcv
+        lbra subsnd
 
 ; ---------------------------------------------------------------- the screen
         org auto
@@ -485,7 +487,7 @@ s_key:  cmpa #'('
         sta LBUF+2
         ldb LBUF+4
         addb #5
-        lbsr gcmd
+        lbsr gcmdn
         lbra nxtstt
 
 ; ---------------------------------------------------------------- graphics
@@ -535,7 +537,7 @@ pset0:  stb LBUF+9
         ldd #1701h              ; POINT, one
         std LBUF+2
         ldb #10
-        lbsr gcmd
+        lbsr gcmdn
         lbra nxtstt
 
 ; LINE [@][(x1, y1)]-(x2, y2)[, [function][, [colour][, B | BF]]]
@@ -639,7 +641,7 @@ s_line: cmpa #TK_FUNC
         lda #20h
 .g2:    sta LBUF+2
         ldb #14
-        lbsr gcmd
+        lbsr gcmdn
         lbra nxtstt
 
 ; CONNECT (x, y)-(x, y)[-...][, colour[, function]]
@@ -683,7 +685,7 @@ s_connect:
         lda #4
         mul
         addb #6
-        lbsr gcmd
+        lbsr gcmdn
         lbra nxtstt
 
 ; PAINT (x, y)[, colour[, boundary colours...]]
@@ -720,7 +722,7 @@ s_paint:
         sta LBUF+2
         ldb CNT1
         addb #9
-        lbsr gcmd
+        lbsr gcmdn
         lbra nxtstt
 
 ; SYMBOL (x, y), string, width, height[, [colour][, [angle][, function]]]
@@ -774,7 +776,7 @@ s_symbol:
         lda LBUF+12
         beq .r
         addb #13
-        lbsr gcmd
+        lbsr gcmdn
 .r:     lbra nxtstt
 
 ; CIRCLE[@] (x, y), r[, [colour][, [ratio][, [start][, [end][, [F | N][, function]]]]]]
@@ -1035,7 +1037,7 @@ cspan:  clr FBUF+8
         lda #15h
         sta LBUF+2
         ldb #14
-        lbsr gcmd
+        lbsr gcmdn
 .n:     inc FBUF+9
         lda FBUF+9
         cmpa #200

@@ -485,7 +485,7 @@ setarea:
         decb
         stb AREAB
         clr AREAS
-        lbra setcad
+        bra setcad
 .a2:    cmpa TMP+1
         bhs .a3
         ldb TMP                 ; scroll mode
@@ -495,7 +495,7 @@ setarea:
         stb AREAB
         ldb #1
         stb AREAS
-        lbra setcad
+        bra setcad
 .a3:    ldb TMP+1               ; page mode 2
         stb AREAT
         ldb LASTR

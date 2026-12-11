@@ -411,7 +411,13 @@ umul16: lda TMP1+1
         ldb TMP2+1
         mul
         std ACC+2
-        lda TMP1
+        lda TMP1                ; both below 256: that is all
+        ora TMP2
+        bne .w
+        sta ACC
+        sta ACC+1
+        rts
+.w:     lda TMP1
         ldb TMP2
         mul
         std ACC
@@ -962,11 +968,16 @@ getnam: lbsr chrgot
         ldx TP
         ldu #NAME
         clrb
-.l:     lda ,x
-        lbsr isalpha
-        bcc .c
-        lbsr isdigit
-        bcs .end
+.l:     lda ,x                  ; A-Z, 0-9
+        cmpa #'A'
+        blo .d
+        cmpa #'Z'
+        bls .c
+        bra .end
+.d:     cmpa #'0'
+        blo .end
+        cmpa #'9'
+        bhi .end
 .c:     cmpb #16
         bhs .s
         sta ,u+
@@ -1011,40 +1022,90 @@ ptr0:   bsr getnam
 .sim:   bsr vfind
         bcc .r
         tst RDFLG
-        beq vnew
+        lbeq vnew
         ldx #zero8
 .r:     rts
 
-; The simple variable NAME (VALTYP): X = its value, carry set if there is none
-vfind:  ldx VARTAB
-.f:     cmpx ARYTAB
+; The simple variable NAME (VALTYP): X = its value, carry set if there is none.
+; The two entries last found for names like it are tried first (VCACHE).
+vfind:  bsr vcent
+        ldy ,x
+        bsr .try
+        beq .hit2
+        ldy 2,x
+        bsr .try
+        beq .hit2
+        ldy VARTAB
+.f:     cmpy ARYTAB
         bhs .no
-        lda ,x
-        cmpa VALTYP
+        ldd 1,y                 ; the name's length and first character at once
+        cmpd NAMLEN             ; (NAME follows NAMLEN)
         bne .nx
-        ldb 1,x
-        cmpb NAMLEN
-        bne .nx
-        leau 2,x
-        ldy #NAME
-.c:     lda ,u+
-        cmpa ,y+
-        bne .nx
-        decb
-        bne .c
-        tfr u,x
+        bsr .cmp
+        beq .hit
+.nx:    ldd ,y                  ; past the name and the value (vsize)
+        leay 2,y
+        leay b,y
+        tsta
+        bmi .w
+        leay a,y
+        bra .f
+.w:     leay 2,y
+        bra .f
+.hit:   ldd ,x                  ; the first of the two now
+        std 2,x
+        sty ,x
+.hit2:  tfr u,x
         andcc #0FEh
         rts
-.nx:    lda ,x
-        ldb 1,x
-        leax 2,x
-        abx
-        lbsr vsize
-        abx
-        bra .f
 .no:    orcc #01h
         rts
+; Z set if Y is one of the entries and NAME's (VALTYP); U = its value
+.try:   cmpy VARTAB
+        blo .nz
+        cmpy ARYTAB
+        bhs .nz
+.cmp:   ldd 1,y
+        cmpd NAMLEN
+        bne .r
+        lda ,y
+        cmpa VALTYP
+        bne .r
+        ldb NAMLEN
+        leau 3,y
+        pshs x
+        ldx #NAME+1
+.c:     decb                    ; the rest of the name
+        beq .ok
+        lda ,u+
+        cmpa ,x+
+        beq .c
+.ok:    puls x,pc
+.nz:    andcc #0FBh
+.r:     rts
+; X = NAME's two places in VCACHE: by its first and last characters and length
+vcent:  ldx #NAME-1
+        ldb NAMLEN
+        lda b,x
+        adda NAME
+        adda NAMLEN
+        anda #0Fh
+        lsla
+        lsla
+        ldx #VCACHE
+        leax a,x
+        rts
+        org auto
+; VCACHE emptied (the variables were cleared or the text moved). D, X lost.
+vcclr:  ldx #VCACHE
+        clra
+        clrb
+.l:     std ,x++
+        cmpx #VCACHE+64
+        blo .l
+        rts
 
+        org auto
 ; Make the simple variable NAME (VALTYP), 0: X = its value. The arrays move up.
 vnew:   lda VALTYP
         lbsr vsize
@@ -1091,12 +1152,18 @@ vnew:   lda VALTYP
 arr:    lda DIMFLG
         ldb ARGCNT
         pshs d
-        ldx #NAME+16            ; the name, while the subscripts are worked out
-        ldb #16
-.pn:    lda ,-x
-        pshs a
-        decb
-        bne .pn
+        ldd NAME+12             ; the name, while the subscripts are worked out
+        ldx NAME+14
+        pshs x,d
+        ldd NAME+8
+        ldx NAME+10
+        pshs x,d
+        ldd NAME+4
+        ldx NAME+6
+        pshs x,d
+        ldd NAME
+        ldx NAME+2
+        pshs x,d
         lda NAMLEN
         ldb VALTYP
         pshs d
@@ -1120,12 +1187,22 @@ arr:    lda DIMFLG
         ldd ,x++
         sta NAMLEN
         stb VALTYP
-        ldu #NAME
-        ldb #16
-.rn:    lda ,x+
-        sta ,u+
-        decb
-        bne .rn
+        ldd ,x++
+        std NAME
+        ldd ,x++
+        std NAME+2
+        ldd ,x++
+        std NAME+4
+        ldd ,x++
+        std NAME+6
+        ldd ,x++
+        std NAME+8
+        ldd ,x++
+        std NAME+10
+        ldd ,x++
+        std NAME+12
+        ldd ,x++
+        std NAME+14
         lda ,x
         sta DIMFLG
         sts ARGP                ; the subscripts: sub(n) at ,s
