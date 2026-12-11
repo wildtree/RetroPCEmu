@@ -1275,6 +1275,11 @@ fn console_moves_the_cursor_into_its_area_and_scrolls_only_that() {
     let l = lines(&m);
     assert!(l[22] == "Ready" && l[23].starts_with("console 24,1") && l[24].is_empty(), "{}", t);
     assert_eq!(dot(&mut m, 100, 10), 4);
+    // a line typed in the one-line area is read before its line feed clears it
+    run_basic(&mut m, "poke &h6000,7\n", 1);
+    assert_eq!(m.peek("main", 0x6000).unwrap(), 7);
+    let t = run_basic(&mut m, "console 0,25:cls:print 5*5\n", 1);
+    assert!(t.contains(" 25\nReady"), "{}", t);
 }
 
 /// CLEAR [string space] [, top + 1]: without the string space it stays as it is.

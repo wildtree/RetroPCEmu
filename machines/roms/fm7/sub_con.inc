@@ -770,11 +770,15 @@ o_esc:  lda #6
 o_bel:  lda BEEP
         rts
         org auto
+; GET's line feed, if it is still to come
+lfdo:   tst LFPEND
+        beq lfno
+        clr LFPEND
 o_lf:   lbsr nextrow
         ldx #LINK
         ldb CY
         clr b,x
-        rts
+lfno:   rts
         org auto
 o_cr:   clr CX
         lda CFLG
@@ -1361,12 +1365,12 @@ get:    ldx #SH_DAT
         lda CBSZ,x
         ora #40h
         sta CBSZ,x
-        lda CX                  ; and the cursor goes below it
-        ldb CY
+        lda CX                  ; and the cursor goes below it, once the fields
+        ldb CY                  ; are read (a one-line scroll area would lose them)
         lbsr fend
         stb CY
         clr CX
-        lbsr o_lf
+        inc LFPEND
 ; GETC 05: the next changed field, as GET
 getc:   lda EKEY
         sta SH_DAT

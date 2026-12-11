@@ -602,9 +602,7 @@ lnfill: incb
         rts
         org auto
 lneor:  incb
-.l:     lda ,u
-        coma
-        sta ,u+
+.l:     com ,u+
         decb
         bne .l
         rts

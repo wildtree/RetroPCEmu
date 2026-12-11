@@ -70,6 +70,7 @@ VOFS    equ 0D01Fh          ; VRAM offset (word)
 CCOL    equ 0D023h          ; attribute of the characters written
 TABS    equ 0D024h          ; 10 bytes: tab stops, bit 7 of the first = column 0
 EKEY    equ 0D034h          ; GET's end key
+LFPEND  equ 0D035h          ; GET's line feed, put off until its fields are read
 INSMD   equ 0D033h          ; insert mode (GET)
 LNC     equ 0D036h          ; columns (as NCOL)
 DNL     equ 0D037h          ; lines (as NLIN)
@@ -299,12 +300,17 @@ mainlp: lds #STACK
 
 ; A = command
         org auto
-docmd:  cmpa #7Fh
+docmd:  cmpa #64h
+        lbeq cont
+        cmpa #05h               ; GET's line feed: before anything but GETC
+        beq .go
+        pshs a
+        lbsr lfdo
+        puls a
+.go:    cmpa #7Fh
         bne .n7f
         jmp SH_DAT              ; machine code in the shared RAM
-.n7f:   cmpa #64h
-        lbeq cont
-        cmpa #40h
+.n7f:   cmpa #40h
         lbhs badcmd
         clr XFDIR               ; anything but CONT ends a transfer
         ldx #cmdtab
