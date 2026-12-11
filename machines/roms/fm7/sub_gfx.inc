@@ -942,10 +942,10 @@ gg2n:   tst GERR
         rol TMP+6
         lbsr gnext
         dec TMP+5
-        beq ggok
+        lbeq ggok
         tst GERR
         beq .b
-        bra ggpad
+        lbra ggpad
 
         org auto
 ; X to plane XST

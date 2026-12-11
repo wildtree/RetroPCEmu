@@ -419,6 +419,9 @@ s_console:
 .ok:    tst SCRL2
         lbeq fcerr
         lbsr scrset
+        clra                    ; the cursor to the scroll area's first line
+        ldb SCRL1
+        lbsr locate
         lbra nxtstt
 
 ; WIDTH 40 | 80 [, 20 | 25]

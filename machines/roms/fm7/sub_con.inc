@@ -415,10 +415,27 @@ scroll: pshs d,x,y,u
         incb
         bra .l1
 .sf:    ldd SFCELL
-        beq .hw
+        beq .sf2
         subb NCOL
         sbca #0
         std SFCELL
+.sf2:   lda AREAB               ; the lines the area moves, twice
+        suba AREAT
+        lsla
+        cmpa NLIN
+        bhs .hw                 ; more than the lines outside it
+        lda AREAT               ; else the area's lines up, the rest kept
+.s1:    cmpa AREAB
+        bhs .clr
+        pshs a
+        lbsr vrow
+        tfr x,y
+        inca
+        lbsr vrow
+        lbsr vcopy
+        puls a
+        inca
+        bra .s1
 .hw:    ldd VOFS                ; the whole picture up one line
         addd LINEB
         anda #3Fh
@@ -426,32 +443,21 @@ scroll: pshs d,x,y,u
         std VOFS
         sta VOFSH
         stb VOFSL
-        lda AREAT               ; lines above the area back down
-.up:    deca
-        bmi .dn
-        pshs a
-        lbsr vrow
-        tfr x,y
-        tsta
-        bne .u1
-        ldd #4000h
-        subd LINEB
-        tfr d,x
-        bra .u2
-.u1:    deca
-        lbsr vrow
-.u2:    lbsr vcopy
-        puls a
-        bra .up
-.dn:    lda NLIN                ; lines below the area back down
+;       the lines outside the area back down, from the last
+        lda NLIN
 .d1:    deca
+        bmi .clr
         cmpa AREAB
-        bls .clr
-        pshs a
-        lbsr vrow
-        tfr x,y
-        deca
-        lbsr vrow
+        bhi .cp
+        cmpa AREAT
+        bhs .d1
+.cp:    pshs a
+        lbsr vrow               ; Y = the line, X = the one above it (above the
+        tfr x,y                 ; first: the end of VRAM)
+        tfr x,d
+        subd LINEB
+        anda #3Fh
+        tfr d,x
         lbsr vcopy
         puls a
         bra .d1

@@ -463,7 +463,7 @@ gaxcr:  cmpx #640
         lbhs cclr
         cmpy #200
         lbhs cclr
-        bra cset
+        lbra cset
         org auto
 gaxchk: lbsr gaxcr
         lbcc err41

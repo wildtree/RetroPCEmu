@@ -1255,6 +1255,28 @@ fn basic_starts_with_its_banner_and_prints() {
     assert!(t.contains(" 10"), "{}", t);
 }
 
+/// CONSOLE puts the cursor on the scroll area's first line, and a small area
+/// scrolls on its own: the picture and the text outside it stay (INOUE's one-line
+/// area under its map and status)
+#[test]
+fn console_moves_the_cursor_into_its_area_and_scrolls_only_that() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:line(0,8)-(639,15),pset,4,bf:console 20,5:for i=1 to 12:print i:next\n", 2);
+    let l = lines(&m);
+    assert!(l[..20].iter().all(|s| s.is_empty()), "{}", t);
+    assert!(l[20] == " 10" && l[22] == " 12" && l[23] == "Ready", "{}", t);
+    for x in [0, 320, 639] {
+        assert_eq!(dot(&mut m, x, 8), 4, "the picture above the area kept at x {}", x);
+        assert_eq!(dot(&mut m, x, 15), 4);
+        assert_eq!(dot(&mut m, x, 16), 0);
+    }
+    // one line: what is above it stays, each line feed clears it
+    let t = run_basic(&mut m, "console 24,1:print \"abc\"\n", 2);
+    let l = lines(&m);
+    assert!(l[22] == "Ready" && l[23].starts_with("console 24,1") && l[24].is_empty(), "{}", t);
+    assert_eq!(dot(&mut m, 100, 10), 4);
+}
+
 /// CLEAR [string space] [, top + 1]: without the string space it stays as it is.
 #[test]
 fn clear_may_leave_out_the_string_space() {
