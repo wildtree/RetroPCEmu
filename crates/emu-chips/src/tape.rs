@@ -55,7 +55,7 @@ fn parse_t88(d: &[u8]) -> Result<Vec<Seg>, String> {
 ///          hold (non-zero while the UART cannot take a byte, e.g.
 ///          "usart_rxrdy || !usart_rxen": the tape waits instead of losing data, which
 ///          stands in for the gaps between blocks that .cmt images do not record),
-///          fast (non-zero: the next byte follows as soon as the previous one is read)
+///          fast (non-zero: the next byte follows 1ms after the previous one is read)
 /// outputs: rxd (to the UART: value changes once per byte, low 8 bits = data), carrier
 /// params:  frame_bits (11), leader_s (1.0: carrier tone played each time the motor
 ///          starts inside data, as the leader between blocks on a real tape), label
@@ -86,8 +86,11 @@ pub struct SerialTape {
 }
 
 const EV_STEP: u32 = 0;
-/// fast mode: delay after the computer took a byte, and leader length
-const FAST_BYTE: Time = 100 * US;
+/// fast mode: delay after the computer took a byte, and leader length. The delay has
+/// to cover an interrupt handler's work after it reads the byte: N88-BASIC V1 reads
+/// the tape in the 8251's receive interrupt (about 270 us at 4MHz), and a byte that is
+/// due sooner interrupts it again before it has unwound its stack.
+const FAST_BYTE: Time = emu_core::MS;
 const FAST_LEADER: Time = 20 * emu_core::MS;
 
 impl SerialTape {
