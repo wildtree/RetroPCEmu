@@ -2,7 +2,10 @@
 //! tools/make_icons.py) and the version into emu.exe.
 
 fn main() {
-    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/icons/emu.ico");
+    // read at run time: env! would keep the folder the script was compiled in, and
+    // cargo reuses a compiled build script after the source tree moves
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let icon = std::path::Path::new(&dir).join("../../packaging/icons/emu.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
