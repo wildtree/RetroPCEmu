@@ -267,6 +267,10 @@ fn mz700_loads_mzf_from_tape() {
     let want: Vec<u8> = "LOAD OK".bytes().map(|c| if c == b' ' { 0 } else { c - b'A' + 1 }).collect();
     let vram: Vec<u8> = (0xD000u32..0xD3E8).map(|a| m.peek("main", a).unwrap()).collect();
     assert!(vram.windows(want.len()).any(|w| w == want.as_slice()), "loaded program did not run");
+    // the monitor switched the motor off with M-ON (PC3) after loading
+    let tape = m.media_status("tape").unwrap().tape.unwrap();
+    assert!(!tape.moving, "the tape still runs after loading");
+    assert_eq!(m.signal_value("tape_motor"), Some(0), "PC4 still says the motor runs");
 }
 
 fn press(m: &mut Machine, key: &str) {

@@ -525,8 +525,12 @@ pub fn decode_mz_pulses(bits: &[bool]) -> Vec<u8> {
 }
 
 /// inputs:  motor (deck runs while non-zero; default 1), wdata (level the computer
-///          writes when recording)
-/// outputs: rdata (signal level read by the CPU), sense (1 while PLAY or RECORD is pressed)
+///          writes when recording), remote (the MZ's M-ON line: each rising edge
+///          toggles the motor flip-flop, off at power-on; when this input is connected
+///          the deck runs only while the flip-flop is on)
+/// outputs: rdata (signal level read by the CPU), sense (1 while PLAY or RECORD is pressed),
+///          motor_on (1 while PLAY or RECORD is pressed and the motor is switched on:
+///          what the MZ monitor reads back after pulsing M-ON)
 /// params:  short_us = [high, low] (240, 264), long_us = [high, low] (464, 494), label
 ///
 /// Recording (MediaCmd::Record) measures the high time of each pulse on `wdata`,
@@ -536,6 +540,13 @@ pub struct PulseTape {
     motor: SigId,
     rdata: SigId,
     sense: SigId,
+    motor_on: SigId,
+    /// `remote` is connected: the motor flip-flop gates the deck
+    remote_used: bool,
+    _remote: SigId,
+    /// the motor flip-flop (toggled by rising edges of `remote`)
+    motor_ff: bool,
+    remote_level: bool,
     spec: PulseSpec,
     label: String,
     edges: Vec<u32>,
@@ -584,6 +595,11 @@ impl PulseTape {
             motor: bc.input_listen("motor", 1, 0),
             rdata: bc.output("rdata"),
             sense: bc.output("sense"),
+            motor_on: bc.output("motor_on"),
+            remote_used: bc.has_input("remote"),
+            _remote: bc.input_listen("remote", 0, 2),
+            motor_ff: false,
+            remote_level: false,
             spec,
             label: bc.str("label").unwrap_or("Data recorder").to_string(),
             edges: vec![],
@@ -603,8 +619,11 @@ impl PulseTape {
     }
 
     fn update(&mut self, ctx: &mut Ctx) {
-        let run = self.loaded && self.state == TapeState::Playing && ctx.signal(self.motor) != 0 && self.pos < self.edges.len();
-        ctx.set_signal(self.sense, (self.loaded && self.state != TapeState::Stopped) as u32);
+        let motor = ctx.signal(self.motor) != 0 && (!self.remote_used || self.motor_ff);
+        let pressed = self.loaded && self.state != TapeState::Stopped;
+        let run = self.loaded && self.state == TapeState::Playing && motor && self.pos < self.edges.len();
+        ctx.set_signal(self.sense, pressed as u32);
+        ctx.set_signal(self.motor_on, (pressed && motor) as u32);
         if run == self.running {
             return;
         }
@@ -621,10 +640,19 @@ impl PulseTape {
 impl Device for PulseTape {
     fn reset(&mut self, ctx: &mut Ctx) {
         self.running = false;
+        self.motor_ff = false;
+        self.remote_level = false;
         ctx.set_signal(self.rdata, 0);
         self.update(ctx);
     }
     fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input == 2 {
+            let level = value != 0;
+            if level && !self.remote_level {
+                self.motor_ff = !self.motor_ff;
+            }
+            self.remote_level = level;
+        }
         if input == 1 {
             if self.state == TapeState::Recording {
                 if value != 0 {
@@ -647,6 +675,7 @@ impl Device for PulseTape {
             self.running = false;
             ctx.set_signal(self.rdata, 0);
             ctx.set_signal(self.sense, 0);
+            ctx.set_signal(self.motor_on, 0);
             return;
         };
         // even index = high part of a pulse
@@ -757,9 +786,10 @@ impl Device for PulseTape {
     }
     fn debug_state(&self) -> String {
         format!(
-            "state={:?} running={} pos={}/{} {:.1}s recorded={} pulses",
+            "state={:?} running={} motor={} pos={}/{} {:.1}s recorded={} pulses",
             self.state,
             self.running,
+            self.motor_ff,
             self.pos,
             self.edges.len(),
             self.pos_us as f64 / 1e6,
@@ -774,6 +804,8 @@ impl Device for PulseTape {
         s.f(&mut self.running);
         s.f(&mut self.rise);
         s.f(&mut self.rec);
+        s.f(&mut self.motor_ff);
+        s.f(&mut self.remote_level);
     }
 }
 

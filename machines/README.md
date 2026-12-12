@@ -339,7 +339,7 @@ layers = [                      # 奥から手前へ
 | `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
 | `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
 | `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
-| `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可 | `short_us`, `long_us`; in: `motor`, `wdata`; out: `rdata`, `sense` |
+| `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可。`remote` をつなぐと MZ の M-ON: 立ち上がりごとにモーターのフリップフロップが入り切りし (電源投入時は切)、入っている間だけテープが動く | `short_us`, `long_us`; in: `motor`, `wdata`, `remote`; out: `rdata`, `sense` (PLAY / RECORD が押されている), `motor_on` (押されていてモーターも入っている。MZ の PC4) |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
 | `p66_disk` | PC-6601 の内蔵ドライブ: uPD765A と 1KB の DMA バッファ。レジスタ 0-3 バッファ (D0h〜D3h。位置はポートの上位アドレス)、4 D4h、5 D6h、6 D8h、7 DAh (転送量 (0Fh - n) x 256)、8 DCh (FDC ステータス)、9 DDh (FDC データ)、10 DEh、11 B1h (bit 2: 外付け)、12 B2h (FDC 割り込み中 FFh)、13 B3h。`dd = 1` で PC-6601SR の 80 トラック (1DD) ドライブ: 1DD のディスク (D88 のメディア種別 10h) はシリンダ n がトラック 2n、1D のディスクは PC6001VX と同じくシリンダ n がイメージのトラック n (1D のトラック t は 2t にあるので、プログラムがダブルステップする)。新規ディスクは 1DD (トラック 18 に 1D のディスク BASIC のディレクトリ) | `drives`, `slot_prefix`, `sector_gap_us`, `dd` |

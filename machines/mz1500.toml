@@ -232,15 +232,16 @@ type = "i8255"
 sync = "none"
 io = { space = "mmio", base = 0x00 }
 # PB: keyboard columns. PC7 vblank, PC6 cursor-blink 556, PC5 cassette in, PC4 motor
-inputs = { pb = "kbd_cols", pc = "(vblank << 7) | (cursor_blink << 6) | (tape_rdata << 5) | (tape_sense << 4)" }
+inputs = { pb = "kbd_cols", pc = "(vblank << 7) | (cursor_blink << 6) | (tape_rdata << 5) | (tape_motor << 4)" }
 outputs = { pa = "ppi_pa", pc = "ppi_pc" }
 
 [[device]]
-name = "cmt"            # data recorder: PC5 reads the pulses, PC1 writes them, PC4 senses PLAY/RECORD
+name = "cmt"            # data recorder: PC5 reads the pulses, PC1 writes them, a rising edge on PC3
+                        # (M-ON) switches the motor on or off, PC4 reads it running (with PLAY/RECORD down)
 type = "pulse_tape"
 label = "Data recorder"
-inputs = { wdata = "ppi_pc[1]" }
-outputs = { rdata = "tape_rdata", sense = "tape_sense" }
+inputs = { wdata = "ppi_pc[1]", remote = "ppi_pc[3]" }
+outputs = { rdata = "tape_rdata", motor_on = "tape_motor" }
 
 [[device]]
 name = "keyboard"
