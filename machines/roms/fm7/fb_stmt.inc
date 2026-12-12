@@ -15,7 +15,7 @@ SWPARY  equ 02Ah            ; SWAP: ARYTAB before the second variable
 
         org auto
 sttab:  fdb s_end, s_for, s_next, s_data, s_dim, s_read, let, s_go           ; 80
-        fdb s_run, s_if, s_rest, s_ret, s_rem, s_rem, s_stop, s_rem         ; 88
+        fdb s_run, s_if, s_rest, s_ret, s_rem, s_rem, s_stop, s_else        ; 88
         fdb s_tron, s_troff, s_swap, s_dstr, s_dint, s_dsng, s_ddbl, s_on   ; 90
         fdb lpopen, s_renum, s_edit, s_error, s_resume, s_auto, s_del, lpopen ; 98
         fdb s_width, s_rem, monitor, s_locate, s_cls, s_console, s_pset, s_preset ; A0
@@ -36,6 +36,36 @@ sttab:  fdb s_end, s_for, s_next, s_data, s_dim, s_read, let, s_go           ; 8
 s_rem:  lbsr remskp
         lbra nxtstt
 s_data: lbsr datskp
+        lbra nxtstt
+; ELSE reached after THEN's statements: the rest of the line is skipped. A number
+; in it (FEh, type, value) may hold a 0 byte, so the words are stepped over.
+s_else: ldx TP
+.l:     lda ,x+
+        beq .e
+        cmpa #'"'
+        beq .q
+        cmpa #TK_CON
+        beq .c
+        cmpa #TK_FUNC
+        beq .f
+        cmpa #TK_REM
+        beq .r
+        cmpa #TK_REM2
+        bne .l
+.r:     tst ,x+                 ; a remark: the rest as it is
+        bne .r
+        bra .e
+.c:     lbsr conskp
+        bra .l
+.f:     leax 1,x
+        bra .l
+.q:     lda ,x+
+        beq .e
+        cmpa #'"'
+        bne .q
+        bra .l
+.e:     leax -1,x
+        stx TP
         lbra nxtstt
 s_tron: lda #1
         sta TRACE

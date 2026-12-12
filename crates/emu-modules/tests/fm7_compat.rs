@@ -1885,6 +1885,20 @@ print instr(\"abc\",\"\");instr(2,\"abc\",\"\")
     }
 }
 
+/// ELSE after THEN's statements skips the rest of the line even when a number
+/// there holds a 0 byte (ELSE Y=0, ELSE 1280 = 0500h)
+#[test]
+fn else_skips_numbers_with_a_zero_byte() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 s=20:if s=>16 then y=16 :else y=0
+20 if s>0 then z=1:else 1280
+30 print \"ok\";y;z:end
+1280 print \"bad\"
+run
+", 2);
+    assert!(t.contains("ok 16  1\nReady"), "{}", t);
+}
+
 /// COLOR, then LOCATE: the colour change (SF) goes to the old cursor's cell, which
 /// is empty, and must not blank the graphics there
 #[test]
