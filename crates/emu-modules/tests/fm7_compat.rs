@@ -1885,6 +1885,17 @@ print instr(\"abc\",\"\");instr(2,\"abc\",\"\")
     }
 }
 
+/// COLOR, then LOCATE: the colour change (SF) goes to the old cursor's cell, which
+/// is empty, and must not blank the graphics there
+#[test]
+fn color_before_locate_keeps_the_graphics_under_the_old_cursor() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "width 40,25:console 24,1,0,0:line(0,0)-(639,199),pset,5,bf:locate 34,15:print 50:color 6:locate 0,24:print \" *\";\n", 3);
+    assert!(!t.contains("Error"), "{}", t);
+    // the cursor was at column 0 of line 16 (dots 0-15, 128-135)
+    assert!((0..16).all(|x| (128..136).all(|y| dot(&mut m, x, y) == 5)), "{}", t);
+}
+
 /// CIRCLE: 0.4495 when the ratio is left out (round on the screen), arcs from the
 /// start to the end (0 right, 0.25 down), F filled; PRINT@ draws kanji
 #[test]
