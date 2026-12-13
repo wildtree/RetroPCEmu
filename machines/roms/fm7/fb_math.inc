@@ -389,6 +389,7 @@ fadd:   clr <FAC1G
 .round: lbra fround
 .done:  rts
 
+        org auto
 ; FAC1 = -FAC1 (any number type)
 fneg:   lda <FAC1T
         cmpa #2
@@ -1228,6 +1229,7 @@ fin0:   sta <NUMTYP
         lbsr faddx
 .r:     rts
 
+        org auto
 ; M (ACC, 8 bytes) = M * 10 + A
 mul10:  pshs a
         ldx #ACC
@@ -1437,6 +1439,7 @@ fdigs:  lda #8
         bne .dl
         rts
 
+        org auto
 ; Format the digits: DIGBUF (NDIG of them), X in XEXP, after the sign at [STRP]
 fmtdig: ldb <NDIG               ; K: the digits without the zeros at the end
         ldx #DIGBUF
@@ -1756,6 +1759,7 @@ fexp:   lbsr fnbeg
         lbsr fzero
         lbra fnend
 
+        org auto
 ; LOG
 flog:   lbsr fnbeg
         tst <FAC1

@@ -106,6 +106,7 @@ cold:   orcc #50h
         clr INPDEV
         ldx #LBUF
         lbra dirlin
+        org auto
 msgbnr: fcc "Fake-BASIC Version 3.0"
         fcb 0
 msgdsk: fcc " (Disk)"
@@ -127,6 +128,7 @@ hot:    orcc #50h
         lbsr vcclr              ; (the stack may have run into it)
         lbra ready
 
+        org auto
 ; The interrupt vectors through the RAM jumps, the BIOS jump, the hooks
 setvec: ldx #0FFF2h             ; SWI3 SWI2 FIRQ IRQ SWI NMI
         ldd #VSWI3
@@ -189,6 +191,7 @@ ready:  ldx TOPSTK                ; (the program's frames stay for CONT)
         ldd #0FFFFh
         std CURLIN
         clr INERR
+        clr BRKFLG
         lbsr motrof
         lbsr fdrop0             ; (an aborted LOAD / SAVE)
         lbsr crdo2
@@ -274,6 +277,7 @@ dirlin: ldu #KBUF               ; (the line at X run)
         ldx #KBUF
         stx TP
         lbra exec
+        org auto
 msgrdy: fcc "Ready"
         fcb 0Dh, 0
 
@@ -729,6 +733,7 @@ conint: ldb 1,x
         andcc #0FEh
         rts
 
+        org auto
 ; Move D bytes from X to U (either way), a word at a time. D, X, U lost.
 bmove:  pshs y
         std TMP4
@@ -898,7 +903,7 @@ setstr: puls y
 ; After a statement: ":" (the next), ELSE or ' (run as statements), 0 (the next
 ; line), anything else is a Syntax Error. BREAK and the screen output are looked
 ; at here.
-nxtstt: lda FIRQST
+nxtstt: lbsr brkst
         bita #01h               ; (the read took an ATTENTION away)
         beq .a
         tst ATTNP
@@ -1022,15 +1027,19 @@ endprg: tst INERR
         lbsr fdrop0
         lbra ready
 
-; BREAK while a program runs (8FE1h): "Break in n"
+        org auto
+; BREAK while a program runs (8FE1h): "Break in n" with the carry set, only
+; "Ready" with it clear (the analysis manual's 3-4); CONT goes on either way
 brk:    lda FIRQST
         bita #02h
         beq brk
+        orcc #01h
 brkent: sts OLDSTK
         ldx TP
         stx OLDTXT
         ldd CURLIN
         std OLDLIN
+        lbcc ready
         lbsr crdo2
         ldx #msgbrk-1
         lbsr strout1
@@ -1038,6 +1047,15 @@ brkent: sts OLDSTK
         lbra ready
 msgbrk: fcc "Break"
         fcb 0
+
+; FD04h as A, bit 1 (BREAK) clear also when it was pressed and let go while FIRQ
+; was on (a program's handler that goes on to C953h: BRKFLG)
+brkst:  lda FIRQST
+        tst BRKFLG
+        beq .r
+        clr BRKFLG
+        anda #0FDh
+.r:     rts
 
 ; " in n" when a program runs, then a new line
 inline: ldd CURLIN
@@ -1051,6 +1069,52 @@ inline: ldd CURLIN
 .r:     lbra crdo
 msgin:  fcc " in "
         fcb 0
+
+        org auto
+; The number at TP that conint did not take (one above 32767 typed after LIST,
+; DELETE, EDIT, RENUM or AUTO is a single there): a whole single or double
+; 0-65529 -> D, X after it (carry clear); carry set if it is not one
+lnreal: ldx TP
+        ldb 1,x
+        cmpb #4
+        beq .r
+        cmpb #8
+        bne .no
+.r:     tst 3,x                 ; (none is negative; a minus is a token)
+        bmi .no
+        addb #1                 ; no fraction below the top 16 bits
+.fz:    tst b,x
+        bne .no
+        decb
+        cmpb #5
+        bhs .fz
+        ldb #90h                ; the top 16 bits shifted down by 90h - the exponent
+        subb 2,x
+        bcs .no                 ; 65536 on
+        cmpb #16
+        bhs .no                 ; below 1
+        pshs b
+        lda 3,x
+        ora #80h
+        ldb 4,x
+.sh:    tst ,s
+        beq .sd
+        lsra
+        rorb
+        bcs .nf                 ; nor in the bits shifted out
+        dec ,s
+        bra .sh
+.nf:    leas 1,s
+        bra .no
+.sd:    leas 1,s
+        cmpd #65529
+        bhi .no
+        leax 1,x
+        lbsr conskp             ; (D kept)
+        andcc #0FEh
+        rts
+.no:    orcc #01h
+        rts
 
 ; ---------------------------------------------------------------- text scanning
         org auto
@@ -1121,6 +1185,8 @@ linget: lbsr chrgot
         cmpa #TK_CON
         bne .a
         lbsr conint
+        bcc .got
+        lbsr lnreal             ; above 32767 a single or double
         bcs .no
         bra .got
 .a:     lbsr isdigit
@@ -1165,6 +1231,7 @@ upcase: cmpa #'a'
         suba #20h
 .r:     rts
 
+        org auto
 ; Skip to the end of the statement (":" or 0, not in quotes): DATA, ELSE...
 datskp: ldx TP
 .l:     lda ,x
@@ -1376,6 +1443,7 @@ errmsg: cmpb #26
         bpl .p
         rts
 
+        org auto
 errtab: fcc "Next Without Fo","r"|80h
         fcc "Syntax Erro","r"|80h
         fcc "Return Without Gosu","b"|80h
@@ -1568,6 +1636,7 @@ listln: ldd 2,x
         abx
         lbra .l
 
+        org auto
 ; Print the word for token A (80h-) from the table at Y
 pword:  pshs x
         suba #80h

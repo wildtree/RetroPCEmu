@@ -86,6 +86,7 @@ s_end:  lbsr endchk
         lbra ready
 s_stop: lbsr endchk
         sts OLDSTK
+        orcc #01h               ; "Break"
         lbra brkent
 s_cont: ldx OLDTXT
         lbeq cnerr
@@ -119,6 +120,7 @@ s_poke: lbsr frmadr
         stb ,x
         lbra nxtstt
 
+        org auto
 ; EXEC [address]: JSR there (DP = 0)
 s_exec: beq .def
         lbsr frmadr
@@ -185,6 +187,7 @@ deftyp: stb TMP5
         lbsr chrget
         bra .l
 
+        org auto
 ; CLEAR [string space] [, top + 1] (no string space: the one there is)
 s_clear:
         beq .def
@@ -283,7 +286,7 @@ gotoln: lbsr linget
 golck:  ldd CURLIN
         cmpd #0FFFFh
         lbeq golin
-        lda FIRQST
+        lbsr brkst
         bita #01h
         beq .a
         tst ATTNP
@@ -301,6 +304,7 @@ golck:  ldd CURLIN
 .tr:    stx TP
         lbra trapck
 
+        org auto
 ; RETURN [line]
 s_ret:  tfr s,x
 .f:     cmpx TOPSTK
@@ -357,6 +361,7 @@ runprg: ldx TXTTAB
         lbeq ready
         lbra golin
 
+        org auto
 ; IF expression THEN ... [ELSE ...]  /  IF expression GOTO ...
 s_if:   lbsr frmevl
         lda FAC1T
@@ -425,6 +430,7 @@ s_if:   lbsr frmevl
         lbcs gotoln
         lbra exec
 
+        org auto
 ; ON ERROR GOTO n / ON n GOTO / GOSUB line, ...
 s_on:   cmpa #TK_ERROR
         bne .n
@@ -525,6 +531,7 @@ s_on:   cmpa #TK_ERROR
         pshs a
         lbra golin
 
+        org auto
 ; RESUME [0 / NEXT / line]
 s_resume:
         tst INERR
@@ -628,6 +635,7 @@ s_for:  lda #1
         leas FORSZ,s
         lbra forskp
 
+        org auto
 ; The FOR frame at S+2: carry set if its variable is past the limit
 forchk: ldx 3,s                 ; the variable
         lda 5,s
@@ -666,6 +674,7 @@ forchk: ldx 3,s                 ; the variable
 .out:   orcc #01h
         rts
 
+        org auto
 ; NEXT [variable, ...]
 s_next: beq .any
 .v:     lda #1
@@ -720,6 +729,7 @@ nextc:  lbsr chrgot
         lbsr chrget
         lbra s_next.v
 
+        org auto
 ; Skip the loop that is not run: to after its NEXT (NEXT a, b counts each)
 forskp: clr CNT1
         ldx TP
@@ -812,8 +822,12 @@ datskp1:
 ; ---------------------------------------------------------------- WHILE / WEND
         org auto
 s_while:
-        clr CNT2                ; 1: its frame is on top
-        tfr s,d
+        lbsr frmevl
+        lda FAC1T
+        cmpa #3
+        lbeq tmerr
+        clr CNT2                ; 1: its frame is on top (looked at after the
+        tfr s,d                 ; condition: comparing strings uses CNT2)
         cmpd TOPSTK
         bhs .ev
         lda ,s
@@ -823,11 +837,7 @@ s_while:
         cmpd STMADR
         bne .ev
         inc CNT2
-.ev:    lbsr frmevl
-        lda FAC1T
-        cmpa #3
-        lbeq tmerr
-        lbsr fsign
+.ev:    lbsr fsign
         tstb
         beq .false
         tst CNT2
@@ -892,6 +902,7 @@ s_while:
         leax -1,x
         bra .l
 
+        org auto
 s_wend: tfr s,d
         cmpd TOPSTK
         lbhs wnerr
@@ -1049,6 +1060,7 @@ pusing: lbsr chrget
         lbra nxtstt
 .fc:    lbra fcerr
 
+        org auto
 ; Print the format's literals up to the next field (from USINGI); wraps once
 ; past the end. Returns B = the field: 1 "!", 2 "&", 3 "\..\", 4 a number; the
 ; field's description in WRK.
@@ -1251,6 +1263,7 @@ uscan:  ldx #LBUF
         clrb
         rts
 
+        org auto
 ; Print FAC1 by the field B (WRK)
 ufmt:   cmpb #4
         lbeq unum
@@ -1280,6 +1293,7 @@ ufmt:   cmpb #4
         tfr a,b
         lbra spaces
 
+        org auto
 ; A number by the field in WRK
 unum:   lbsr chknum
         lda FAC1T
@@ -1439,6 +1453,7 @@ usgnaf: lda WRK+2               ; the sign after
         bra .to
 .r:     rts
 
+        org auto
 ; "^^^^": the field's digits (one place kept for the sign unless it comes after)
 ; and E+nn (D+nn for a double)
 uexp:   lda WRK
@@ -1529,6 +1544,7 @@ uexp:   lda WRK
         lbsr outchr
         lbra usgnaf
 
+        org auto
 ; The 7-byte integer at R+1 -> its decimal digits at DIGBUF (no leading zeros,
 ; "0" for 0), B = how many
 r2dec:  ldu #DIGBUF+20
@@ -1642,6 +1658,7 @@ inpbrk: clra
         lbsr inline
         lbra ready
 
+        org auto
 ; The prompt at TP to LBUF, then the SF order (the field typed starts after it):
 ; B = its length. A string literal and ";" (with "? " when CNT1 is 1) or ","
 ; (without); no prompt: "? " (CNT1 1).
@@ -1709,6 +1726,7 @@ inpf:   lbsr chrget
 .done:  clr INPDEV
         lbra nxtstt
 
+        org auto
 ; LINE INPUT ["prompt";] string variable / LINE INPUT #n, string variable
 ; (TP after FFh A6h)
 lininp: cmpa #'#'
@@ -1745,8 +1763,10 @@ lininp: cmpa #'#'
         clr INPDEV
         lbra nxtstt
 
+        org auto
 ; The item at X (an answer to INPUT, a DATA item, a field of a file) for a
-; variable of type LETTYP -> FAC1 (a string: a new temporary). X after it, at the
+; variable of type LETTYP -> FAC1 (a string: a temporary pointing at the item, which
+; letv copies unless it is in the program text, as DATA is). X after it, at the
 ; "," or the end. Carry set if it is not a number when one is needed or something
 ; else follows it. INPFLG 0 (READ): ":" ends an item too.
 getitm: lda ,x
@@ -1779,7 +1799,7 @@ getitm: lda ,x
         pshs x
         tfr b,a
         tfr u,x
-        lbsr makstr
+        lbsr strtmp
         puls x
 .tail:  lda ,x
         cmpa #' '
@@ -1823,7 +1843,7 @@ getitm: lda ,x
         subd ,s++
         tfr b,a
         tfr u,x
-        lbsr makstr
+        lbsr strtmp
         puls x
         andcc #0FEh
         rts
@@ -2087,6 +2107,7 @@ s_list: cmpa #'"'
         beq .brk
 .e:     rts
 
+        org auto
 ; DELETE range
 s_del:  lbsr lrange
         lbsr endchk
@@ -2343,6 +2364,7 @@ s_renum:
         lbsr clrvar
         lbra ready
 
+        org auto
 ; The line number at X (F2h's two bytes): its new number. X after it.
 rnf2:   ldd ,x
         pshs x
@@ -2441,6 +2463,7 @@ rnref:  pshs x
         ldx SAVEPT
         rts
 
+        org auto
 ; D / 10: TMP2 = the quotient, A = the remainder (D lost)
 divd10: std TMP2
         ldx #16
@@ -2530,6 +2553,7 @@ midst:  ldb #'('
 .e:     leas 4,s
         lbra nxtstt
 
+        org auto
 ; TIME$ = "hh:mm:ss" (SETIME) (TP after FFh A9h)
 ; TIME$ = "hh:mm:ss" / TIME "hh:mm:ss" (when ON TIME GOSUB comes) / TIME ON |
 ; OFF | STOP
@@ -2590,6 +2614,7 @@ timest: cmpa #'$'
         lbsr rtcpt
 .x:     lbra endnx
 
+        org auto
 ; DATE$ = "yy/mm/dd" (kept at 02FAh, a digit a byte)
 datest: ldb #'$'
         lbsr synchr
@@ -2735,6 +2760,7 @@ trapn:  pshs b
         lbsr synchr
         puls b,pc
 
+        org auto
 ; ON | OFF | STOP for interrupt B, then the statement ends
 trapct: lbsr trapad
         lbsr chrgot
@@ -2811,6 +2837,7 @@ keytrp: ldb #10
         lbsr trapn
         addb #TR_KEY
         lbra trapct
+        org auto
 keylst: lbsr chrget
         lbsr endchk
         ldb #1

@@ -217,61 +217,57 @@ lmasks: fcb 0FFh,7Fh,3Fh,1Fh,0Fh,07h,03h,01h
 rmasks: fcb 80h,0C0h,0E0h,0F0h,0F8h,0FCh,0FEh,0FFh
 
         org auto
-; From GX1, GY1 to GX2, GY2 through PLOTV (GX1, GY1 end at GX2, GY2).
-drawln: ldd GX2
-        subd GX1
-        bpl .x1
-        coma
-        comb
-        addd #1
-        ldx #-1
-        bra .x2
-.x1:    ldx #1
-.x2:    std GDX
-        stx GSX
-        ldd GY2
-        subd GY1
-        bpl .y1
-        coma
-        comb
-        addd #1
-        ldx #-1
-        bra .y2
-.y1:    ldx #1
-.y2:    std GDY
-        stx GSY
+; From GX1, GY1 to GX2, GY2 through PLOTV (GX1, GY1 end at GX2, GY2): a dot on
+; each X (each Y when the line is longer down), the other coordinate rounded
+; (Bresenham's). U: the coordinate stepped each time, Y: the other (GX1 or GY1:
+; 4 on is its end, 0Dh its |d| (GDX, GDY), 13h its step (GSX, GSY)). GERR: the
+; error, from -(U's |d| / 2) - 1; a step of Y's when it is not below 0.
+drawln: ldx #GX1
+        bsr .d
+        leax 2,x
+        bsr .d
+        tfr x,y
+        leau -2,x
         ldd GDX
-        subd GDY
+        cmpd GDY
+        bhs .m
+        exg u,y
+.m:     ldd 0Dh,u
+        lsra
+        rorb
+        coma
+        comb
         std GERR
-.l:     jsr [PLOTV]
-        ldd GX1
-        cmpd GX2
-        bne .s
-        ldd GY1
-        cmpd GY2
+.l:     pshs u,y
+        jsr [PLOTV]
+        puls u,y
+        ldd ,u
+        cmpd 4,u
         beq .r
-.s:     ldd GERR
-        lslb
-        rola
-        pshs d                  ; e2
-        addd GDY
-        ble .nx
+        addd 13h,u
+        std ,u
         ldd GERR
-        subd GDY
-        std GERR
-        ldd GX1
-        addd GSX
-        std GX1
-.nx:    puls d
-        cmpd GDX
-        bge .l
-        ldd GERR
-        addd GDX
-        std GERR
-        ldd GY1
-        addd GSY
-        std GY1
+        addd 0Dh,y
+        bmi .n
+        subd 0Dh,u
+        pshs d
+        ldd ,y
+        addd 13h,y
+        std ,y
+        puls d
+.n:     std GERR
         bra .l
+; |end - start| and its sign (1, -1) for the coordinate at X
+.d:     ldu #1
+        ldd 4,x
+        subd ,x
+        bpl .p
+        coma
+        comb
+        addd #1
+        ldu #-1
+.p:     std 0Dh,x
+        stu 13h,x
 .r:     rts
 
         org auto
@@ -486,32 +482,24 @@ paint:  lda SH_DAT+5
         bcs .loop
         ldd GX1                 ; the run to the left
         std GX2
-.lf:    ldd GX1
+.lf:    ldd GX1                 ; (GDX: its last dot to paint)
+        std GDX
         beq .lfd
         subd #1
-        std GX1
-        lbsr fillable
+        lbsr fillx
         bcc .lf
-        ldd GX1
-        addd #1
-        std GX1
-.lfd:   ldd GX1                 ; and to the right
+.lfd:   ldd GDX                 ; and to the right
         pshs d
         ldd GX2
         std GX1
 .rt:    ldd GX1
+        std GX2
         cmpd #639
         beq .rtd
         addd #1
-        std GX1
-        lbsr fillable
+        lbsr fillx
         bcc .rt
-        ldd GX1
-        subd #1
-        std GX1
-.rtd:   ldd GX1
-        std GX2
-        puls d
+.rtd:   puls d
         std GX1
         lbsr hline
         ldd GY1                 ; seeds above and below
@@ -519,6 +507,7 @@ paint:  lda SH_DAT+5
         subd #1
         bmi .below
         std GY1
+        ldb #1                  ; above
         lbsr pscan
 .below: puls d
         pshs d
@@ -526,13 +515,15 @@ paint:  lda SH_DAT+5
         cmpd #199
         bhi .nx
         std GY1
+        ldb #-1                 ; below
         lbsr pscan
 .nx:    puls d
         bra .loop
 .done:  rts
 
         org auto
-; carry clear if dot GX1, GY1 is to be painted
+; carry clear if dot GX1, GY1 is to be painted (fillx: GX1 = D first)
+fillx:  std GX1
 fillable:
         lbsr pixcol
         bcs .r
@@ -544,14 +535,28 @@ fillable:
 .r:     rts
 
         org auto
-; a seed at the start of every run to paint on line GY1 between GX1 and GX2
-pscan:  ldd GX1
+; a seed at the start of every run to paint on line GY1 between GX1 and GX2,
+; B: 1 on the line above, -1 below. As F-BASIC's (DEMO1's ball park on Fujitsu's
+; machine: its 3rd base is painted, the outfield beyond it not), not on a dot
+; whose neighbour to the left (above: to the right) is not to be painted while
+; the other one is: through a gap of a dot at a slant, the paint goes only from
+; its run's left end down and its right end up.
+pscan:  sex
+        std GDY
+        ldd GX1
         pshs d
         std GDX
         clr GERR
 .l:     ldd GDX
-        std GX1
-        lbsr fillable
+        addd GDY
+        lbsr fillx
+        bcc .ok
+        ldd GDX
+        subd GDY
+        lbsr fillx
+        bcc .no
+.ok:    ldd GDX
+        lbsr fillx
         bcs .no
         tst GERR
         bne .nx

@@ -178,6 +178,7 @@ curson: lda CONCTL              ; DAF6h
         ora #01h
         bra cnsctl
 
+        org auto
 ; The TAB stops from TABSTOP (86A6h)
 tabset: ldx #TABSTOP
         ldu #SUBBUF+3
@@ -260,6 +261,7 @@ palset: pshs x
 mpage:
 clkset: rts
 
+        org auto
 ; SCREEN [active planes][, [shown planes][, [page][, page]]]: bit 2 G, 1 R, 0 B
 ; (FD37h: bits 6-4 the planes not shown, 2-0 those not written). The pages
 ; (V3.3) are taken and left.
@@ -321,7 +323,8 @@ s_cls:  beq .z
 .go:    lbsr scrclb
         lbra nxtstt
 
-; LOCATE x, y[, cursor]
+; LOCATE x, y[, cursor]. y may be the number of lines: the last line (Fujitsu's
+; demonstration tape does LOCATE 0,25 on 25 lines to scroll the screen away).
 s_locate:
         lbsr frmbyt
         cmpb WIDTH
@@ -331,8 +334,10 @@ s_locate:
         lbsr synchr
         lbsr frmbyt
         cmpb LINES
-        lbhs fcerr
-        puls a
+        blo .y
+        lbhi fcerr
+        decb
+.y:     puls a
         lbsr locate
         lbsr chrgot
         lbeq nxtstt
@@ -347,6 +352,7 @@ s_locate:
 .c:     lbsr cnsctl
         lbra nxtstt
 
+        org auto
 ; COLOR [foreground][, [background][, graphics colour]] (8-15: reversed text; the
 ; third, V3.3's, is taken and left alone) / COLOR = (palette, colour)
 s_color:
@@ -379,10 +385,9 @@ s_color:
         pshs b
         ldb #','
         lbsr synchr
-        lbsr frmbyt
-        cmpb #7
-        lbhi fcerr
-        lda #')'
+        lbsr frmbyt             ; the colour: the 3 bits the register keeps
+        andb #07h               ; (Fujitsu's demonstration tape gives RND*8,
+        lda #')'                ; which can round to 8)
         pshs b
         tfr a,b
         lbsr synchr
@@ -426,6 +431,7 @@ s_console:
         lbsr locate
         lbra nxtstt
 
+        org auto
 ; WIDTH 40 | 80 [, 20 | 25]
 s_width:
         cmpa #','
@@ -540,6 +546,7 @@ pset0:  stb LBUF+9
         lbsr gcmdn
         lbra nxtstt
 
+        org auto
 ; LINE [@][(x1, y1)]-(x2, y2)[, [function][, [colour][, B | BF]]]
 ; LINE INPUT: lininp
 s_line: cmpa #TK_FUNC
@@ -644,6 +651,7 @@ s_line: cmpa #TK_FUNC
         lbsr gcmdn
         lbra nxtstt
 
+        org auto
 ; CONNECT (x, y)-(x, y)[-...][, colour[, function]]
 s_connect:
         clr CNT1
@@ -725,6 +733,7 @@ s_paint:
         lbsr gcmdn
         lbra nxtstt
 
+        org auto
 ; SYMBOL (x, y), string, width, height[, [colour][, [angle][, function]]]
 s_symbol:
         lbsr getxy
@@ -779,18 +788,19 @@ s_symbol:
         lbsr gcmdn
 .r:     lbra nxtstt
 
+        org auto
 ; CIRCLE[@] (x, y), r[, [colour][, [ratio][, [start][, [end][, [F | N][, function]]]]]]
 ; The ratio is the height over the width (0.4495 looks round on the screen); start
 ; and end are parts of a turn (0 right, 0.25 down, 0.5 left, 0.75 up; the same:
-; a whole turn), drawn in 1/4096 steps as short lines (CHAIN); F fills it (the
-; part of the turn with the centre). WRK: +0 / +2 the radii, +4 the angle, +6 r, +8 colour,
+; a whole turn; the whole turns of more are dropped), drawn in 1/60 turn steps as
+; short lines (CHAIN; an arc a whole number of them); F fills it (the part of the turn with the centre). WRK: +0 / +2 the radii, +4 the angle, +6 r, +8 colour,
 ; +10 / +12 the x / y scale (8.8), +14 the function, +15 F. FT5: +0 the start,
 ; +2 how far is left, +4 the step.
 s_circle:
         cmpa #'@'               ; (CIRCLE@ is the same)
         bne .a
         lbsr chrget
-.a:     lbsr getxy
+.a:     lbsr getcf
         ldb #','
         lbsr synchr
         lbsr frmint
@@ -883,27 +893,7 @@ s_circle:
         ldx WRK+12
         lbsr scal
         std WRK+2
-        cmpd WRK                ; the step: the larger radius
-        bhs .m
-        ldd WRK
-.m:     std TMP2
-        ldx #128
-        ldd TMP2
-        beq .st
-        ldd #652                ; about a dot of the edge (two past 64)
-        ldx TMP2
-        cmpx #64
-        bls .k1
-        ldd #1304
-.k1:    std TMP1
-        lbsr udiv16
-        ldx TMP1
-        bne .k3
-        ldx #1
-.k3:    cmpx #128
-        bls .st
-        ldx #128
-.st:    stx FT5+4
+        lbsr cprep              ; finer radii; 1/60 turn steps
         ldd FT5+2               ; how far: end - start (a whole turn if 0)
         subd FT5
         anda #0Fh
@@ -946,6 +936,7 @@ s_circle:
 .end:   lbsr cflush
         lbra nxtstt
 
+        org auto
 ; Fill: in pieces of half a turn at most (each one convex), the outline of
 ; each (the centre, the points of the edge, the centre) walked into a table of
 ; each screen line's leftmost and rightmost dot (at ARYEND), then a line of
@@ -1118,7 +1109,9 @@ cwalk:  std FT1+4
         bra .l
 .r:     rts
 
-; "," and a part of a turn (0-1) -> D in 1/4096; carry set if left out
+        org auto
+; "," and a part of a turn (0-1; the whole turns of more are dropped) -> D in
+; 1/4096; carry set if left out
 cang:   lbsr chrgot
         beq .no
         cmpa #','
@@ -1132,6 +1125,9 @@ cang:   lbsr chrgot
         lbsr fcvt
         tst FAC1+8
         lbmi fcerr
+        lbsr f1to2              ; whole turns go: F-BASIC takes more than 1
+        lbsr ffix               ; (Fujitsu's demonstration tape draws a letter
+        lbsr fsub               ; from 3 to 0.7)
         lda FAC1
         beq .z
         adda #12
@@ -1145,6 +1141,7 @@ cang:   lbsr chrgot
 .no:    orcc #01h
         rts
 
+        org auto
 ; The point of the ellipse at the angle WRK+4 -> (D, X)
 cpt0:   ldd WRK+4
         addd #1024              ; cos t = sin(t + 1/4 turn)
@@ -1157,7 +1154,8 @@ cpt0:   ldd WRK+4
         coma
         comb
         addd #1
-.p:     addd GX
+.p:     lbsr cfinx
+        addd GX
         pshs d
         ldd WRK+4
         bsr csin
@@ -1169,7 +1167,8 @@ cpt0:   ldd WRK+4
         coma
         comb
         addd #1
-.q:     addd GY
+.q:     lbsr cfiny
+        addd GY
         tfr d,x
         puls d,pc
 
@@ -1271,6 +1270,7 @@ csin:   anda #0Fh
         lsra
         puls d,pc
 
+        org auto
 ; D * X / 65536, rounded (unsigned)
 umulh:  pshs d,x
         lda 1,s
@@ -1302,6 +1302,7 @@ umulh:  pshs d,x
 .r:     leas 4,s
         rts
 
+        org auto
 ; sin of 0 to 1/4 turn in 64 steps, x 65535
 sintab:
         fdb 00000h, 00648h, 00C90h, 012D5h, 01918h, 01F56h, 02590h, 02BC4h
@@ -1314,13 +1315,14 @@ sintab:
         fdb 0FB14h, 0FC3Ah, 0FD3Ah, 0FE12h, 0FEC3h, 0FF4Dh, 0FFB0h, 0FFEBh
         fdb 0FFFFh
 
-; D * X / 256 (X < 256; else D)
+; D * X / 256, rounded (X < 256; else D)
 scal:   cmpx #256
         bhs .r
         pshs x,d
         lda 1,s
         ldb 3,s
         mul
+        addd #80h
         sta TMP5
         lda ,s
         ldb 3,s
@@ -1330,6 +1332,7 @@ scal:   cmpx #256
         leas 4,s
 .r:     rts
 
+        org auto
 ; POINT(x, y): the dot's colour (-1 off the screen), read through the sub
 ; system's TEST command (copies of the three planes' bytes to its shared RAM)
 f_point:
@@ -1411,6 +1414,113 @@ f_point:
 .off:   ldd #0FFFFh
         lbra givd
 
+        org auto
+; CIRCLE's centre (x, y) -> GX, GY rounded; WRK2 / WRK2+2: what rounding took
+; off, x 256, + 128 (F-BASIC works the ellipse out from the centre as given:
+; the letters on Fujitsu's demonstration tape are drawn at x 0.6 heights)
+getcf:  ldb #'('
+        lbsr synchr
+        ldx #WRK2
+        lbsr cfrac
+        std GX
+        ldb #','
+        lbsr synchr
+        ldx #WRK2+2
+        lbsr cfrac
+        std GY
+        ldb #')'
+        lbra synchr
+
+        org auto
+; An expression -> D rounded; (it - D) x 256 + 128 to X
+cfrac:  pshs x
+        lbsr frmnum
+        lda #4
+        lbsr fcvt
+        ldx #FT1
+        lbsr movmf
+        lbsr fcint
+        pshs d
+        lbsr givd
+        lda #4
+        lbsr fcvt
+        ldx #FT1
+        lbsr frsubx
+        lda FAC1
+        beq .z
+        adda #8
+        sta FAC1
+.z:     lbsr fcint
+        addd #128
+        std [2,s]
+        puls d,x,pc
+
+        org auto
+; A radius below 127: the radii (WRK, WRK+2) in 1/256 dots and the centre's
+; fractions used (WRK2+4 = 8); else whole dots (0). The step: 1/60 turn (68 /
+; 4096), and a part of a turn made a whole number of them, the end moved: as
+; F-BASIC draws them (the letters on Fujitsu's demonstration tape close only so)
+cprep:  clr WRK2+4
+        ldd WRK+6
+        tsta
+        bne .g
+        cmpb #127
+        bhs .g
+        ldx WRK+10
+        lbsr cr88
+        std WRK
+        ldb WRK+7
+        ldx WRK+12
+        lbsr cr88
+        std WRK+2
+        lda #8
+        sta WRK2+4
+.g:     ldd #68
+        std FT5+4
+        ldd FT5+2
+        subd FT5
+        anda #0Fh
+        bne .p
+        tstb
+        beq .r                  ; a whole turn
+.p:     addd #34
+        std TMP1
+        ldd #68
+        std TMP2
+        lbsr udiv16
+        ldb TMP1+1
+        bne .n
+        incb
+.n:     lda #68
+        mul
+        addd FT5
+        anda #0Fh
+        std FT5+2
+.r:     rts
+
+        org auto
+; B x X (X up to 256) -> D
+cr88:   cmpx #256
+        bne .m
+        tfr b,a
+        clrb
+        rts
+.m:     pshs x
+        lda 1,s
+        mul
+        puls x,pc
+
+; D (from the centre, in WRK2+4's units) + the centre's fraction -> whole dots
+cfinx:  ldx #WRK2
+        bra cfin
+cfiny:  ldx #WRK2+2
+cfin:   tst WRK2+4
+        beq .r
+        addd ,x
+        tfr a,b
+        sex
+.r:     rts
+
 ; ---------------------------------------------------------------- sound
         org auto
 ; BEEP [0 | 1]
@@ -1434,6 +1544,7 @@ beepof: lda #01h                ; DB44h
         sta IRQST
         rts
 
+        org auto
 ; SOUND register, data
 s_sound:
         lbsr frmbyt
@@ -1482,6 +1593,25 @@ psgoff: pshs d                  ; the three volumes 0
         bsr psgset
         puls d,pc
 
+; Sound's initialization (EC05h, as the F-BASIC analysis manual's 2-3-7): PLAY's
+; buffer and the PSG (EC4Dh), BEEP off, the timer's IRQ masked (EC1Bh: PLAY
+; stops), then FIRQ and IRQ let in (ANDCC #AFh). A, B, X, Y and U kept.
+sndini: pshs a
+        bsr plyini
+        lbsr beepof
+        lbsr tmroff
+        puls a
+        andcc #0AFh
+        rts
+
+; PLAY's buffer and the PSG (EC4Dh): the PSG quiet, its three tones on
+plyini: bsr psgini
+        pshs d
+        lda #7
+        ldb #0B8h               ; the three tones
+        bsr psgset
+        puls d,pc
+
 ; PLAY [a][, [b][, c]]: the MML strings on the PSG's three channels together.
 ; A channel (12 bytes at FBUF): +0 the next character, +2 how many are left,
 ; +3 octave, +4 length, +5 volume, +6 ticks left, +9 playing, +10 the string.
@@ -1524,10 +1654,7 @@ s_play: ldu #FBUF
         lbsr endchk
         ldb #120
         lbsr ptempo
-        lbsr psgini
-        lda #7
-        ldb #0B8h               ; the three tones
-        lbsr psgset
+        bsr plyini
 .run:   clr CNT2                ; channels still playing
         clr TMP5
         ldu #FBUF
@@ -1586,6 +1713,7 @@ s_play: ldu #FBUF
         lbsr frestx
 .f0:    lbra nxtstt
 
+        org auto
 ; The tempo B (quarter notes a minute): the delay count of a tick (40 cycles a turn)
 ptempo: clra
         std TMP2
@@ -1596,6 +1724,7 @@ ptempo: clra
         std PTEMPO
         rts
 
+        org auto
 ; Channel U (TMP5): the commands up to the next note or rest
 mmlnx:  lbsr mmlch
         lbcs .end
@@ -1725,6 +1854,7 @@ mmlch:  tst 2,u
         rts
 .e:     orcc #01h
         rts
+        org auto
 ; ... back one
 mmlbk:  ldx ,u
         leax -1,x
@@ -1884,6 +2014,7 @@ fopenw: clr CURFN
         lda #2
         bra fopen
 
+        org auto
 ; Close file CURFN
 fclos1: clr INPDEV
         lbsr curdev
@@ -1979,6 +2110,7 @@ cputb:  pshs d,x
         jsr [DV_PUTC,x]
         puls d,x,pc
 
+        org auto
 ; A character to the open file (INPDEV FFh: only counted, for EDIT)
 fputc:  pshs cc,d,x
         ldb INPDEV
@@ -2037,6 +2169,7 @@ filelof:
         ldb CURFN
         jmp [DV_LOF,x]
 
+        org auto
 ; A field of the file to LBUF (INPUT #): spaces and line ends before it are
 ; skipped; it ends at "," or the line's end ("..." may hold them), a number's
 ; at a space too
@@ -2190,6 +2323,7 @@ fnclr:  ldu #FNAME
         bne .l
         rts
 
+        org auto
 ; Open the cassette file FNAME for output (FTYPE, FASCII): the header is written
 cwopen: tst FILEMOD
         beq .ok
@@ -2223,6 +2357,7 @@ cwopen: tst FILEMOD
         sta FILEMOD
         rts
 
+        org auto
 ; B (0: 256) leader bytes
 cwlead: lda #0FFh
 .l:     lbsr cwbyte
@@ -2302,6 +2437,7 @@ cwclose:
         clr FILEMOD
         rts
 
+        org auto
 ; Read a block: A = its type, B = its length, the data at CASBUF. A checksum that
 ; does not match is a Device I/O Error.
 crblk:  lbsr crbyte
@@ -2393,7 +2529,8 @@ fsrch:  tst FILEMOD
         ldx #CASBUF
         ldb #8
         lbsr strout2
-        lbra crdo
+        lbsr crdo
+        lbra outfl              ; on the screen now, not when the file is in
 .fm:    fcc "Found:"
 .sm:    fcc "Skip :"
 
@@ -2534,6 +2671,7 @@ kword:  lbsr chrgot
         bra .l
 .r:     rts
 
+        org auto
 ; CLOSE [[#]n[, [#]n]...]
 s_close:
         beq .all
@@ -2600,6 +2738,7 @@ s_files:
         lda #'A'
 .b:     lbsr outchr
         lbsr crdo
+        lbsr outfl              ; each name as it is found
         bra .h
 
 ; KILL "file" / GET [#]n[, record] / PUT [#]n[, record]: the disk BASIC's
@@ -2849,6 +2988,7 @@ gpblk:  pshs a
         lbne fcerr
         rts
 
+        org auto
 ; The box (WRK) to LBUF+3: characters as bytes (B = 7), dots as words (B = 11)
 gpbox:  lda WRK+8
         bita #02h
@@ -2944,6 +3084,7 @@ gpsize: ldd WRK+4               ; width
         addd TMP1
         rts
 
+        org auto
 ; The numeric array named at TP: X = its first element, D = the bytes of its
 ; elements. Not there: Illegal Function Call; a string array: Type Mismatch.
 aryget: lbsr getnam
@@ -3019,6 +3160,7 @@ s_skipf:
         lbsr fclos1
         lbra nxtstt
 
+        org auto
 ; SAVE "name"[, A]  /  SAVEM "name", start, end, run
 s_save: cmpa #'M'
         beq savem
@@ -3088,6 +3230,7 @@ savem:  lbsr chrget
         lbsr savmac
         lbra nxtstt
 
+        org auto
 ; Save machine code (CE1Bh): WRK2 the first byte, WRK2+2 the last, WRK2+4 the start
 savmac: lda #2
         sta FTYPE
@@ -3164,6 +3307,7 @@ s_load: cmpa #'M'
         lbne runprg
         lbra ready
 
+        org auto
 ; Load a BASIC program (CF77h): the file FNAME, binary or ascii, in place of the
 ; program there
 loadpg: clr CURFN
@@ -3282,6 +3426,7 @@ s_merge:
         ldb #51
         lbra error
 
+        org auto
 ; RUN "name"[, R]: without R the files are closed
 runfile:
         lbsr getfnm
@@ -3294,6 +3439,7 @@ runfile:
         lbsr clrvar
         lbra runprg
 
+        org auto
 ; LOADM ["name"][, offset][, R]
 loadm:  lbsr chrget
         lbsr getfnm
@@ -3446,6 +3592,7 @@ mgetl:  pshs b
         bra .c
 .r:     puls x,pc
 
+        org auto
 ; Up to 4 hex digits at X (spaces first) -> D, X after them; carry set if none
 mhex:   clra
         clrb
@@ -3624,6 +3771,7 @@ mdump:  lbsr mhex
         bne .l
         lbra mloop
 
+        org auto
 ; G [address]: the registers loaded, to PC; an RTS comes back with them
 mgo:    lbsr mhex
         bcs .r
@@ -3743,6 +3891,7 @@ rtcget: bsr rtcdat
         lbsr subcmd
 .r:     rts
 
+        org auto
 ; The time at SUBBUF+5 (h, m, s) to the clock
 rtcpt:  lbsr rtcchk
         bcs .r

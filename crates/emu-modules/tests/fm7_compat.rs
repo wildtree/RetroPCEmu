@@ -1626,7 +1626,7 @@ fn graphics_functions_are_words() {
         "cls
 connect(10,10)-(20,10)-(20,20),7,pset
 connect(10,10)-(15,10),7,xor
-pset(30,30),4,pset:pset(30,30),4,xor:pset(31,30),2
+pset(30,30),4,pset:pset(30,30),4,xor:pset(31,30),2:circle(400,160),20,3,1
 symbol(100,100),\"A\",1,1,6,0,pset
 ",
         3,
@@ -1651,11 +1651,15 @@ symbol(100,100),\"A\",1,1,6,0,pset
     let t = run_basic(&mut m, "circle(300,100),20,5,1,0,0,n,pset:circle(400,100),20,3,1,,,,xor\n", 2);
     assert!(!t.contains("Error"), "{}", t);
     assert_eq!(dot(&mut m, 320, 100), 5);
-    // each dot once: XOR leaves no holes (on the axes, at 45 degrees), and twice clears
-    let ring = |m: &mut Machine| [(420, 100), (380, 100), (400, 120), (400, 80), (414, 114), (386, 86)].map(|(x, y)| dot(m, x, y));
-    assert_eq!(ring(&mut m), [3; 6]);
+    // each dot once: XOR leaves no holes (none of the PSET one's dots at y 160 is
+    // off), and twice clears
+    let axes = |m: &mut Machine| [(420, 100), (380, 100), (400, 120), (400, 80)].map(|(x, y)| dot(m, x, y));
+    let ring = |m: &mut Machine, y0: u32| (380..=420).flat_map(|x| (y0 - 20..=y0 + 20).map(move |y| (x, y))).filter(|&(x, y)| dot(m, x, y) == 3).count();
+    assert_eq!(axes(&mut m), [3; 4]);
+    let holes = (380..=420).flat_map(|x| (80..=120).map(move |y| (x, y))).filter(|&(x, y)| dot(&mut m, x, y + 60) == 3 && dot(&mut m, x, y) == 0).count();
+    assert!(ring(&mut m, 160) > 100 && holes == 0, "XOR left {} holes", holes);
     run_basic(&mut m, "circle(400,100),20,3,1,,,,xor\n", 2);
-    assert_eq!(ring(&mut m), [0; 6], "XORed twice");
+    assert_eq!(ring(&mut m, 100), 0, "XORed twice");
     let t = run_basic(&mut m, "circle(500,100),20,3,,,,,pset\ncircle(500,100),20,3,1,0,0,x\n", 2);
     assert_eq!(dot(&mut m, 520, 100), 3);
     assert!(t.contains("Syntax Error"), "{}", t);
@@ -1818,6 +1822,72 @@ run
     assert!(t.contains(" 9  5  7 ok 16  1000\n"), "{}", t);
 }
 
+/// USR gives the routine X = FAC1, an integer argument at 2,X (the demo tape's
+/// music player takes the tune's number from there), and BREAK stops a program
+/// that has turned FIRQ on for its own handler: C953h keeps it in BRKFLG
+#[test]
+fn usr_points_x_at_its_argument_and_break_passes_a_firq_handler() {
+    let mut m = basic();
+    // LDD 2,X : ADDD #1 : STD 2,X : RTS
+    let t = run_basic(&mut m, "cls:new\n10 for i=0 to 7:read a:poke 24576+i,a:next:def usr1=24576:print usr1(5)\n20 data &hec,2,&hc3,0,1,&hed,2,&h39\nrun\n", 1);
+    assert!(t.contains(" 6\n"), "{}", t);
+    // ANDCC #BFh : RTS
+    run_basic(&mut m, "cls:new\n10 poke 24576,&h1c:poke 24577,&hbf:poke 24578,&h39:exec 24576\n20 goto 20\nrun\n", 1);
+    let k = key_code("Pause").unwrap();
+    m.key_event(k, true);
+    m.run_for(100 * MS);
+    m.key_event(k, false);
+    m.run_for(SEC);
+    let t = text(&m);
+    assert!(t.contains("Break in 20\nReady"), "{}", t);
+}
+
+/// Line numbers go up to 65529. Typed after LIST, DELETE, EDIT, RENUM or AUTO one
+/// above 32767 is a single in the text, and those take it as the line number
+/// (DEMO1 on Fujitsu's demo tape has lines 51000-61070)
+#[test]
+fn range_statements_take_line_numbers_above_32767() {
+    let mut m = basic();
+    run_basic(&mut m, "100 PRINT 1\n40000 PRINT 2\n61000 PRINT 3\n", 1);
+    let t = run_basic(&mut m, "cls\nlist 40000\n", 2);
+    assert!(t.contains("list 40000\n40000 PRINT 2\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nlist 61000-\n", 2);
+    assert!(t.contains("list 61000-\n61000 PRINT 3\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nlist 60000-61070\n", 2);
+    assert!(t.contains("list 60000-61070\n61000 PRINT 3\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nlist -40000\n", 2);
+    assert!(t.contains("list -40000\n100 PRINT 1\n40000 PRINT 2\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nlist 65529\n", 2);
+    assert!(t.contains("list 65529\nReady"), "{}", t);
+    for bad in ["list 65530", "list 70000", "list 40000.5-"] {
+        let t = run_basic(&mut m, &format!("cls\n{}\n", bad), 2);
+        assert!(t.contains("Syntax Error"), "{}: {}", bad, t);
+    }
+    let t = run_basic(&mut m, "cls\ndelete 40000\nlist\n", 2);
+    assert!(t.contains("list\n100 PRINT 1\n61000 PRINT 3\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nrenum 50000,61000,10\nlist\n", 2);
+    assert!(t.contains("list\n100 PRINT 1\n50000 PRINT 3\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nedit 50000\n", 2);
+    assert!(t.contains("edit 50000\n50000 PRINT 3"), "{}", t);
+}
+
+/// CIRCLE works from the centre and the radii as given, fractions and all (the
+/// tape's letters are drawn at 0.6 heights: whole dots leave the S and the C
+/// split, PAINT fills a part), and goes round in 1/60 turns, an arc ending on a
+/// whole number of them (so the tape's 7 closes on its lines)
+#[test]
+fn circle_keeps_fractions_and_steps_in_sixtieths_of_a_turn() {
+    let mut m = basic();
+    // y 50.4, height 20 x 0.28 = 5.6: from 44.8 to 56 (whole dots: 45 to 55)
+    let t = run_basic(&mut m, "cls:circle(100,50.4),20,7,.28\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!((dot(&mut m, 100, 44), dot(&mut m, 100, 45), dot(&mut m, 100, 56), dot(&mut m, 100, 57)), (0, 7, 7, 0));
+    // to 0.208 of a turn: 13 sixtieths, x 321 (0.208 itself would end at x 326)
+    run_basic(&mut m, "cls:circle(300,50),100,7,.5,0,.208\n", 2);
+    let lit = |m: &mut Machine, x0: u32, x1: u32| (x0..=x1).flat_map(|x| (95..=100).map(move |y| (x, y))).filter(|&(x, y)| dot(m, x, y) == 7).count();
+    assert!(lit(&mut m, 321, 324) > 0 && lit(&mut m, 300, 319) == 0, "{} {}", lit(&mut m, 321, 324), lit(&mut m, 300, 319));
+}
+
 /// The clock: FM-7-COMPAT's RP5C01 gives DATE$ and TIME$ at power on and keeps
 /// what DATE$= and TIME$= set; TIME (seconds) and DATE (the day of the year)
 #[test]
@@ -1955,6 +2025,107 @@ fn mon_changes_and_shows_memory() {
     let mut m = basic();
     let t = run_basic(&mut m, "cls\nmon\nm5000\n20\n\n9\nx\nd5000\n", 2);
     assert!(t.contains("*m5000\n5000 00-20\n5001 00-\n5002 00-9\n5003 00-x\n*d5000\n5000 20 00 09 00"), "{}", t);
+}
+
+// What Fujitsu's FM-7 demonstration tape (DEMO1, DEMO2, DEMO21: programs that
+// keep 30-50 bytes of string space and drive the screen hard) needs.
+
+/// A string in the program text (a literal, a DATA item) is not copied to the
+/// string space: a variable points at it, as in F-BASIC (MID$ = copies it first, so
+/// the program stays as it is). A full string space is collected and used again.
+#[test]
+fn strings_in_the_text_take_no_string_space_and_a_full_one_is_collected() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 clear 50
+20 for i=1 to 20:restore 100:read a$,b$:next
+30 c$=\"1234567890123456789012345678901234567890\":d$=c$
+40 for i=1 to 60:e$=str$(i):next
+50 print len(a$);len(b$);len(d$);fre(\"\");e$
+60 mid$(c$,1,1)=\"X\":print left$(c$,3);fre(\"\")
+100 data \"123456789012345678901234567890\",  ABCDEFGHIJKLMNOPQRSTUVWXYZ1234
+run
+list 30
+", 3);
+    assert!(t.contains(" 30  30  40  47  60\nX23 7\nReady"), "{}", t);
+    assert!(t.contains("\n30 C$=\"1234567890123456789012345678901234567890\":D$=C$\n"), "{}", t);
+}
+
+/// WHILE with a string comparison: it finds its frame after the condition (the
+/// comparison used the counter it was kept in, and WEND had no WHILE)
+#[test]
+fn while_compares_strings() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 a$=\"\":while a$<>\"AAA\":a$=a$+\"A\":wend:print a$;len(a$)\nrun\n", 2);
+    assert!(t.contains("AAA 3\nReady"), "{}", t);
+}
+
+/// \ and MOD of a real (rounding it used the divisor's place: Division By Zero)
+#[test]
+fn integer_division_and_mod_of_a_real() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "x=600:print x\\256;x mod 256;-x\\7;-x mod 7;x\\2.6\n", 2);
+    assert!(t.contains(" 2  88 -85 -5  200\nReady"), "{}", t);
+}
+
+/// LOCATE to the line after the last is the last line (the tape does LOCATE 0,25 on
+/// 25 lines, then scrolls the screen away); one more is an error
+#[test]
+fn locate_takes_the_line_after_the_last() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "width 80,25:console 0,25:locate 0,25:print \"Q\";:locate 5,0\n", 2);
+    assert!(!t.contains("Error") && lines(&m)[24] == "Q", "{}", t);
+    let t = run_basic(&mut m, "cls:locate 0,26\n", 2);
+    assert!(t.contains("Illegal Function Call"), "{}", t);
+}
+
+/// CIRCLE's start and end past a whole turn: the whole turns go (the tape draws a
+/// letter from 3 to 0.7)
+#[test]
+fn circle_drops_whole_turns() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:circle(320,100),50,6,,3,1.25\n", 2);
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!((dot(&mut m, 370, 100), dot(&mut m, 320, 122), dot(&mut m, 270, 100), dot(&mut m, 320, 78)), (6, 6, 0, 0));
+}
+
+/// COLOR = (palette, colour): the colour's 3 bits go to the register (the tape
+/// gives RND*8, which can round to 8); the palette must be 0-7
+#[test]
+fn palette_colours_keep_three_bits() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "color=(1,8):color=(2,13)\n", 1);
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!((m.io_read("main_io", 0xFD39).unwrap() & 7, m.io_read("main_io", 0xFD3A).unwrap() & 7), (0, 5));
+    let t = run_basic(&mut m, "color=(8,1)\n", 1);
+    assert!(t.contains("Illegal Function Call"), "{}", t);
+}
+
+/// LOAD shows "Found:name" as soon as it has the header, not when the program is in
+#[test]
+fn load_shows_the_name_it_found_at_once() {
+    let rem = [0x8Cu8; 1].iter().chain([b'A'; 60].iter()).copied().collect::<Vec<u8>>();
+    let ls: Vec<Vec<u8>> = (1..=30u16).map(|n| [(n * 10).to_be_bytes().as_slice(), &rem].concat()).collect();
+    let lr: Vec<&[u8]> = ls.iter().map(|l| l.as_slice()).collect();
+    let mut data = vec![0xFF, 0xFF, 0xFF];
+    data.extend(program_text(&lr));
+    let mut head = b"LONG    ".to_vec();
+    head.resize(20, 0);
+    let mut tape = vec![0xFF; 100];
+    tape.extend(tape_block(0, &head));
+    for c in data.chunks(255) {
+        tape.extend(tape_block(1, c));
+    }
+    tape.extend(tape_block(0xFF, &[]));
+    let mut m = basic();
+    m.insert_media("tape", t77(&tape), "long.t77").unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    // the header is in after about 2 s, the 8 blocks of the program take 15 more
+    let t = run_basic(&mut m, "load\n", 4);
+    assert!(t.contains("load\nFound:LONG") && !t.ends_with("Ready"), "{}", t);
+    let t = run_basic(&mut m, "", 30);
+    assert!(t.trim_end().ends_with("Found:LONG\nReady"), "{}", t);
+    let t = run_basic(&mut m, "list 300\n", 2);
+    assert!(t.contains("300 REMAAAAAAAAAA"), "{}", t);
 }
 
 // ---------------------------------------------------------------- disk BASIC
@@ -2269,4 +2440,61 @@ lset r$=\"hello\":dsko$ 1,39,32:lset r$=\"\":a$=dski$(1,39,32):print left$(r$,5)
     assert_eq!(s.len(), 80 * 16);
     assert_eq!(&s[&(39, 1, 16)][1..6], b"hello");
     assert_eq!(&s[&(0, 0, 1)][..4], &[0x4F, 0x7E, 0x84, 0x8B]);
+}
+
+/// EXEC &HEC05, PLAY's initialization (the demo tape's DEMO1 calls it after its
+/// music, in a GOSUB), returns: the RETURN after it finds its GOSUB, and PLAY
+/// still plays after it.
+#[test]
+fn exec_ec05_returns_to_basic() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 gosub 100:play \"t240l16cde\":print \"back\":end\n100 interval off:exec &hec05:return\nrun\n", 3);
+    assert!(t.contains("back\nReady"), "{}", t);
+}
+
+/// EC05h as the analysis manual's 2-3-7: the timer's IRQ masked (EC1Bh, after
+/// EC14h turned it on), F and I let in, A, B, X, Y and U kept.
+#[test]
+fn ec05_masks_the_timer_and_keeps_the_registers() {
+    let mut m = basic();
+    let code = [
+        0x1A, 0x50, // ORCC #50h
+        0xBD, 0xEC, 0x14, // JSR EC14h (the timer's IRQ on)
+        0xB6, 0x05, 0xD7, 0xB7, 0x70, 0x09, // LDA 05D7h, STA 7009h
+        0xCC, 0x12, 0x34, 0x8E, 0x56, 0x78, 0x10, 0x8E, 0x9A, 0xBC, 0xCE, 0xDE, 0xF0,
+        0xBD, 0xEC, 0x05, // JSR EC05h
+        0x34, 0x01, // PSHS CC
+        0xFD, 0x70, 0x00, 0xBF, 0x70, 0x02, 0x10, 0xBF, 0x70, 0x04, 0xFF, 0x70, 0x06,
+        0x35, 0x02, 0xB7, 0x70, 0x08, // PULS A, STA 7008h
+        0x39,
+    ];
+    for (i, v) in code.iter().enumerate() {
+        m.mem_write("main", 0x6000 + i as u32, *v).unwrap();
+    }
+    let t = run_basic(&mut m, "exec &h6000\n", 2);
+    assert!(t.trim_end().ends_with("exec &h6000\nReady"), "{}", t);
+    let r: Vec<u8> = (0..10u32).map(|i| m.mem_read("main", 0x7000 + i).unwrap()).collect();
+    assert_eq!(&r[..8], &[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0]);
+    assert_eq!(r[8] & 0x50, 0, "F and I let in: CC {:02X}", r[8]);
+    assert_eq!(r[9], 0x04, "EC14h's mask");
+    assert_eq!(m.mem_read("main", 0x05D7).unwrap(), 0x00, "the timer masked");
+}
+
+/// 8FE1h (the BREAK entry of GCURSOR and the like): "Break in n" with the carry
+/// set, only "Ready" with it clear; CONT goes on from there either way.
+#[test]
+fn break_entry_8fe1_looks_at_the_carry() {
+    let mut m = basic();
+    // ANDCC #FEh, JMP 8FE1h / ORCC #01h, JMP 8FE1h
+    for (a, c) in [(0x6000u32, 0x1Cu8), (0x6010, 0x1A)] {
+        for (i, v) in [c, if c == 0x1C { 0xFE } else { 0x01 }, 0x7E, 0x8F, 0xE1].iter().enumerate() {
+            m.mem_write("main", a + i as u32, *v).unwrap();
+        }
+    }
+    let t = run_basic(&mut m, "cls:new\n10 print \"a\";:exec &h6000:print \"b\";:exec &h6010:print \"c\"\nrun\n", 2);
+    assert!(t.contains("\na\nReady") && !t.contains("Break"), "{}", t);
+    let t = run_basic(&mut m, "cont\n", 2);
+    assert!(t.contains("\nb\nBreak in 10\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cont\n", 2);
+    assert!(t.trim_end().ends_with("cont\nc\nReady"), "{}", t);
 }

@@ -239,6 +239,7 @@ primary:
         clra
         lbra givd
 
+        org auto
 ; D (unsigned) -> FAC1: an integer below 32768, else single
 givu:   lbsr givd
         tsta
@@ -406,6 +407,7 @@ imul:   lda FAC2+2
 .ov:    bsr bothsg
         lbra fmul
 
+        org auto
 ; ACC (4 bytes) = TMP1 * TMP2 (unsigned)
 umul16: lda TMP1+1
         ldb TMP2+1
@@ -440,11 +442,12 @@ umul16: lda TMP1+1
 ; MOD and the yen sign: on integers (rounded), Division By Zero
 idivmd: sta TMP5
         lbsr frcint
-        std TMP2
+        pshs d                  ; (rounding a real uses TMP1 and TMP2)
         lbsr f2to1
         lbsr frcint
         std TMP1
-        ldd TMP2
+        puls d
+        std TMP2
         bne .nz
         ldb #11
         lbra error
@@ -505,6 +508,7 @@ udiv16: ldb #16
         bne .l
         rts
 
+        org auto
 ; AND OR XOR EQV IMP on 16 bits (-32768..65535)
 logop:  pshs a
         lbsr frcadr
@@ -576,6 +580,7 @@ truth:  tsta
         clrb
         lbra givd
 
+        org auto
 ; FAC2 ^ FAC1
 fpow:   lbsr fswap              ; the base to the stack
         lbsr pushf
@@ -808,7 +813,9 @@ stralc: clr GCDONE
         tst GCDONE
         lbne oserr
         inc GCDONE
+        pshs b                  ; (garbag loses B)
         lbsr garbag
+        puls b
         bra .try
 
 ; A copy of A characters at X as a new temporary
@@ -844,6 +851,7 @@ strfil: pshs a,b
         puls a
         lbra strtmp
 
+        org auto
 ; Garbage collection: the strings in use are moved up to MEMTOP, the highest
 ; first
 garbag: ldd MEMTOP
@@ -948,6 +956,7 @@ garbag: ldd MEMTOP
         sty GCBEST
 .cr:    rts
 
+        org auto
 ; The size of a value of type A: B
 vsize:  tfr a,b
         cmpb #80h
@@ -1376,16 +1385,20 @@ letv:   lda LETTYP
         lbra movmf
 .str:   lbsr chkstr
         ldx FAC1+2
-        cmpx #TEMPST            ; a temporary in the string space: taken
+        ldd 1,x                 ; in the program text (a literal, a DATA item):
+        cmpd TXTTAB             ; the variable points there, as in F-BASIC, and
+        blo .sp                 ; takes no string space (the text changes only
+        cmpd VARTAB             ; with the variables cleared)
+        blo .take
+.sp:    cmpx #TEMPST            ; a temporary in the string space: taken
         blo .copy
         cmpx #TEMPEND
         bhs .copy
-        ldd 1,x
         cmpd STRBOT
         blo .copy
         cmpd MEMTOP
         bhi .copy
-        ldu FORPNT
+.take:  ldu FORPNT
         lda ,x
         sta ,u
         ldd 1,x
@@ -1454,6 +1467,7 @@ func:   ldx TP
         ldx b,x
         bra .go
 
+        org auto
 fntab:  fdb f_sgn, f_int, f_abs, f_fre, f_pos, f_sqr, f_log, f_exp      ; 80
         fdb f_cos, f_sin, f_tan, f_atn, f_peek, f_len, f_str, f_val     ; 88
         fdb f_asc, f_chr, f_cint, f_csng, f_cdbl, f_fix, f_space, f_hex ; 90
@@ -1517,6 +1531,7 @@ f_fre:  bsr parn
 .m:     tfr s,d
         subd ARYEND
         lbra givu
+        org auto
 f_pos:  lbsr parn
         ldb COLPOS
         clra
@@ -1575,6 +1590,7 @@ f_space:
         lbne fcerr
         lda #' '
         lbra strfil
+        org auto
 f_val:  lbsr parn
         lbsr frestr
         ldu #FBUF               ; a copy with a 0 after it (31 characters)
@@ -1665,6 +1681,7 @@ hexoct: pshs b
         bra .n
 .e:     lbra makstr
 
+        org auto
 ; LEFT$ / RIGHT$ / MID$: "(" string "," n ...
 sarg:   ldb #'('
         lbsr synchr
@@ -1760,6 +1777,7 @@ substr: pshs x,d
         ldx STRDSC+1
         lbra strtmp
 
+        org auto
 ; INSTR([n,] a$, b$)
 f_instr:
         ldb #'('
@@ -1854,6 +1872,7 @@ f_strg: ldb #'('
         puls a,b
         lbra strfil
 
+        org auto
 ; RND[(x)]
 f_rnd:  cmpa #'('
         beq .a
@@ -1936,6 +1955,7 @@ f_csrl: lda #0Ah
         clra
         lbra givd
 
+        org auto
 ; SCREEN(x, y): the character there (GCBLK1)
 f_scrn: ldb #'('
         lbsr synchr
@@ -1964,6 +1984,7 @@ f_scrn: ldb #'('
 
 ; POINT(x, y): not available (0)
 
+        org auto
 ; TIME$: the sub system's clock, "hh:mm:ss"
 f_time: cmpa #'$'
         beq .s
@@ -2025,6 +2046,7 @@ f_time: cmpa #'$'
         ldx #FBUF
         lbra makstr
 
+        org auto
 ; DATE$: "yy/mm/dd" (kept at 02FAh)
 f_date: lbsr rtcdat             ; (from the clock, if any)
         cmpa #'$'
@@ -2187,7 +2209,9 @@ fncall: lbsr chrget
         lbra fcvt
 .s:     lbra chkstr
 
-; USRn(x): the routine at USR0-USR9 with FAC1 = x (the result in FAC1)
+        org auto
+; USRn(x): the routine at USR0-USR9 with FAC1 = x and X = FAC1 (an integer at
+; 2,X), the result in FAC1
 usrfn:  clrb
         lbsr chrget
         bcc .p
@@ -2203,7 +2227,10 @@ usrfn:  clrb
         puls b
         lslb
         ldx #USRAD
-        jsr [b,x]
+        ldx b,x
+        pshs x
+        ldx #FAC1
+        jsr [,s++]
         rts
 
 ; The number after USR as a number in the text: B (0-9), TP after it

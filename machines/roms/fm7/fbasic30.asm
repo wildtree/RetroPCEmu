@@ -163,6 +163,8 @@ RTCA    equ 0FD60h          ; FM-7-COMPAT's clock (an RP5C01): the register
 RTCD    equ 0FD61h          ; its data (4 bits)
 SCRNMK  equ 05B6h           ; SCREEN: what FD37h was given
 TCSH    equ 05B3h           ; the sub system's timer control (TC) as last set
+IRQMSK  equ 05D7h           ; what FD02h was given by EC14h / EC1Bh / EC20h (F-BASIC
+                            ; keeps it at 05D2h, in AUTORN here)
 FDEVT   equ 0778h           ; files 0-16: the device (0 closed, 02h CAS0, 80h-83h
                             ; a disk drive); file 0 is LOAD / SAVE's own (here
                             ; where the real ROM keeps its printer's routines)
@@ -380,8 +382,9 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp scrini              ; screen settings to the default
         org 86A6h
         jmp tabset              ; TAB stops from TABSTOP
-        org 86CFh
-        jmp pfset               ; the PF keys from X
+        org 86CCh
+        ldx #pfrom              ; the PF keys as at the start (falls into 86CFh)
+        jmp pfset               ; 86CFh: the PF keys from X
         org 8DD1h
         jmp error               ; error B
         org 8F1Eh
@@ -393,7 +396,7 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         org 8F4Bh
         jmp runptr              ; BASIC pointers for RUN
         org 8FE1h
-        jmp brkent              ; BREAK
+        jmp brkent              ; BREAK (carry set: "Break", clear: "Ready")
         org 9411h
         jmp popf2               ; FAC2 from the stack
         org 93E8h
@@ -427,8 +430,9 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp movmf               ; FAC1 -> X
         org 0B35Fh
         jmp f2to1
-        org 0B383h
-        jmp f1to2
+        org 0B380h
+        jmp f1to2               ; (the analysis manual's address)
+        jmp f1to2               ; B383h
         org 0B3E1h
         jmp fcmp
         org 0B461h
@@ -439,6 +443,9 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp fin8                ; string at [D9h]+1 -> FAC1, double
         org 0B50Bh
         jmp fin                 ; string at [D9h]+1 -> FAC1
+        org 0B615h
+        jmp outdec              ; D in decimal (a line number)
+        jmp outdec              ; B618h: D unsigned in decimal
         org 0B620h
         jmp fout                ; FAC1 -> string (X)
         org 0B815h
@@ -453,6 +460,8 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp tosng
         org 0BDC3h
         jmp fneg
+        org 0BDC9h
+        jmp fneg                ; (the analysis manual's address)
         org 0C495h
         jmp upcase
         org 0C63Dh
@@ -479,8 +488,10 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp dload
         org 0D072h
         jmp inchr               ; character from device [BFh]
+        org 0D08Eh
+        jmp outchr              ; character A to device [BFh] (the manual's entry)
         org 0D0BEh
-        jmp outchr              ; character A to device [BFh]
+        jmp outchr
         org 0D2FCh
         jmp irqh
         org 0ED72h              ; the IRQ hooks' own end: a program's hook at
@@ -502,8 +513,9 @@ hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
         jmp linin2
         org 0D807h
         jmp linin1
-        org 0D9A7h
-        jmp lpopen
+        org 0D9A5h
+        bra $+2                 ; the printer opened (the manual's entry)
+        jmp lpopen              ; D9A7h
         org 0D9D9h
         jmp scrout              ; character A to the screen
         org 0DA6Dh
@@ -522,6 +534,8 @@ hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
         jmp beepon
         org 0DB44h
         jmp beepof
+        org 0DB49h
+        jmp beep                ; a beep for a while
         org 0DB54h
         jmp keyin               ; key, waiting
         org 0DB6Dh
@@ -536,6 +550,19 @@ hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
         jmp psgset
         org 0EBE5h
         jmp psgini
+        org 0EC05h
+        jmp sndini              ; sound's initialization (EXEC &HEC05 in DEMO1)
+        org 0EC14h              ; the timer's IRQ, as the analysis manual's map:
+tmron:  lda IRQMSK              ; on (EC14h)
+        ora #04h
+        bra irqset
+tmroff: lda IRQMSK              ; masked (EC1Bh)
+        anda #0FBh
+irqset: sta IRQMSK              ; the IRQ mask A (EC20h)
+        sta CASIN
+        rts
+        org 0EC4Dh
+        jmp plyini              ; PLAY's buffer and the PSG
         org 0F17Dh
         jmp bios                ; BIOS (the RCB at X)
         org 0FBFAh

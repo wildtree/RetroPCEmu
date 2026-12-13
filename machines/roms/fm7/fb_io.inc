@@ -423,6 +423,7 @@ biboff: lda #01h
         clra
         rts
 
+        org auto
 ; SUBOUT: +2 the data, +4 its length (1-128), from the shared RAM's +0
 bisout: lbsr outfl
         ldd 4,x
@@ -458,6 +459,7 @@ bisin:  bsr bisout
 .e:     puls a
 .r:     rts
 
+        org auto
 ; INPUT / INPUTC: +2 the data (the prompt, then the answer), +4 the prompt's
 ; length (then the answer's), +6 the buffer's length. The answer: the end key,
 ; 12h, X, Y, the characters.
@@ -525,6 +527,7 @@ biin:   pshs a
 .ovf:   lda #4Fh
         rts
 
+        org auto
 ; OUTPUT: +2 the characters (orders too), +4 their count
 biout:  lbsr outfl
         ldu 2,x
@@ -607,6 +610,7 @@ bikanj: ldd 4,x
         clra
         rts
 
+        org auto
 ; JIS code D -> the kanji ROM's character number D (system specification 1.17),
 ; carry set if the ROM has no such character
 kjnum:  cmpb #21h
