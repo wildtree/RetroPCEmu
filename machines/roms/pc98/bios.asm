@@ -3,8 +3,9 @@
 ; Written for this emulator from the interfaces documented for the PC-9801 (the BIOS
 ; work area at 0000:0400h-05FFh, the INT 18h / 1Bh / 1Ch calls, the boot from a
 ; floppy disk); no code from NEC's ROMs. It occupies F8000h-FFFFFh (segment F800h);
-; E8000h-F7FFFh (N88-BASIC(86) in a real machine) is empty, and INT 1Eh, which
-; would start ROM BASIC, says so.
+; E8000h-F7FFFh (N88-BASIC(86) in a real machine) is empty but for basic.asm, and
+; INT 1Eh, which would start ROM BASIC, says so; so does ROM BASIC's own entry at
+; E800:0000h / 0002h, where the IPL of an N88-BASIC(86) disk jumps (basic.asm).
 ;
 ; Done:
 ;   reset: the interrupt controllers, timer, DMA, the two GDCs, the line counter,
@@ -25,6 +26,8 @@
 ;   INT 19h / 1Ah  RS-232C and printer: present, do nothing
 ;   LIO  the graphics library's table at F990:0000h (software copies its entries
 ;        into INT A0h-AFh itself); every call returns AH = 0 and draws nothing
+;   ROM BASIC's entry E800:0000h / 0002h (basic.asm; an N88-BASIC(86) disk's IPL
+;     jumps there) and INT 1Eh: "ROM BASIC is not available."
 ;   boot: the first drive with a readable disk: 1024 bytes of track 0 to 1FC0:0000h
 ;     (1MB / 640KB disks), or 512 bytes to 1FE0:0000h (1.44MB disks: 512-byte
 ;     sectors), DISK_BOOT (0584h) = its DA/UA, then a jump there
@@ -1945,13 +1948,14 @@ int1a_body:
         pop     ds
         iret
 
-; INT 1Eh: ROM BASIC is not in this ROM
+; INT 1Eh: ROM BASIC is not in this ROM (also reached from E800:0000h / 0002h)
 int1e:  sti
         cld
         xor     ax, ax
         mov     ds, ax
         mov     dx, 0E120h
         call    c16
+        call    c0C                 ; the text screen on
         mov     si, msg_basic
         mov     di, 0
         call    puts
@@ -2201,6 +2205,14 @@ lio_af:  mov     ah, 0
         db      2Eh, 0B1h, 0D2h, 0D3h, 0D4h, 0D5h, 0D6h, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh, 0FFh  ; 50h-5Fh
 key_end:
         assert  key_end - KEYTBL_AT == 8 * 60h, "the key tables are 8 x 60h bytes"
+
+; ================================================================== no ROM BASIC
+; F800:7FE0h: basic.asm, at E8000h where N88-BASIC(86) would be, jumps here. A disk
+; in the N88-BASIC(86) format boots through its IPL, which loads the disk BASIC
+; and then enters ROM BASIC at E800:0002h; without this it ran on into empty ROM.
+        org     7FE0h
+no_basic:
+        jmp     int1e
 
 ; ================================================================== reset vector
         org     7FF0h

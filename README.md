@@ -22,7 +22,7 @@
 | NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込み、PC-6031 ディスク (起動・SAVE/LOAD)、拡張 ROM カートリッジ (EXAS コンパイラ、GAME コンパイラ等)、戦士のカートリッジ (XeGrader 体験版) を確認 |
 | NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | SR のメモリ (8KB バンク)・画面 (SR モードと mkII 互換モード)・割り込み、OPN (YM2203)、サブ CPU の日付・TV 予約、PC-6031SR (1D/1DD)。互換 ROM (SYSTEMROM 0.5.3) で起動メニュー・モード 5 の N66 BASIC、PC-6031SR での SAVE/LOAD を確認。SR BASIC・SR の画面モードは実際のソフトでは未確認 |
 | NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30 (10 / 8MHz)、RAM 640KB、uPD7220 x2 (テキスト・グラフィック、GDC の直線・矩形・円弧・文字描画)、テキスト VRAM とアトリビュート・漢字、グラフィック 2 ページ、GRCG (7Ch / 7Eh、TDW / TCR / RMW)、16 色ボード (アナログパレット、スイッチ)、8259 x2 (カスケード)、8237 DMA、8253、キーボード、uPD1990、uPD765A (2HD / 2DD、DMA)、PC-9801-26K (YM2203、割り込みはスイッチで INT0 / INT41 / INT5 / INT6)、I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、512KB〜2MB、スイッチ)、バスマウス (7FD9h〜7FDFh、割り込みはスイッチで INT0 / INT1 / INT2 / INT6、既定は INT6)。手元の BIOS.ROM は実機の BIOS ではない (NP2 の HLE 用スタブ) ため、BIOS・N88-BASIC(86) での起動は未確認。自作の小さな V30 プログラムで割り込み・画面・音源・EMS・DMA の動作をテストしている (`crates/emu-modules/tests/pc98.rs`) |
-| PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 と同じハードウェアに内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで 2HD (1.23MB) / 1.44MB / 2DD のフロッピーから起動する。MS-DOS 3.3 / 5.0 の起動、MS-DOS 5.0 のコマンド入力 (DIR など) を確認。2DD (256 バイトセクタ) のゲーム、200 ライン表示 (INT 18h 42h) のゲーム、MS-DOS 上のゲームのタイトル画面までを確認。ROM BASIC は無い |
+| PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 と同じハードウェアに内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで 2HD (1.23MB) / 1.44MB / 2DD のフロッピーから起動する。MS-DOS 3.3 / 5.0 の起動、MS-DOS 5.0 のコマンド入力 (DIR など) を確認。2DD (256 バイトセクタ) のゲーム、200 ライン表示 (INT 18h 42h) のゲーム、MS-DOS 上のゲームのタイトル画面までを確認。ROM BASIC は無い (N88-BASIC(86) 形式のディスクは「ROM BASIC is not available.」で止まる) |
 | NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブ (80 トラック) を内蔵した機種。互換 ROM で起動メニュー・モード 5、新規ディスク (1DD) での SAVE/LOAD を確認 |
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
@@ -445,7 +445,9 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     CONNECT・PAINT・SYMBOL・CIRCLE・POINT・GET@・PUT@ (機能は PSET・PRESET・OR・AND・XOR・NOT の語で指定。
     GET@・PUT@ は文字、属性付きの文字 (@A)、ドット (G)、3 プレーン (@A … G) を配列とやりとり)、
     COLOR= (パレット)、PRINT@ (漢字 ROM の 16x16 をグラフィック座標に)。CIRCLE は比率を省くと 0.4495
-    (画面で丸く見える値)、開始・終了の角度で円弧、F で塗りつぶし
+    (画面で丸く見える値)、開始・終了の角度で円弧 (1 周を超える分は落とす)、F で塗りつぶし。富士通のデモテープが
+    頼っているので、LOCATE の行に行数と同じ値 (25 行なら 25) を指定すると最後の行に置き、COLOR= の色は下位 3
+    ビットを使う
   * 音: BEEP・SOUND・PLAY (PSG)
   * カセット: SAVE・LOAD (バイナリとアスキー)・MERGE・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
     OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
@@ -460,7 +462,10 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     読めません (Bad File Mode)。プログラムの中の数値は F-BASIC と同じ形で持ちます (FEh・型・値。整数は 01h と
     1 バイトか 02h と 2 バイト、単精度 04h・倍精度 08h はメモリ上と同じ形、GOTO・GOSUB・THEN・ELSE などの後の
     行番号は F2h と 2 バイト、ELSE は「:」ELSE)。DumpListEditor で作ったプログラムもそのまま LOAD・LIST・RUN
-    できます。LIST は数値を PRINT と同じ形で出す (1E10 は 1E+10、要らない # は付けない) ので、打った文字と
+    できます。実機のカセットを DumpListEditor で .t77 にした富士通の FM-7 デモテープ (DEMO1、SUB、DEMO2、DEMO21、
+    SUB) も、LOAD・LOADM・RUN "DEMO2" (DEMO21 を続けて読む) で読み込んで動きます。プログラムの中の文字列 (定数、
+    DATA) は F-BASIC と同じく文字列領域に写さずに指すので、CLEAR 50 のような小さな文字列領域でも動きます。
+    LIST は数値を PRINT と同じ形で出す (1E10 は 1E+10、要らない # は付けない) ので、打った文字と
     違うことがあります。実数は正しく丸めて持つので、切り捨てで作られたテキストと最後のビットが違うことがあります。
 * ディスク BASIC (`fbdisk.asm`、起動セクタは `fbboot.asm`): 実機と同じく、システムディスクから起動すると
   起動セクタがディスク BASIC を RAM (6F00h〜7FFFh) に読み込み、F-BASIC が DISK モードで立ち上がります。
@@ -516,7 +521,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
 ### PC-9801VM2-COMPAT (互換 BIOS) と ROM 吸い出しディスク
 PC-9801VM2 (`pc9801vm2.toml`) と同じハードウェア (`machines/parts/pc9801vm2_hw.toml`) を、このエミュレータ独自の
 BIOS で動かします。ソースは `machines/roms/pc98/bios.asm` (V30。`emu-asm` の 8086 / V30 アセンブラでビルド時に
-アセンブル) で、NEC の ROM のコードは含みません。F8000h〜FFFFFh に置き、E8000h〜F7FFFh (N88-BASIC(86) の場所) は空です。
+アセンブル) で、NEC の ROM のコードは含みません。F8000h〜FFFFFh に置き、E8000h〜F7FFFh (N88-BASIC(86) の場所) は
+ROM BASIC の入口 (`machines/roms/pc98/basic.asm`) のほかは空です。
 * 起動: ドライブ 0・1 の順に、1MB 系 (2HD) と 640KB 系 (2DD) のインターフェイスでトラック 0 の ID を読み、
   1.23MB / 2DD のディスクは 1024 バイトを 1FC0:0000h に、1.44MB (512 バイトセクタの 2HD) は 512 バイトを
   1FE0:0000h に読んで、DISK_BOOT (0584h) に DA/UA を入れてから実行します。ディスクが無ければ「Insert a system
@@ -526,8 +532,10 @@ BIOS で動かします。ソースは `machines/roms/pc98/bios.asm` (V30。`emu
   10h と 70h / 50h / F0h。ハードディスクは「ノットレディ」)、INT 1Ch (カレンダ時計、インターバルタイマ)、INT 09h
   (キーボード: キー状態、シフトキー、16 ワードのバッファ、FD80:0E00h のキーコード表 8 面)。INT 19h (RS-232C)・
   INT 1Ah (プリンタ) は何もしません (MS-DOS が INT 1Ah の入口 + 19h に飛び込むので、実機と同じ並びにしてあります)。
-* 未実装: グラフィック描画の BIOS (INT 18h 45h〜4Ah)、ハードディスク、RS-232C、プリンタ、ROM BASIC (INT 1Eh は
-  「ROM BASIC is not available.」を出して止まります)。
+* 未実装: グラフィック描画の BIOS (INT 18h 45h〜4Ah)、ハードディスク、RS-232C、プリンタ、ROM BASIC。INT 1Eh と
+  ROM BASIC の入口 E800:0000h / 0002h は「ROM BASIC is not available.」を出して止まります。N88-BASIC(86) 形式の
+  ディスク (トラック 0 が 128 バイトセクタ、ファイルはトラック 35 から。BASIC で書かれたゲームなど) は、IPL が
+  ディスク BASIC を読み込んでから E800:0002h に飛ぶので、このメッセージで止まります (実機の ROM が要ります)。
 * FONT.ROM はフリーフォントから作ったものです (`tools/make_pc98_font.py`、出典は `machines/roms/pc98/FONTS.txt`)。
   NEC 独自の文字 (2Bh〜2Fh 行、79h〜7Ch 行) は空です。
 * ディスクは `.d88` のほか、`.fdi` (Anex86 / NP2 の FDI)、`.hdm` (2HD のベタ)、1.44MB のベタ (`.img` など) が使えます。
@@ -933,7 +941,7 @@ F-BASIC の起動・PRINT・USR とカセットへの SAVE / LOAD・データフ
 フォーマット、DSKI$ / DSKO$ も確認します
 (`crates/emu-modules/tests/fm7_compat.rs`)。
 PC-9801VM2-COMPAT は内蔵の互換 BIOS で、2HD・1.44MB のテスト用ブートセクタの起動、ディスクが無いときの表示、
-ROM 吸い出しディスクの実行結果を確かめます。MS-DOS のディスク (`DOS5-1.fdi`・`DOS33-1.fdi`・`DOS5WORK.fdi`) が
+ROM BASIC の入口 (E800:0000h / 0002h) に飛んだときの表示、ROM 吸い出しディスクの実行結果を確かめます。MS-DOS のディスク (`DOS5-1.fdi`・`DOS33-1.fdi`・`DOS5WORK.fdi`) が
 環境変数 `PC98_DISKS` のフォルダにあれば、起動とコマンド入力も確かめます (無ければ飛ばします)
 (`crates/emu-modules/tests/pc98_compat.rs`)。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
@@ -1095,9 +1103,13 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   外れるもの (SRAM 付きの ASCII、R-TYPE、ゲームマスター 2 など、ほかの方式) は動かない。
   PAL (50Hz) の機種は定義していない
 * FM-7-COMPAT (`fm7_compat.toml`): カセットのファイルは同時に 1 つ、
-  プリンタ無し、CIRCLE の円弧・塗りつぶし無し。ディスク BASIC は本物の F-BASIC で作ったディスクとの
-  読み書きを確かめていない。カセットの記録形式は公開されているテープ形式に合わせたが、本物の F-BASIC の
-  テープとの互換は未確認。プログラムの中の数値は DumpListEditor の出力と同じ形で持つが、本物の F-BASIC で
+  プリンタ無し。ディスク BASIC は本物の F-BASIC で作ったディスクとの
+  読み書きを確かめていない。カセットの記録形式は公開されているテープ形式に合わせ、本物の F-BASIC のテープは
+  富士通のデモテープ (.t77) で読めることを確かめたが、SAVE したテープを実機が読めるかは未確認。互換 F-BASIC は
+  FIRQ を止めて動くので、FIRQ を横取りするマシン語 (デモテープの SUB の音楽とパレットの動き) は動かない。
+  デモテープの DEMO21 の 5 つ目の場面は POINT が -1 を返すのを待つので終わらない (POINT は色を返し、-1 は画面外)。
+  DEMO1 のロゴの「7」は、円弧と線のすき間から塗りつぶしが漏れて四角になる (実機の CIRCLE と円弧の端が違うらしい)。
+  プログラムの中の数値は DumpListEditor の出力と同じ形で持つが、本物の F-BASIC で
   打ち込んだテキストとバイト単位で突き合わせてはいない (行番号の後の空白は持たない)。表示サブシステム ROM は資料から
   書いたもので、実機のサブシステム ROM と画面を突き合わせてはいない (細かい動き、カーソルの形、文字の字形は違う)。
   FM-7 にないコマンド (FM77AV の拡張など) はエラー 46h。

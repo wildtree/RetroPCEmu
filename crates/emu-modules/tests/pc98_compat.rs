@@ -152,6 +152,34 @@ fn the_lio_table_leads_to_calls_that_return() {
     }
 }
 
+/// A disk in the N88-BASIC(86) format boots through its IPL, which loads the disk
+/// BASIC and then jumps into ROM BASIC at E800:0002h. There is no ROM BASIC here:
+/// that entry (and E800:0000h) says so instead of running into empty ROM.
+#[test]
+fn the_rom_basic_entry_says_there_is_no_basic() {
+    let rom = emu_modules::builtin_file("roms/pc98/basic.rom").expect("basic.rom built in");
+    assert_eq!(&rom[..4], &[0xEB, 0x02, 0xEB, 0x00], "JMP SHORT at E800:0000h and 0002h");
+    for entry in [0u16, 2] {
+        let src = format!(
+            "
+            cpu 8086
+            org 0
+            mov ah, 0Dh             ; the text screen off, as the IPL may leave it
+            int 18h
+            jmp far 0E800h:{}
+            ",
+            entry
+        );
+        let boot = emu_asm::assemble(&src).unwrap().bytes;
+        let mut m = machine();
+        m.insert_media("fdd0", fdi_2hd(&boot), "boot.fdi").unwrap();
+        m.run_for(1500 * MS);
+        assert!(screen_has(&m, "ROM BASIC is not available."), "E800:{:04X}h: {:#?}", entry, screen(&m));
+        let pc = m.cpu_view(0).unwrap().pc;
+        assert!((0xF8000..0x100000).contains(&pc), "E800:{:04X}h: stopped in the BIOS, not at {:05X}h", entry, pc);
+    }
+}
+
 #[test]
 fn boots_a_2hd_disk_into_1fc0() {
     let mut m = machine();
@@ -551,7 +579,9 @@ fn the_rom_dump_disk_saves_the_roms_as_files() {
     let bios = emu_modules::builtin_file("roms/pc98/bios.rom").unwrap();
     let b = file("BIOS.ROM");
     assert_eq!(b.len(), 0x18000);
-    assert!(b[..0x10000].iter().all(|&x| x == 0xFF), "no N88-BASIC in the compat machine");
+    let basic = emu_modules::builtin_file("roms/pc98/basic.rom").unwrap();
+    assert_eq!(&b[..basic.len()], basic, "ROM BASIC's entries (basic.asm)");
+    assert!(b[basic.len()..0x10000].iter().all(|&x| x == 0xFF), "no N88-BASIC in the compat machine");
     assert_eq!(&b[0x10000..], bios);
     let font = file("FONT.ROM");
     let real = emu_modules::builtin_file("roms/pc98/FONT.ROM").unwrap();
