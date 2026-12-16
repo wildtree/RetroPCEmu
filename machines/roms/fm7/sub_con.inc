@@ -873,22 +873,19 @@ eraseto:
         lbsr cellnext
         bra .l
 .r:     rts
-; SF: B = the attribute for what follows; the cursor's cell starts a field. An
-; empty cell (NUL) is not drawn: COLOR before LOCATE must not blank the graphics
-; under the old cursor.
+; SF: B = the attribute for what follows; the cursor's cell starts a field. The
+; cell is not drawn: COLOR before LOCATE must not change the screen under the old
+; cursor (blank the graphics there, or draw again a character the graphics hid:
+; INOUE's map, printed as text and erased with LINE BF, came back in yellow).
         org auto
 o_sfp:  lbsr curadr
-        lda ,x
         leax CBSZ,x
         stx SFCELL
         andb #1Fh
         stb CCOL
         orb #80h
         stb ,x
-        tsta
-        beq .r
-        lbra curdraw
-.r:     rts
+        rts
 
         org auto
 ; ---------------------------------------------------------------- console commands

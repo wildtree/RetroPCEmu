@@ -2007,6 +2007,16 @@ fn color_before_locate_keeps_the_graphics_under_the_old_cursor() {
     assert!((0..16).all(|x| (128..136).all(|y| dot(&mut m, x, y) == 5)), "{}", t);
 }
 
+/// The same with a character left in that cell (INOUE's map, printed as text and
+/// then erased with LINE BF): the colour change does not draw it again
+#[test]
+fn color_does_not_redraw_a_character_under_the_cursor() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "width 40,25:console 24,1,0,0:locate 0,16:print chr$(&HFE);:line(0,0)-(639,199),pset,0,bf:locate 34,15:print using \"#####\";50:color 6:locate 0,24:print \" *\";\n", 3);
+    assert!(!t.contains("Error"), "{}", t);
+    assert!((0..16).all(|x| (128..136).all(|y| dot(&mut m, x, y) == 0)), "{}", t);
+}
+
 /// CIRCLE: 0.4495 when the ratio is left out (round on the screen), arcs from the
 /// start to the end (0 right, 0.25 down), F filled; PRINT@ draws kanji
 #[test]
