@@ -449,8 +449,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     頼っているので、LOCATE の行に行数と同じ値 (25 行なら 25) を指定すると最後の行に置き、COLOR= の色は下位 3
     ビットを使う
   * 音: BEEP・SOUND・PLAY (PSG)
-  * カセット: SAVE・LOAD (バイナリとアスキー)・MERGE・CHAIN (MERGE・開始行・ALL・DELETE。V3.0 には COMMON が
-    無いので、ALL なしでは変数を渡さない)・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
+  * カセット: SAVE・LOAD (バイナリとアスキー)・LOAD?・MERGE・CHAIN (MERGE・開始行・ALL・DELETE。ALL なしでは
+    COMMON に書いた変数と配列だけを渡す)・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
     OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
   * BIOS (JSR [FBFAh]・F17Dh・00DEh): 資料にある要求番号 (カセット、ディスク、キー入力、画面出力、
     サブシステム、漢字など)

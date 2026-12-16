@@ -222,7 +222,7 @@ mfil:   fcc "How many disk files(0-15)?"
         fcb 0
 
 dvtab:  fdb dvopen, dvclose, dvgetc, dvputc, dvpeek, dveof, dvlof, dvfiles
-        fdb dvkill, dvget, dvput, dvdrop
+        fdb dvkill, dvget, dvput, dvdrop, dvopfor
 
 ; DISK mode's PF keys (the FM-7 manual's table), for 86CFh
 pfdsk:  fcb 4
@@ -516,7 +516,7 @@ getdir: cmpa DIRK
 ; DIRBUF back to its sector
 putdir: lda DIRK
         lbsr dsecad
-        ldx #DIRBUF
+wdir:   ldx #DIRBUF             ; (DIRBUF to the sector in DRCB)
         lda #9
         lbra dskio
 
@@ -691,13 +691,8 @@ fcbio:  pshs a
 ; DV_OPEN: file B, mode A (1 I, 2 O, 3 A, 4 R), FDRV, FNAME
 dvopen: sta DMODE
         stb DFILE
-        lda FDRV
-        anda #03h
-        sta CDRV
         tst FNLEN
-        bne .nm
-        ldb #55                 ; Bad File Descriptor
-        lbra error
+        lbeq bfd
 .nm:    ldu FCBP                ; a free FCB
         ldb NFCBV
 .f:     tst F_USE,u
@@ -713,8 +708,8 @@ dvopen: sta DMODE
 .z:     clr ,x+
         decb
         bne .z
-        lbsr fresh
-        lbsr getfat
+        lda FDRV
+        lbsr dsel
         lbsr dfind
         bcs .new
         lda DMODE
@@ -734,9 +729,7 @@ dvopen: sta DMODE
         bra .mk
 .new:   lda DMODE
         cmpa #1
-        bne .n2
-        ldb #63                 ; File Not Found
-        lbra error
+        lbeq fnf
 .n2:    lda FREEIX
         cmpa #0FFh
         bne .n3
@@ -784,32 +777,19 @@ dvopen: sta DMODE
         beq .r4
         lda #2
         lbra .done
-.in:    lda #1
-        lbsr chkuse
-        ldb DIDX
-        lbsr dent
-        ldu DFCB
-        lda 11,x
-        sta FTYPE
-        lda 12,x
-        sta FASCII
-        sta F_ASC,u
-        lda 14,x
-        sta F_FCL,u
-        sta F_CL,u
+.rnd:   ldb #4
+        bra .ir
+.in:    ldb #1
+.ir:    pshs b                  ; I, R: others may read it too
         lda #1
-        bra .done
-.rnd:   lda #1
         lbsr chkuse
-        ldb DIDX
-        lbsr dent
-        ldu DFCB
-        lda 14,x
-        sta F_FCL,u
+        bsr .hd
         sta F_CL,u
+        puls a
+        bra .done
 .r4:    lda #4
         bra .done
-.app:   ldb DIDX                ; A: on from its end
+.hd:    ldb DIDX                ; its entry X: the type, ascii, the first cluster (A)
         lbsr dent
         ldu DFCB
         lda 11,x
@@ -819,6 +799,8 @@ dvopen: sta DMODE
         sta F_ASC,u
         lda 14,x
         sta F_FCL,u
+        rts
+.app:   bsr .hd                 ; A: on from its end
         ldb #NCLUS
         stb DT
 .w:     lbsr fatent
@@ -863,19 +845,12 @@ dvopen: sta DMODE
 
 ; DV_CLOSE: file B (an output file gets its end, the FAT is written)
 dvclose:
-        lbsr fcbof
-        clr ,x
-        clr 1,x
-        cmpu #0
-        beq .r
-        lbsr setdrv
-        lda F_MOD,u
-        clr F_USE,u
+        bsr funmap
         cmpa #2
         beq sclose
         cmpa #4
         lbeq putfat
-.r:     rts
+        rts
 
 ; The end of output file U: 1Ah after ascii, the last sector, the FAT
 sclose: tst F_ASC,u
@@ -894,15 +869,22 @@ sclose: tst F_ASC,u
 
 ; DV_DROP: file B is forgotten (after an error): FAT changes not written are lost
 ; if no other file is open on its drive
-dvdrop: lbsr fcbof
+dvdrop: bsr funmap
+        lbra fresh
+
+; File B out of FMAP: U = its FCB, freed, CDRV its drive, A its mode; no file: back
+; from the caller
+funmap: lbsr fcbof
         clr ,x
         clr 1,x
         cmpu #0
-        beq .r
+        beq .no
         lbsr setdrv
+        lda F_MOD,u
         clr F_USE,u
-        lbra fresh
-.r:     rts
+        rts
+.no:    leas 2,s
+        rts
 
 ; A byte to output FCB U
 sputc:  tst F_LD,u
@@ -935,21 +917,19 @@ wrnext: lbsr wrsec
         bhs .new
         sta F_SEC,u
         adda #0C0h
-        pshs a
-        lda F_CL,u
-        lbsr fatent
-        puls a
-        sta ,x
+        bsr .en
         bra .m
 .new:   lbsr alloc
-        pshs a
-        lda F_CL,u
-        lbsr fatent
-        puls a
-        sta ,x
+        bsr .en
         sta F_CL,u
         clr F_SEC,u
 .m:     lbra setfm
+.en:    pshs a                  ; A to the entry of the buffer's cluster
+        lda F_CL,u
+        lbsr fatent
+        puls a
+        sta ,x
+        rts
 
 ; Input FCB U's next byte without taking it: A, carry set at the end (and at an
 ; ascii file's 1Ah)
@@ -1008,29 +988,28 @@ rdnext: clr F_LD,u
 
 ; DV_GETC / DV_PEEK: file B's next byte (carry at the end). B, X kept.
 dvgetc: pshs b,x,y,u
-        lbsr fcbof
-        lda F_MOD,u
-        cmpa #1
-        lbne bmode
-        lbsr setdrv
+        bsr fmode1
         bsr sgetc
         puls b,x,y,u,pc
 dvpeek: pshs b,x,y,u
-        lbsr fcbof
-        lda F_MOD,u
-        cmpa #1
-        lbne bmode
-        lbsr setdrv
+        bsr fmode1
         lbsr speek
         puls b,x,y,u,pc
 
-; DV_PUTC: A to file B. Everything kept.
-dvputc: pshs d,x,y,u
+; File B must be open for input (fmode1) / in mode A (else Bad File Mode): U = its
+; FCB, CDRV its drive
+fmode1: lda #1
+fmode:  pshs a
         lbsr fcbof
         lda F_MOD,u
-        cmpa #2
+        cmpa ,s+
         lbne bmode
-        lbsr setdrv
+        lbra setdrv
+
+; DV_PUTC: A to file B. Everything kept.
+dvputc: pshs d,x,y,u
+        lda #2
+        bsr fmode
         lda ,s
         lbsr sputc
         puls d,x,y,u,pc
@@ -1206,6 +1185,57 @@ dfield: cmpa #'#'
 das:    fcc "AS"
         fcb 0
 
+; The letters at X (0 at the end) must come next at TP
+kword:  lbsr chrgot
+.l:     lda ,x+
+        beq .r
+        ldy TP
+        cmpa ,y+
+        lbne snerr
+        sty TP
+        bra .l
+.r:     rts
+
+; DV_OPFOR: OPEN "file" FOR INPUT | OUTPUT | APPEND AS [#]n (TP at FOR, the name in
+; FAC1's string): A = n, B = the mode (1 I, 2 O, 3 A)
+dvopfor:
+        lbsr getfn2
+        lbsr chrget
+        cmpa #TK_FUNC
+        bne .out
+        ldx TP
+        lda 1,x
+        cmpa #FN_INPUT
+        lbne snerr
+        leax 1,x
+        stx TP
+        lbsr chrget
+        lda #1
+        bra .as
+.out:   cmpa #'A'
+        beq .app
+        ldx #wout
+        bsr kword
+        lda #2
+        bra .as
+.app:   ldx #wapp
+        bsr kword
+        lda #3
+.as:    pshs a
+        ldx #das
+        bsr kword
+        lbsr chrgot
+        cmpa #'#'
+        bne .n
+        lbsr chrget
+.n:     lbsr frmbyt
+        tfr b,a
+        puls b,pc
+wout:   fcc "OUTPUT"
+        fcb 0
+wapp:   fcc "APPEND"
+        fcb 0
+
 ; LSET / RSET variable = string: into the variable's field, to the left / right,
 ; spaces in the rest
 dlset:  clr DRS
@@ -1268,29 +1298,17 @@ lrset:  lbsr ptrget
 ; KILL "file"
 dvkill: lbsr getfnm
         lbsr endchk
-        lda FDRV
-        bmi .d
-        ldb #60                 ; Device Unavailable
-        lbra error
-.d:     tst FNLEN
-        bne .n
-        ldb #55
-        lbra error
-.n:     ldd CURLIN              ; asked in direct mode
+        lbsr dnmchk
+        ldd CURLIN              ; asked in direct mode
         cmpd #0FFFFh
         bne .go
         lbsr sure
         lbne nxtstt
 .go:    lda FDRV
-        anda #03h
-        sta CDRV
-        lbsr fresh
-        lbsr getfat
+        lbsr dsel
         lbsr dfind
-        bcc .f
-        ldb #63
-        lbra error
-.f:     clra
+        lbcs fnf
+        clra
         lbsr chkuse
         ldb DIDX
         lbsr dent
@@ -1314,17 +1332,10 @@ dname:  lbsr frmstr
         lbsr frmstr
         lbsr getfn2
         lbsr endchk
-        lda FDRV
-        bmi .d
-        ldb #60
-        lbra error
-.d:     cmpa DRS
-        bne .bd
-        tst FNLEN
-        beq .bd
-        anda #03h
-        sta CDRV
-        lbsr fresh
+        bsr dnmchk
+        cmpa DRS
+        lbne bfd
+        lbsr dsel
         lbsr dfind              ; the new name may not be there
         bcs .ok
         ldb #64                 ; File Already Exists
@@ -1341,10 +1352,8 @@ dname:  lbsr frmstr
         decb
         bne .sw
         lbsr dfind
-        bcc .f
-        ldb #63
-        lbra error
-.f:     clra
+        lbcs fnf
+        clra
         lbsr chkuse
         ldb DIDX
         lbsr dent
@@ -1353,8 +1362,26 @@ dname:  lbsr frmstr
         bsr cpy8
         lbsr putdir
         lbra nxtstt
-.bd:    ldb #55
+
+; The name just read is a disk's (else Device Unavailable) and not empty (else Bad
+; File Descriptor): A = FDRV
+dnmchk: lda FDRV
+        bpl dunav
+        tst FNLEN
+        beq bfd
+        rts
+fnf:    ldb #63                 ; File Not Found
+        fcb 8Ch                 ; (CMPX #: the LDB after it skipped)
+bfd:    ldb #55                 ; Bad File Descriptor
+        fcb 8Ch
+dunav:  ldb #60                 ; Device Unavailable
         lbra error
+
+; Drive A (FDRV) for the operation: CDRV; its directory and FAT afresh
+dsel:   anda #03h
+        sta CDRV
+        lbsr fresh
+        lbra getfat
 
 ; 8 bytes from X to U
 cpy8:   ldb #8
@@ -1381,10 +1408,7 @@ msure:  fcc "Are you sure(Y or N)?"
 ; FILES (DV_FILES): drive FDRV's files: name, type, A / B, S / R, clusters
 dvfiles:
         lda FDRV
-        anda #03h
-        sta CDRV
-        lbsr fresh
-        lbsr getfat
+        lbsr dsel
         clr DIDX
 .l:     ldb DIDX
         cmpb #NDIRS*8
@@ -1438,10 +1462,7 @@ mfree:  fcc " Clusters Free"
         fcb 0Dh, 0
 
 ; Drive, track (0-39), sector (1-32: 17- the back) at TP -> CDRV, DRCB
-dts:    lbsr frmbyt
-        cmpb MAXDRV
-        lbhi fcerr
-        stb CDRV
+dts:    bsr drvnum
         ldb #','
         lbsr synchr
         lbsr frmbyt
@@ -1464,6 +1485,13 @@ dts:    lbsr frmbyt
         sta DRCB+6
         rts
 
+; A drive number at TP: CDRV (Illegal Function Call past the drives)
+drvnum: lbsr frmbyt
+        cmpb MAXDRV
+        lbhi fcerr
+        stb CDRV
+        rts
+
 ; After DSKO$ / DSKI$: the copies of the FAT and the directory may be old
 dinval: lda #0FFh
         sta DIRK
@@ -1482,10 +1510,7 @@ dsko:   bsr dts
         lbra nxtstt
 
 ; DSKINI drive: the disk is initialized (formatted first if it never was)
-dini:   lbsr frmbyt
-        cmpb MAXDRV
-        lbhi fcerr
-        stb CDRV
+dini:   bsr drvnum
         lbsr endchk
         lbsr drvuse
         beq .f
@@ -1516,18 +1541,14 @@ dini:   lbsr frmbyt
         bsr fill
         clr DIRBUF
         lbsr fatsec
-        ldx #DIRBUF
-        lda #9
-        lbsr dskio
+        lbsr wdir
         ldx #DIRBUF             ; the directory: never used
         lda #0FFh
         bsr fill
         clr DSEC
 .d:     lda DSEC
         lbsr dsecad
-        ldx #DIRBUF
-        lda #9
-        lbsr dskio
+        lbsr wdir
         inc DSEC
         lda DSEC
         cmpa #NDIRS
@@ -1586,18 +1607,14 @@ pform:  lda #8
         clr DRCB+6
         lda #1
         sta DRCB+5
-        ldx #DIRBUF
-        lda #9
-        lbsr dskio
+        lbsr wdir
         clra
         clrb
         std DIRBUF
         std DIRBUF+2
         lda #3
         sta DRCB+5
-        ldx #DIRBUF
-        lda #9
-        lbra dskio
+        lbra wdir
 
 ; WRITE TRACK of cylinder DFC, side DFH
 wtrack: pshs cc,u
@@ -1670,10 +1687,7 @@ ftmpl:  fcb 12, 00h, 3, 0F5h, 1, 0FEh, 0, 1, 0, 2, 0, 3, 1, 01h, 1, 0F7h
 ; DSKF(drive): the free clusters
 fdskf:  ldb #'('
         lbsr synchr
-        lbsr frmbyt
-        cmpb MAXDRV
-        lbhi fcerr
-        stb CDRV
+        lbsr drvnum
         ldb #')'
         lbsr synchr
         lbsr fresh
@@ -1778,7 +1792,7 @@ FATP    equ DW+78           ; 2: the drives' FATs (below the FCBs)
 CURFP   equ DW+80           ; 2: drive CDRV's
 BUFLO   equ DW+82           ; 2: the lowest buffer (MEMTOP + 1)
 NDRVV   equ DW+84           ; the drives asked
-SYSBUF  equ DW+96           ; FIELD #0, DSKI$, DSKO$
+SYSBUF  equ DW+85           ; FIELD #0, DSKI$, DSKO$
 DIRBUF  equ SYSBUF+256
 DSKTOP  equ DIRBUF+256
         assert DSKTOP <= 8000h, "the disk BASIC's work goes past 7FFFh"

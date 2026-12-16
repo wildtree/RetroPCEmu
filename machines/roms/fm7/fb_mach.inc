@@ -2638,37 +2638,10 @@ s_open: lbsr frmstr
         lbsr synchr
         lbsr getfnm
         bra .op
-.new:   lbsr getfn2
-        lbsr chrget
-        cmpa #TK_FUNC
-        bne .out
-        ldx TP
-        lda 1,x
-        cmpa #FN_INPUT
-        lbne snerr
-        leax 1,x
-        stx TP
-        lbsr chrget
-        lda #1
-        bra .as
-.out:   cmpa #'A'
-        beq .app
-        ldx #.wout
-        bsr kword
-        lda #2
-        bra .as
-.app:   ldx #.wapp
-        bsr kword
-        lda #3
-.as:    pshs a
-        ldx #.was
-        bsr kword
-        lbsr chrgot
-        cmpa #'#'
-        bne .n2
-        lbsr chrget
-.n2:    lbsr frmbyt
-        pshs b
+.new:   ldx DSKVEC              ; the FOR form: the disk BASIC's
+        lbeq snerr
+        jsr [DV_OPFOR,x]
+        pshs d
 .op:    lbsr endchk
         puls b
         tstb
@@ -2689,23 +2662,6 @@ s_open: lbsr frmstr
 .bn:    ldb #50                 ; Bad File Number
         lbra error
 .modes: fcc "IOAR"
-.wout:  fcc "OUTPUT"
-        fcb 0
-.wapp:  fcc "APPEND"
-        fcb 0
-.was:   fcc "AS"
-        fcb 0
-
-; The letters at X (0 at the end) must come next at TP
-kword:  lbsr chrgot
-.l:     lda ,x+
-        beq .r
-        ldy TP
-        cmpa ,y+
-        lbne snerr
-        sty TP
-        bra .l
-.r:     rts
 
         org auto
 ; CLOSE [[#]n[, [#]n]...]
@@ -3331,6 +3287,8 @@ getr:   clr RFLAG
 ; closed.
 s_load: cmpa #'M'
         lbeq loadm
+        cmpa #'?'
+        lbeq loadq
         lbsr getfnm
         bsr getr
         lbsr endchk
@@ -3551,8 +3509,9 @@ s_chain:
         std CHF+9
         lda CHF
         bita #2
-        beq .nv
-        lbsr chstr
+        bne .al2
+        lbsr chcom              ; without ALL only COMMON's go
+.al2:   lbsr chstr
         ldd ARYEND
         subd VARTAB
         std CHF+7
@@ -3589,20 +3548,10 @@ s_chain:
         bita #4
         beq .md
         ldd CHF+3               ; DELETE as the command
-        lbsr fndlin
-        pshs x
+        std WRK2
         ldd CHF+5
-        lbsr fndlin
-        bcc .nf
-        ldx ,x
-.nf:    cmpx ,s
-        lbls fcerr
-        ldd VARTAB
-        pshs x
-        subd ,s++
-        puls u
-        lbsr bmove
-        lbsr relink
+        std WRK2+2
+        lbsr dellin
 .md:    lbsr chmrg
 .back:  orcc #50h               ; the variables down after the text
         ldx CHF+11
@@ -3677,85 +3626,6 @@ chmrg:  clr CURFN
 .bad:   lbsr fclos1
         ldb #51
         lbra error
-
-        org auto
-; CHAIN ... ALL: the strings of the variables and arrays that are in the program
-; text copied to the string space; the DEF FNs dropped
-chstr:  ldx VARTAB
-.v:     cmpx ARYTAB
-        bhs .ar
-        lda ,x
-        ldb 1,x
-        pshs x                  ; the entry
-        leax 2,x
-        abx
-        cmpa #80h
-        bhs .fn
-        leas 2,s
-        cmpa #3
-        bne .n
-        bsr .cp
-.n:     lbsr vsize
-        abx
-        bra .v
-.fn:    leax 2,x                ; a DEF FN: the entry goes
-        tfr x,d
-        subd ,s                 ; its length
-        pshs d
-        ldd ARYTAB
-        subd ,s
-        std ARYTAB
-        ldd ARYEND
-        subd ,s++
-        std ARYEND
-        subd ,s                 ; what follows it
-        ldu ,s
-        lbsr bmove
-        puls x
-        bra .v
-.ar:    ldx ARYTAB
-.al:    cmpx ARYEND
-        bhs .r
-        lda ,x
-        ldb 1,x
-        pshs a
-        leax 2,x
-        abx
-        ldd ,x++
-        leau d,x                ; the next array
-        puls a
-        pshs u
-        cmpa #3
-        bne .an
-        ldb ,x+                 ; the elements
-        lslb
-        abx
-.ae:    cmpx ,s
-        bhs .an
-        bsr .cp
-        leax 3,x
-        bra .ae
-.an:    puls x
-        bra .al
-.r:     rts
-.cp:    pshs a,x                ; the descriptor at X
-        ldb ,x
-        beq .cr
-        ldd 1,x
-        cmpd TXTTAB
-        blo .cr
-        cmpd VARTAB
-        bhs .cr
-        ldb ,x
-        lbsr stralc             ; X: its place (B kept)
-        ldu 1,s
-        ldy 1,u
-        stx 1,u
-.c:     lda ,y+
-        sta ,x+
-        decb
-        bne .c
-.cr:    puls a,x,pc
 
         org auto
 ; LOADM ["name"][, offset][, R]
@@ -4354,3 +4224,190 @@ kjbox:  ldd KJX
         ldd LBUF+11
         std LBUF+9
 .r:     rts
+
+        org auto
+; CHAIN without ALL: the variables and arrays a COMMON statement of the program
+; names are marked (bit 7 of their names' first characters) for chstr
+chcom:  ldx TXTTAB
+.ln:    ldd ,x
+        beq .r
+        leax 4,x
+.st:    stx TP
+        lbsr chrgot
+        cmpa #TK_COM
+        bne .sk
+        lbsr chrget
+        cmpa #TK_MON
+        bne .sk
+        lbsr chcl
+.sk:    lbsr datskp
+        ldx TP
+        lda ,x+
+        bne .st
+        bra .ln
+.r:     rts
+
+        org auto
+; COMMON's list at TP (at MON): its names marked
+chcl:   lbsr chrget
+.it:    lbsr getnam
+        lbsr chrgot
+        cmpa #'('
+        beq .ar
+        lbsr vfind
+        bcs .nx
+.mk:    lda 2,y
+        ora #80h
+        sta 2,y
+.nx:    lbsr chrgot
+        cmpa #','
+        bne .r
+        lbsr chrget
+        bra .it
+.ar:    lbsr chrget
+        ldb #')'
+        lbsr synchr
+        lbsr chafnd
+        tfr x,y
+        bra .mk
+.r:     rts
+
+        org auto
+; X = the array NAME (VALTYP), Illegal Function Call if there is none
+chafnd: ldx ARYTAB
+.f:     cmpx ARYEND
+        lbhs fcerr
+        lbsr chnxt
+        pshs u
+        ldd ,x
+        cmpa VALTYP
+        bne .n
+        cmpb NAMLEN
+        bne .n
+        leay 2,x
+        ldu #NAME
+.c:     lda ,y+
+        anda #7Fh               ; (named twice)
+        cmpa ,u+
+        bne .n
+        decb
+        bne .c
+        puls u,pc
+.n:     puls x
+        bra .f
+
+        org auto
+; CHAIN: the strings of the variables and arrays that are in the program text
+; copied to the string space; the DEF FNs dropped, and without ALL the ones
+; chcom did not mark (the marks go)
+chstr:  ldx VARTAB
+.l:     cmpx ARYEND
+        bhs .r
+        lbsr chnxt
+        pshs u
+        lda 2,x                 ; marked: it stays, the mark goes
+        bmi .km
+        lda CHF                 ; else it goes unless ALL
+        bita #2
+        beq .dl
+        bra .ky
+.km:    anda #7Fh
+        sta 2,x
+.ky:    lda ,x
+        bmi .dl
+        cmpa #3
+        bne .nx
+        ldb 1,x
+        leax 2,x
+        abx
+        cmpx ARYTAB
+        bhs .as
+        lbsr chcp
+        bra .nx
+.as:    leax 2,x
+        ldb ,x+                 ; the elements
+        lslb
+        abx
+.ae:    cmpx ,s
+        bhs .nx
+        lbsr chcp
+        leax 3,x
+        bra .ae
+.nx:    puls x
+        bra .l
+.dl:    tfr x,u                 ; the entry goes
+        puls x
+        lbsr chdl
+        bra .l
+.r:     rts
+
+        org auto
+; U = the entry after the variable or array at X. D lost.
+chnxt:  ldd ,x
+        leau 2,x
+        leau b,u
+        cmpx ARYTAB
+        bhs .a
+        lbsr vsize
+        leau b,u
+        rts
+.a:     ldd ,u++
+        leau d,u
+        rts
+
+        org auto
+; The entry from U to X goes, the variables and arrays after it down: X = U
+chdl:   pshs u
+        tfr x,d
+        subd ,s                 ; its length
+        pshs d
+        cmpu ARYTAB
+        bhs .a
+        ldd ARYTAB
+        subd ,s
+        std ARYTAB
+.a:     ldd ARYEND
+        subd ,s++
+        std ARYEND
+        subd ,s                 ; what follows it
+        ldu ,s
+        lbsr bmove
+        puls x,pc
+
+        org auto
+; The string descriptor at X: its string copied to the string space if it is in
+; the program text. A, X kept.
+chcp:   pshs a,x
+        ldb ,x
+        beq .cr
+        ldd 1,x
+        cmpd TXTTAB
+        blo .cr
+        cmpd VARTAB
+        bhs .cr
+        ldb ,x
+        lbsr stralc             ; X: its place (B kept)
+        ldu 1,s
+        ldy 1,u
+        stx 1,u
+.c:     lda ,y+
+        sta ,x+
+        decb
+        bne .c
+.cr:    puls a,x,pc
+
+        org auto
+; LOAD? ["[CAS0:]name"]: the file's blocks read through, their checksums checked
+; (Device I/O Error), nothing kept; no name: the first file
+loadq:  lbsr chrget
+        lbsr getfnm
+        lbsr endchk
+        ldb #02h                ; always the cassette (DISK mode too)
+        stb FDRV
+        clr CURFN
+        lda #1
+        lbsr fopen
+.l:     lbsr cgetb
+        bcc .l
+        lbsr fclos1
+        lbra ready

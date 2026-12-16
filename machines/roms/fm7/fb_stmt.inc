@@ -2141,7 +2141,12 @@ s_list: cmpa #'"'
 ; DELETE range
 s_del:  lbsr lrange
         lbsr endchk
-        ldd WRK2
+        bsr dellin
+        lbsr clrvar
+        lbra ready
+
+; The lines from WRK2 to WRK2+2 deleted (Illegal Function Call if there are none)
+dellin: ldd WRK2
         lbsr fndlin
         pshs x                  ; the first to go
         ldd WRK2+2
@@ -2155,9 +2160,7 @@ s_del:  lbsr lrange
         subd ,s++
         puls u
         lbsr bmove
-        lbsr relink
-        lbsr clrvar
-        lbra ready
+        lbra relink
 
 ; ---------------------------------------------------------------- AUTO, EDIT
         org auto
@@ -2935,8 +2938,11 @@ s_intv: cmpa #TK_ON
 .c:     ldb #TR_INTV
         lbra trapct
 
-; COM(n) ON | OFF | STOP (no RS-232C here: no interrupts come)
-s_com:  ldb #5
+; COM(n) ON | OFF | STOP (no RS-232C here: no interrupts come). COMMON (COM MON)
+; is skipped as DATA is: CHAIN reads it.
+s_com:  cmpa #TK_MON
+        lbeq s_data
+        ldb #5
         lbsr trapn
         incb
         lbra trapct

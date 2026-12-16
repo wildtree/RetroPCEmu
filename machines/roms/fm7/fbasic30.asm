@@ -193,6 +193,8 @@ DV_KILL equ 16              ; KILL, GET, PUT: the statement, TP after the token
 DV_GET  equ 18
 DV_PUT  equ 20
 DV_DROP equ 22              ; forget file B without writing (after an error)
+DV_OPFOR equ 24             ; OPEN "file" FOR mode AS [#]n (TP at FOR, the name in
+                            ;   FAC1's string): A = n, B = the mode
 
 ; BIOS work (shared with the boot ROM)
 LASTDRV equ 0FFE0h
@@ -344,6 +346,8 @@ TK_LT   equ 0E7h
 TK_WHILE equ 0BEh
 TK_DEL  equ 9Eh             ; DELETE
 TK_MERGE equ 0ACh
+TK_MON  equ 0A2h            ; COMMON is COM (B1h) MON
+TK_LOAD equ 0ABh
 TK_WEND equ 0BFh
 TK_LAST equ 0F3h            ; PLAY: the last statement token
 TK_FILES equ 0B0h
@@ -367,7 +371,7 @@ FN_LAST equ 0B4h
 ; A sum of addresses the disk BASIC (fbdisk.asm) uses: it changes with the ROM's
 ; layout, and the boot sector of a system disk made for another build of this ROM
 ; starts the ROM mode instead.
-ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb+cputb+nxtstt+strtmp+makstr+outdec+kword+dskst+fdrop0+movfm+movmf+keyin)&0FFFFh
+ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb+cputb+nxtstt+strtmp+makstr+outdec+s_open+dskst+fdrop0+movfm+movmf+keyin)&0FFFFh
 
 ; ---------------------------------------------------------------- layout
         pool 8000h, 0FBF3h

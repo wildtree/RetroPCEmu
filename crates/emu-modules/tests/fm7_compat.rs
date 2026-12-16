@@ -2273,6 +2273,47 @@ fn print_file_items_read_back() {
     assert!(t.contains(" 1 /x/ 2 /pq"), "disk: {}", t);
 }
 
+/// COMMON (COM MON, skipped when run) names what CHAIN without ALL passes: the
+/// variables and the arrays ("name()"; one not there is an Illegal Function Call).
+#[test]
+fn common_names_what_chain_passes() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "new\n10 print a;b$;c(2);d%(1);e;f$\nsave \"0:SUB\"\n", 3);
+    assert!(!t.contains("Error"), "{}", t);
+    let t = run_basic(&mut m, "new\n10 common a,b$,c(),d%()\n20 a=1:b$=\"s\":dim c(3):c(2)=5:d%(1)=7:e=9:f$=\"x\"\n30 common a:chain \"0:SUB\"\ncls\nlist\nrun\n", 4);
+    assert!(t.contains("10 COMMON A,B$,C(),D%()\n"), "list: {}", t);
+    assert!(t.contains(" 1 s 5  7  0\nReady"), "common: {}", t);
+    let t = run_basic(&mut m, "new\n10 common z()\n20 chain \"0:SUB\"\ncls\nrun\n", 3);
+    assert!(t.contains("Illegal Function Call in 20"), "no array: {}", t);
+}
+
+/// LOAD? ["name"] reads a tape file through and checks its blocks' sums (Device I/O
+/// Error), keeping nothing; no name: the first file. "?" stays "?" after LOAD.
+#[test]
+fn load_check_reads_a_tape_file_through() {
+    let mut head = b"P       ".to_vec();
+    head.resize(20, 0);
+    let mut data = vec![0xFF, 0xFF, 0xFF];
+    data.extend_from_slice(&program_text(&[&[0x00, 0x0A, 0x82]]));
+    let mut tape = vec![0xFF; 100];
+    tape.extend(tape_block(0, &head));
+    tape.extend(tape_block(1, &data));
+    tape.extend(tape_block(0xFF, &[]));
+    let mut m = basic();
+    m.insert_media("tape", t77(&tape), "p.t77").unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "new\n20 print 1\nload?\"P\"\ncls\nlist\n", 6);
+    assert!(t.contains("20 PRINT 1\n") && !t.contains("Error"), "{}", t);
+    let t = run_basic(&mut m, "cls\n30 load?\nlist 30\n", 2);
+    assert!(t.contains("30 LOAD?\n"), "list: {}", t);
+    let n = tape.len();
+    tape[n - 29 - 4 - 1 - 3] ^= 1; // a byte of the text (before its sum, the gap, the end block)
+    m.insert_media("tape", t77(&tape), "p.t77").unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls\nload?\n", 6);
+    assert!(t.contains("Device I/O Error"), "bad sum: {}", t);
+}
+
 /// The machine at the disk BASIC's "Ready", booted from the system disk
 /// fm7_system_disk() makes, the questions answered with RETURN.
 fn disk_basic() -> Machine {

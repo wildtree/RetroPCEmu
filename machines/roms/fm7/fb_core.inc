@@ -346,6 +346,9 @@ crunch: clr LISTQ               ; bit 0: in DATA, 1: line numbers, 2/3: GO now/l
         stb LISTQ
 .lk:    cmpa #'?'
         bne .n1
+        ldb -1,u                ; LOAD? keeps it
+        cmpb #TK_LOAD
+        lbeq .cp
         lda #TK_PRINT
         leax 1,x
         lbra .tok

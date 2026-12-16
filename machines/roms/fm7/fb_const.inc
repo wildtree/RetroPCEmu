@@ -4,7 +4,6 @@
 ; fractions) and rounded.
 CHALF:   fcb 080h,000h,000h,000h,000h,000h,000h,000h  ; 0.5
 CONE:    fcb 081h,000h,000h,000h,000h,000h,000h,000h  ; 1
-CTEN:    fcb 084h,020h,000h,000h,000h,000h,000h,000h  ; 10
 CPI:     fcb 082h,049h,00Fh,0DAh,0A2h,021h,068h,0C2h  ; pi
 CPI2:    fcb 081h,049h,00Fh,0DAh,0A2h,021h,068h,0C2h  ; pi/2
 C2PI:    fcb 083h,049h,00Fh,0DAh,0A2h,021h,068h,0C2h  ; 2 pi
@@ -20,6 +19,7 @@ CM32768: fcb 090h,080h,000h,000h,000h,000h,000h,000h  ; -32768
 C65536:  fcb 091h,000h,000h,000h,000h,000h,000h,000h  ; 65536
 C2P32:   fcb 0A1h,000h,000h,000h,000h,000h,000h,000h  ; 2^32
 ; 10^1, 10^2, 10^4, 10^8, 10^16, 10^32
+CTEN:
 CE1:     fcb 084h,020h,000h,000h,000h,000h,000h,000h  ; 1E1
 CE2:     fcb 087h,048h,000h,000h,000h,000h,000h,000h  ; 1E2
 CE4:     fcb 08Eh,01Ch,040h,000h,000h,000h,000h,000h  ; 1E4
