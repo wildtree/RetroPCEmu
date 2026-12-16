@@ -2554,6 +2554,16 @@ fn exec_ec05_returns_to_basic() {
     assert!(t.contains("back\nReady"), "{}", t);
 }
 
+/// Out of Memory leaves the stack only a small margin, as F-BASIC does: with about
+/// 440 bytes free, a subroutine's loop can still make three small arrays (SLING's
+/// line 580, at FRE(0) = 391).
+#[test]
+fn small_free_memory_still_makes_arrays() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "10 dim z%((fre(0)-420)/2)\n20 gosub 100:print \"ok\";fre(0):end\n100 for h=0 to 10:x(h)=h:y(h)=h:f(h)=1:next:return\nrun\n", 3);
+    assert!(t.contains("ok") && !t.contains("Out of"), "{}", t);
+}
+
 /// PLAY's M (the envelope's period, up to 65535) and S (its shape) are taken.
 #[test]
 fn play_takes_the_envelope() {

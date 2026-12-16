@@ -27,7 +27,7 @@ frmevl: ldb #1
 expr:   pshs b
         tfr s,d
         subd ARYEND
-        cmpd #100h
+        cmpd #STKBUF
         lblo omerr
         lbsr unary
 .lp:    lbsr chrgot

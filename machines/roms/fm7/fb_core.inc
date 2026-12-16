@@ -817,13 +817,14 @@ inslnx: std TMP3
 .done:  lbra relink
 
 ; Out of Memory unless D (an address the variables or arrays reach) leaves room
-; for the stack. All registers kept.
+; for the stack: STKBUF bytes, as F-BASIC's 6809 relatives keep (58). All
+; registers kept.
+STKBUF  equ 64
 chkmem: pshs d
-        addd #100h
+        addd #STKBUF
         bcs .om
         pshs d
         tfr s,d
-        subd #40h
         cmpd ,s++
         bls .om
         puls d,pc
