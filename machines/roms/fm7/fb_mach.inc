@@ -2189,8 +2189,8 @@ filelof:
 
         org auto
 ; A field of the file to LBUF (INPUT #): spaces and line ends before it are
-; skipped; it ends at "," or the line's end ("..." may hold them), a number's
-; at a space too
+; skipped; it ends at ",", ":" or the line's end ("..." may hold them), a
+; number's at a space too
 rdfld:  ldx #LBUF
 .sk:    lbsr fgetc
         cmpa #' '
@@ -2213,10 +2213,14 @@ rdfld:  ldx #LBUF
         bcs .end
         cmpa #','
         beq .end
+        cmpa #':'
+        beq .end
         cmpa #0Dh
         beq .end
         bra .t
 .raw:   cmpa #','
+        beq .end
+        cmpa #':'
         beq .end
         cmpa #0Dh
         beq .end
@@ -2226,7 +2230,7 @@ rdfld:  ldx #LBUF
         bne .rs
         ldb LETTYP
         cmpb #3
-        bne .end
+        bne .ns
 .rs:    bsr .st
         lbsr cgetb
         bcs .end
@@ -2235,6 +2239,20 @@ rdfld:  ldx #LBUF
         cmpa #0Dh
         beq skiplf
         rts
+.ns:    lbsr fpeek              ; a number's spaces, and the "," or ":" after them
+        bcs .end
+        cmpa #' '
+        beq .nc
+        cmpa #','
+        beq .nc
+        cmpa #0Dh               ; (and the line's end)
+        beq .nc
+        cmpa #':'
+        bne .end
+.nc:    lbsr cgetb
+        cmpa #' '
+        beq .ns
+        bra .end
 .st:    cmpx #LBUF+250
         bhs .s1
         sta ,x+

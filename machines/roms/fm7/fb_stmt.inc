@@ -955,6 +955,8 @@ s_print:
         lbsr chrget
         lda #1
         sta PSTAT
+        lbsr iscas              ; a cassette's items are apart already
+        bcs .l
         lda COLPOS              ; the next 14-column zone
 .z:     suba #14
         bhs .z
@@ -966,7 +968,7 @@ s_print:
         lbsr crdo
         bra .l
 .zs:    tfr a,b
-        bsr spaces
+        lbsr spaces
         bra .l
 .tab:   cmpa #TK_TAB
         beq .t
@@ -1011,16 +1013,33 @@ s_print:
         lbsr strout0
         lda #' '
         lbsr outchr
-        lbra .l
+        bra .ie
 .str:   lbsr frestr
         tfr a,b
         lbsr strout2
+.ie:    lbsr iscas              ; on a cassette a CR after each item
+        lbcc .l
+        lbsr crdo
+        lda #1
+        sta PSTAT
         lbra .l
 .end:   tst PSTAT
         bne .r
         lbsr crdo
 .r:     clr INPDEV
         lbra nxtstt
+
+; Carry set if PRINT # goes to a cassette file. All registers kept.
+iscas:  tst INPDEV
+        beq .n
+        pshs b,x
+        lbsr curdev
+        puls b,x
+        bmi .n
+        orcc #01h
+        rts
+.n:     andcc #0FEh
+        rts
 
 ; B spaces
 spaces: tstb

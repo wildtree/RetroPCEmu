@@ -2252,6 +2252,27 @@ fn chain_runs_another_program() {
     assert!(t.contains("20 CHAIN") && t.contains("100 PRINT") && !t.contains("10 A=9"), "merged: {}", t);
 }
 
+/// On a cassette PRINT # ends each item with a CR (the manual: no separator is
+/// needed), so INPUT # reads back a string followed by numbers (BLUE-DREAM's save:
+/// PRINT #1,N$,TA2,...); on a disk the program writes the commas, and a number's
+/// field takes the "," after its space; ":" ends a field too.
+#[test]
+fn print_file_items_read_back() {
+    let mut m = basic();
+    m.media_command("tape", MediaCmd::NewBlank).unwrap();
+    m.media_command("tape", MediaCmd::Record).unwrap();
+    let t = run_basic(&mut m, "open \"o\",#1,\"D\":print #1,\"hiro\",1,2;3:close\n", 6);
+    assert!(!t.contains("Error"), "{}", t);
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls\nopen \"i\",#1,\"D\":input #1,a$,b:line input #1,c$:line input #1,d$:print a$;b;\"/\";c$;\"/\";d$;eof(1):close\n", 6);
+    assert!(t.contains("hiro 1 / 2 / 3 -1"), "tape: {}", t);
+    let mut m = disk_basic();
+    run_basic(&mut m, "open \"o\",#1,\"0:D\":print #1,1;\",\";\"x\";\",\";2:print #1,\"p:q\":close\n", 3);
+    let t = run_basic(&mut m, "cls\nopen \"i\",#1,\"0:D\":input #1,a,b$,c,d$,e$:close:print a;\"/\";b$;\"/\";c;\"/\";d$;e$\n", 3);
+    assert!(t.contains(" 1 /x/ 2 /pq"), "disk: {}", t);
+}
+
 /// The machine at the disk BASIC's "Ready", booted from the system disk
 /// fm7_system_disk() makes, the questions answered with RETURN.
 fn disk_basic() -> Machine {
