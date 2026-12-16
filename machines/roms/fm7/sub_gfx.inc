@@ -27,6 +27,8 @@ PCB     equ PBE
 PCS     equ PBNB0               ;   (and BMASK's colours for pcldx: a list on
 PCE     equ PBNL                ;   the stack, down from PCE to PCS)
 PCT     equ PBCV
+PCD     equ PBSH                ;   the way the run's seed was found, the tag
+PCF     equ PBD                 ;   of those on this line (pscan)
 
         org auto
 ; ---------------------------------------------------------------- dots
@@ -473,6 +475,11 @@ paint:  lda SH_DAT+5
         cmpx #PSTK
         beq .done
         lbsr ppop
+        lda GX1                 ; the way the seed was found
+        anda #0FCh
+        sta PCD
+        eora GX1
+        sta GX1
         lbsr inmask
         bcs .loop
         lbsr pcset              ; the run to the left
@@ -594,38 +601,37 @@ pcldx:  stx PCA                 ; (the cursor to byte X)
         org auto
 ; the cursor a dot to the right (B = 1) or left (-1); carry set (not moved) at
 ; the line's end
-pcmov:  tstb
-        bmi .lf
-        ldd PCX
-        cmpd #639
-        beq .off
-        addd #1
+pcmov:  pshs b
+        sex
+        addd PCX
+        cmpd #640
+        bhs .off
         std PCX
-        lsr PCM
-        bne .ok
         ldx PCA
+        lda PCM
+        tst ,s+
+        bmi .lf
+        lsra
+        bne .ok
         leax 1,x
         lda #80h
         bra .ld
-.lf:    ldd PCX
-        beq .off
-        subd #1
-        std PCX
-        lsl PCM
+.lf:    lsla
         bne .ok
-        ldx PCA
         leax -1,x
-        lda #1
+        inca
 .ld:    sta PCM
-        lbsr pcldx
-.ok:    andcc #0FEh
+        lbra pcldx              ; (carry clear)
+.ok:    sta PCM
+        andcc #0FEh
         rts
-.off:   orcc #01h
+.off:   puls b
+        orcc #01h
         rts
 
         org auto
-; the cursor on in direction B (1, -1) to the last dot to be painted (a byte at
-; a time where all its dots are)
+; the cursor on in direction B (1, -1) to the last dot to be painted (to the
+; right a byte at a time where all its dots are)
 pcrun:  pshs b
 .l:     ldb ,s
         lbsr pcmov
@@ -636,28 +642,23 @@ pcrun:  pshs b
         lda PCB
         inca
         bne .l
-        lda PCM
-        ldb ,s
-        bmi .lf
-        cmpa #80h               ; on a byte's first dot: to its last
-        bne .l
-        ldd PCX
-        addd #7
-        std PCX
-        lda #1
-        bra .s
-.lf:    cmpa #1
-        bne .l
-        ldd PCX
-        subd #7
-        std PCX
-        lda #80h
-.s:     sta PCM
+        tst ,s                  ; to the right, on a byte's first dot: to its
+        bmi .l                  ; last (to the left a dot at a time: the seeds
+        lda PCM                 ; are mostly at the left ends of runs)
+        bpl .l
+        bsr pcend
         bra .l
 .bk:    ldb ,s
         negb
         lbsr pcmov
 .r:     puls b,pc
+; the cursor from its byte's first dot to its last
+pcend:  ldd PCX
+        addd #7
+        std PCX
+        lda #1
+        sta PCM
+        rts
 
         org auto
 ; the cursor's dot (1: to be painted; pcw0: A) into GERR's low 3 bits
@@ -671,19 +672,33 @@ pcw0:   lsl GERR
         sta GERR
         rts
 
-        org auto
 ; a seed at the start of every run to paint on line GY1 between GX1 and GX2,
-; B: 1 on the line above, -1 below. As F-BASIC's (DEMO1's ball park on Fujitsu's
-; machine: its 3rd base is painted, the outfield beyond it not), not on a dot
-; whose neighbour to the left (above: to the right) is not to be painted while
-; the other one is: through a gap of a dot at a slant, the paint goes only from
-; its run's left end down and its right end up. GERR: the dots left of, at and
-; right of GDX (bits 2-0); GDY: for each GERR, a seed run there (bit GERR).
-pscan:  lda #8Ch
+; B: 1 on the line above, -1 below; the seed's x tagged with PCF (04h above,
+; 0FCh below, in its high byte). Through a gap of a dot at a slant, as F-BASIC's (DEMO1's ball park
+; on Fujitsu's machine: its 3rd base is painted, the outfield beyond it not;
+; DEMO21's rings, each painted from its right side, are filled): on the way on
+; (the line the run's own seed was found on, PCD), not from the dot past the
+; run's last one (unless the run is a dot); on the way back, and from the first
+; run, not on a dot whose neighbour to the left (above: to the right) is not to
+; be painted while the other one is. GERR: the dots left of, at and right of GDX
+; (bits 2-0); GDY: for each GERR, a seed run there (bit GERR).
+pscan:  ldx GX2
+        pshs x
+        aslb                    ; the tag: 04h above, 0FCh below
+        aslb
+        stb PCF
+        lda #8Ch                ; the slant rule above
         tstb
         bpl .u
-        lda #0C4h
-.u:     sta GDY
+        lda #0C4h               ; below
+.u:     cmpb PCD
+        bne .b
+        lda #0CCh               ; on: every run
+        cmpx GX1                ; (X: GX2)
+        beq .b
+        leax -1,x
+        stx GX2
+.b:     sta GDY
         ldd GX1
         pshs d
         std GDX
@@ -693,10 +708,10 @@ pscan:  lda #8Ch
         ldb #-1
         lbsr pcmov
         bcs .a
-        lbsr pcwin
+        bsr pcwin
         ldb #1
         lbsr pcmov
-.a:     lbsr pcwin
+.a:     bsr pcwin
 .l:     ldb #1
         lbsr pcmov
         bcs .e
@@ -722,11 +737,7 @@ pscan:  lda #8Ch
         bne .w
         clr GERR
         clr GERR+1
-.sk:    ldd PCX                 ; to the byte's last dot
-        addd #7
-        std PCX
-        lda #1
-        sta PCM
+.sk:    lbsr pcend
         ldd GDX
         addd #8
         std GDX
@@ -744,6 +755,7 @@ pscan:  lda #8Ch
         bne .nx
         inc GERR+1
         ldd GDX
+        ora PCF
         std GX1
         lbsr ppush
         bra .nx
@@ -754,8 +766,9 @@ pscan:  lda #8Ch
         addd #1
         std GDX
         bra .l
-.r:     puls d
+.r:     puls d,x
         std GX1
+        stx GX2
         rts
 
         org auto

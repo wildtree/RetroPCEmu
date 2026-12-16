@@ -1933,6 +1933,27 @@ run
     assert_eq!((dot(&mut m, 503, 129), dot(&mut m, 503, 130)), (0, 7), "the wheel's top");
 }
 
+/// The demonstration tape's DEMO21: the pie charts' disc is rings of growing
+/// ellipses, each painted from its right side. Through a gap of a dot at a slant,
+/// the paint goes on the way it came (up the ring's side and over its top), so
+/// every ring is filled; DEMO1's 3rd base (the way back) stays closed
+#[test]
+fn demo21s_rings_are_all_painted() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:for a=12 to 96 step 6:circle(320,110),a,7,.4495:paint(318+a,110),7:next\n", 12);
+    assert!(!t.contains("Error"), "{}", t);
+    let mut holes = vec![];
+    for y in 72..149 {
+        for x in 230..411 {
+            let (u, v) = ((x as f64 - 320.0) / 93.0, (y as f64 - 110.0) / 40.0);
+            if u * u + v * v < 1.0 && dot(&mut m, x, y) != 7 {
+                holes.push((x, y));
+            }
+        }
+    }
+    assert!(holes.is_empty(), "{} dots left: {:?}", holes.len(), &holes[..holes.len().min(8)]);
+}
+
 /// The clock: FM-7-COMPAT's RP5C01 gives DATE$ and TIME$ at power on and keeps
 /// what DATE$= and TIME$= set; TIME (seconds) and DATE (the day of the year)
 #[test]
