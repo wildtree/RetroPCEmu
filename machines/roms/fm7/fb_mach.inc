@@ -795,12 +795,12 @@ s_symbol:
 ; a whole turn; the whole turns of more are dropped), drawn in 1/60 turn steps as
 ; short lines (CHAIN; an arc a whole number of them); F fills it (the part of the turn with the centre). WRK: +0 / +2 the radii, +4 the angle, +6 r, +8 colour,
 ; +10 / +12 the x / y scale (8.8), +14 the function, +15 F. FT5: +0 the start,
-; +2 how far is left, +4 the step.
+; +2 the steps (1/60 turn each; 60: a whole turn), +4 the step at.
 s_circle:
         cmpa #'@'               ; (CIRCLE@ is the same)
         bne .a
         lbsr chrget
-.a:     lbsr getcf
+.a:     lbsr getxy              ; the centre, rounded
         ldb #','
         lbsr synchr
         lbsr frmint
@@ -894,44 +894,32 @@ s_circle:
         lbsr scal
         std WRK+2
         lbsr cprep              ; finer radii; 1/60 turn steps
-        ldd FT5+2               ; how far: end - start (a whole turn if 0)
-        subd FT5
-        anda #0Fh
-        bne .ln
-        tstb
-        bne .ln
-        ldd #4096
-.ln:    std FT5+2
         tst WRK+15
         beq .ol
         lbsr cfill              ; F: filled
         lbra nxtstt
-.ol:    ldd FT5
-        std WRK+4               ; the angle
+.ol:    clra
+        clrb
+        std FT5+4               ; the step
+        lbsr cangi
         lda WRK+8               ; CHAIN: colour, function (each dot once; a
         sta LBUF+3              ; whole turn ends on its first)
         lda WRK+14
         ora #80h
         ldx FT5+2
-        cmpx #4096
+        cmpx #60
         bne .o1
         ora #40h
 .o1:    sta LBUF+4
         clr LBUF+5
 .pt:    lbsr cpt0
         lbsr cadd
-        ldd FT5+2               ; on by the step, the last one at the end
+        ldd FT5+4               ; on a step, to the last
+        cmpd FT5+2
         beq .end
-        cmpd FT5+4
-        bhs .a2
+        addd #1
         std FT5+4
-.a2:    ldd FT5+2
-        subd FT5+4
-        std FT5+2
-        ldd WRK+4
-        addd FT5+4
-        anda #0Fh
-        std WRK+4
+        lbsr cangi
         bra .pt
 .end:   lbsr cflush
         lbra nxtstt
@@ -940,21 +928,22 @@ s_circle:
 ; Fill: in pieces of half a turn at most (each one convex), the outline of
 ; each (the centre, the points of the edge, the centre) walked into a table of
 ; each screen line's leftmost and rightmost dot (at ARYEND), then a line of
-; dots sent for each. FBUF: +0 the table, +2 the piece's start, +4 how far is
-; left, +6 how far is left of the piece, +8 the screen line
+; dots sent for each. FBUF: +0 the table, +2 the step at, +4 the steps left,
+; +6 the steps left of the piece, +8 the screen line
 cfill:  ldd ARYEND
         std FBUF
         addd #800
         lbsr chkmem
-        ldd FT5
+        clra
+        clrb
         std FBUF+2
         ldd FT5+2
         std FBUF+4
 .pc:    ldd FBUF+4
         beq .r
-        cmpd #2048
+        cmpd #30
         bls .1
-        ldd #2048
+        ldd #30
 .1:     std FBUF+6
         ldd FBUF+4
         subd FBUF+6
@@ -972,28 +961,21 @@ cfill:  ldd ARYEND
         ldd GY
         std FT1+2
         ldd FBUF+2
-        std WRK+4
+        lbsr cangi
         lbsr cpt0               ; the centre to the first point
         lbsr cwalk
-.a:     ldd FBUF+6              ; the points on
+.a:     ldd FBUF+6              ; the points on (the next piece from the last)
         beq .c
-        cmpd FT5+4
-        bls .2
-        ldd FT5+4
-.2:     pshs d
-        ldd FBUF+6
-        subd ,s
+        subd #1
         std FBUF+6
-        ldd WRK+4
-        addd ,s++
-        anda #0Fh
-        std WRK+4
+        ldd FBUF+2
+        addd #1
+        std FBUF+2
+        lbsr cangi
         lbsr cpt0
         bsr cwalk
         bra .a
-.c:     ldd WRK+4               ; (the next piece from here)
-        std FBUF+2
-        ldd GX                  ; back to the centre
+.c:     ldd GX                  ; back to the centre
         ldx GY
         bsr cwalk
         bsr cspan
@@ -1415,51 +1397,10 @@ f_point:
         lbra givd
 
         org auto
-; CIRCLE's centre (x, y) -> GX, GY rounded; WRK2 / WRK2+2: what rounding took
-; off, x 256, + 128 (F-BASIC works the ellipse out from the centre as given:
-; the letters on Fujitsu's demonstration tape are drawn at x 0.6 heights)
-getcf:  ldb #'('
-        lbsr synchr
-        ldx #WRK2
-        lbsr cfrac
-        std GX
-        ldb #','
-        lbsr synchr
-        ldx #WRK2+2
-        lbsr cfrac
-        std GY
-        ldb #')'
-        lbra synchr
-
-        org auto
-; An expression -> D rounded; (it - D) x 256 + 128 to X
-cfrac:  pshs x
-        lbsr frmnum
-        lda #4
-        lbsr fcvt
-        ldx #FT1
-        lbsr movmf
-        lbsr fcint
-        pshs d
-        lbsr givd
-        lda #4
-        lbsr fcvt
-        ldx #FT1
-        lbsr frsubx
-        lda FAC1
-        beq .z
-        adda #8
-        sta FAC1
-.z:     lbsr fcint
-        addd #128
-        std [2,s]
-        puls d,x,pc
-
-        org auto
-; A radius below 127: the radii (WRK, WRK+2) in 1/256 dots and the centre's
-; fractions used (WRK2+4 = 8); else whole dots (0). The step: 1/60 turn (68 /
-; 4096), and a part of a turn made a whole number of them, the end moved: as
-; F-BASIC draws them (the letters on Fujitsu's demonstration tape close only so)
+; A radius below 127: the radii (WRK, WRK+2) in 1/256 dots (WRK2+4 = 8); else
+; whole dots (0). FT5+2: the steps of 1/60 turn, a part of a turn made a whole
+; number of them ((span + 34) / 68, at least 1), the end moved: as F-BASIC draws
+; them (the letters on Fujitsu's demonstration tape close only so)
 cprep:  clr WRK2+4
         ldd WRK+6
         tsta
@@ -1475,28 +1416,48 @@ cprep:  clr WRK2+4
         std WRK+2
         lda #8
         sta WRK2+4
-.g:     ldd #68
-        std FT5+4
-        ldd FT5+2
+.g:     ldd FT5+2               ; the steps: end - start in 1/60 turns
         subd FT5
         anda #0Fh
         bne .p
         tstb
-        beq .r                  ; a whole turn
+        bne .p
+        ldb #60                 ; a whole turn
+        bra .n
 .p:     addd #34
         std TMP1
         ldd #68
         std TMP2
         lbsr udiv16
-        ldb TMP1+1
+        ldd TMP1
         bne .n
         incb
-.n:     lda #68
+.n:     std FT5+2
+        rts
+
+        org auto
+; Step B (0-60) -> the angle WRK+4: the start + B x 4096 / 60, rounded (B x 68 +
+; (B x 4 + 7) / 15), so the quarter turns come out whole
+cangi:  pshs b
+        lda #68
         mul
+        std WRK+4
+        puls b
+        lslb
+        lslb
+        addb #7
+        clra
+.d:     subb #15
+        bcs .s
+        inca
+        bra .d
+.s:     tfr a,b
+        clra
+        addd WRK+4
         addd FT5
         anda #0Fh
-        std FT5+2
-.r:     rts
+        std WRK+4
+        rts
 
         org auto
 ; B x X (X up to 256) -> D
@@ -1510,15 +1471,26 @@ cr88:   cmpx #256
         mul
         puls x,pc
 
-; D (from the centre, in WRK2+4's units) + the centre's fraction -> whole dots
-cfinx:  ldx #WRK2
-        bra cfin
-cfiny:  ldx #WRK2+2
-cfin:   tst WRK2+4
+; D (from the centre, in WRK2+4's units) -> whole dots, the fraction dropped
+; toward the centre (as F-BASIC: the centre rounded, then the dots from it cut
+; down, so an ellipse is never taller than its radii; the demonstration tape's
+; DEMO2 needs it: the O of its logo is painted from a dot under its inner
+; curve, and the car's wheel keeps its top line when the line above is erased)
+cfinx:
+cfiny:  tst WRK2+4
         beq .r
-        addd ,x
+        tsta
+        bpl .p
+        coma                    ; - (-D >> 8)
+        comb
+        addd #1
         tfr a,b
-        sex
+        clra
+        negb
+        sbca #0
+        rts
+.p:     tfr a,b
+        clra
 .r:     rts
 
 ; ---------------------------------------------------------------- sound

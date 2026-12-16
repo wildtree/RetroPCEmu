@@ -1871,21 +1871,48 @@ fn range_statements_take_line_numbers_above_32767() {
     assert!(t.contains("edit 50000\n50000 PRINT 3"), "{}", t);
 }
 
-/// CIRCLE works from the centre and the radii as given, fractions and all (the
-/// tape's letters are drawn at 0.6 heights: whole dots leave the S and the C
-/// split, PAINT fills a part), and goes round in 1/60 turns, an arc ending on a
-/// whole number of them (so the tape's 7 closes on its lines)
+/// CIRCLE rounds the centre, keeps the radii's fractions (the tape's letters are
+/// drawn at 0.6 heights: whole dots leave the S and the C split, PAINT fills a
+/// part) and cuts each dot's distance from the centre down to whole dots; it goes
+/// round in 1/60 turns, an arc ending on a whole number of them (so the tape's 7
+/// closes on its lines)
 #[test]
-fn circle_keeps_fractions_and_steps_in_sixtieths_of_a_turn() {
+fn circle_cuts_its_dots_toward_the_centre_and_steps_in_sixtieths_of_a_turn() {
     let mut m = basic();
-    // y 50.4, height 20 x 0.28 = 5.6: from 44.8 to 56 (whole dots: 45 to 55)
+    // y 50.4 -> 50, height 20 x 0.28 (72 / 256) = 5.6: 5 dots each way, 45 to 55
     let t = run_basic(&mut m, "cls:circle(100,50.4),20,7,.28\n", 2);
     assert!(!t.contains("Error"), "{}", t);
-    assert_eq!((dot(&mut m, 100, 44), dot(&mut m, 100, 45), dot(&mut m, 100, 56), dot(&mut m, 100, 57)), (0, 7, 7, 0));
+    assert_eq!((dot(&mut m, 100, 44), dot(&mut m, 100, 45), dot(&mut m, 100, 55), dot(&mut m, 100, 56)), (0, 7, 7, 0));
     // to 0.208 of a turn: 13 sixtieths, x 321 (0.208 itself would end at x 326)
     run_basic(&mut m, "cls:circle(300,50),100,7,.5,0,.208\n", 2);
     let lit = |m: &mut Machine, x0: u32, x1: u32| (x0..=x1).flat_map(|x| (95..=100).map(move |y| (x, y))).filter(|&(x, y)| dot(m, x, y) == 7).count();
     assert!(lit(&mut m, 321, 324) > 0 && lit(&mut m, 300, 319) == 0, "{} {}", lit(&mut m, 321, 324), lit(&mut m, 300, 319));
+}
+
+/// The demonstration tape's DEMO2: the O of its logo (XY 0.95) is painted from a
+/// dot under its inner curve's top, and the car's wheel (centre y 137.2, height
+/// 7.92) starts at y 130, so erasing to y 129 leaves its top line (else the PAINT
+/// in the wheel floods the screen)
+#[test]
+fn demo2s_o_is_painted_and_its_wheel_keeps_its_top() {
+    let mut m = basic();
+    let t = run_basic(
+        &mut m,
+        "new
+10 cls:xx=220:yy=20:a=.4495*.95
+20 circle(xx+19,yy+9*.95),22,,a,3,.7:line(xx+13,yy+18*.95)-(xx+27,yy+18*.95),pset
+30 circle(xx+21,yy+9*.95),22,,a,.8,.2:line(xx+27,yy)-(xx+13,yy),pset
+40 circle(xx+20,yy+7*.95),10,,a,.5,0:line(xx+10,yy+7*.95)-(xx+10,yy+11*.95),pset
+50 circle(xx+20,yy+11*.95),10,,a,0,.5:line(xx+30,yy+11*.95)-(xx+30,yy+7*.95),pset
+60 paint(xx+18,yy+2*.95)
+70 circle(503,137.2),18,7,1.1*.4
+run
+",
+        8,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    assert_eq!((dot(&mut m, 238, 22), dot(&mut m, 226, 28), dot(&mut m, 240, 28)), (7, 7, 0), "the O's ring painted, not its hole");
+    assert_eq!((dot(&mut m, 503, 129), dot(&mut m, 503, 130)), (0, 7), "the wheel's top");
 }
 
 /// The clock: FM-7-COMPAT's RP5C01 gives DATE$ and TIME$ at power on and keeps
