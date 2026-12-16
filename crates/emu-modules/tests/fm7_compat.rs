@@ -1372,7 +1372,12 @@ open \"i\",#1,\"DAT\":input #1,a,b$,c$:print a;b$;c$;eof(1):close
     let t = run_basic(&mut m, "cls
 load \"ASC\"
 ", 8);
-    assert!(t.contains("Skip :PROG\nFound:ASC\nReady"), "messages: {}", t);
+    assert!(t.contains("load \"ASC\"\n\nSearching\nSkip :PROG\nFound:ASC\nReady"), "messages: {}", t);
+    // from a program: nothing
+    m.media_command("tape", MediaCmd::Rewind).unwrap();
+    m.media_command("tape", MediaCmd::Play).unwrap();
+    let t = run_basic(&mut m, "cls\nnew\n10 load \"ASC\"\nrun\n", 8);
+    assert!(t.contains("run\nReady") && !t.contains("Searching") && !t.contains("Found"), "in a program: {}", t);
 }
 
 /// Machine code saved and loaded through the documented entries, as a game does:
@@ -2223,7 +2228,7 @@ fn load_shows_the_name_it_found_at_once() {
     m.media_command("tape", MediaCmd::Play).unwrap();
     // the header is in after about 2 s, the 8 blocks of the program take 15 more
     let t = run_basic(&mut m, "load\n", 4);
-    assert!(t.contains("load\nFound:LONG") && !t.ends_with("Ready"), "{}", t);
+    assert!(t.contains("load\n\nSearching\nFound:LONG") && !t.ends_with("Ready"), "{}", t);
     let t = run_basic(&mut m, "", 30);
     assert!(t.trim_end().ends_with("Found:LONG\nReady"), "{}", t);
     let t = run_basic(&mut m, "list 300\n", 2);

@@ -2516,12 +2516,20 @@ crblk:  lbsr crbyte
         ldb #53                 ; Device I/O Error
         lbra error
 
-; Find the header of FNAME (any file if FNLEN is 0) and open it for input
+; Find the header of FNAME (any file if FNLEN is 0) and open it for input. In direct
+; mode a line, "Searching", then "Skip :name" for each passed, "Found:name"; from a
+; program nothing.
 fsrch:  tst FILEMOD
         beq .s
         ldb #52
         lbra error
-.s:     lbsr motron
+.s:     bsr .dir
+        bne .m
+        lbsr crdo
+        ldx #.srm
+        ldb #9
+        bsr .out
+.m:     lbsr motron
 .l:     bsr crblk
         tsta
         bne .l
@@ -2560,15 +2568,21 @@ fsrch:  tst FILEMOD
 .sk:    ldx #.sm                ; "Skip :name", and on
         bsr .msg
         bra .l
-.msg:   ldb #6
+.msg:   bsr .dir
+        bne .r
+        ldb #6
         lbsr strout2
         ldx #CASBUF
         ldb #8
-        lbsr strout2
+.out:   lbsr strout2
         lbsr crdo
         lbra outfl              ; on the screen now, not when the file is in
+.dir:   ldd CURLIN              ; Z set in direct mode
+        cmpd #0FFFFh
+.r:     rts
 .fm:    fcc "Found:"
 .sm:    fcc "Skip :"
+.srm:   fcc "Searching"
 
 ; The next block of the file being read
 crnext: lbsr motron
