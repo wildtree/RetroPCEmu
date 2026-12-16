@@ -29,7 +29,7 @@ sttab:  fdb s_end, s_for, s_next, s_data, s_dim, s_read, let, s_go           ; 8
         fdb snerr, snerr, snerr, snerr, snerr, snerr, snerr, snerr          ; DC
         fdb snerr, snerr, snerr, snerr                                      ; E4
         fdb snerr, snerr, snerr, snerr, snerr, snerr                        ; E8
-        fdb fcerr, s_erase, lpopen, lpopen, s_sound, s_play                 ; EE
+        fdb s_chain, s_erase, lpopen, lpopen, s_sound, s_play               ; EE
 
 ; ---------------------------------------------------------------- simple ones
         org auto
@@ -137,10 +137,21 @@ s_error:
         lbeq fcerr
         lbra error
 
-; RANDOMIZE [n]
+; RANDOMIZE [n]: n beyond an integer (RANDOMIZE TIME, up to 86399) seeds from its
+; mantissa
 s_rndm: beq .t
-        lbsr frmint
-        std RNDSEED
+        lbsr frmnum
+        lda FAC1T
+        cmpa #2
+        beq .i
+        lda FAC1
+        cmpa #90h               ; |n| < 32768
+        blo .i
+        ldd FAC1+1
+        eorb FAC1+3
+        bra .s
+.i:     lbsr frcint
+.s:     std RNDSEED
         std RNDSEED+2
         lbra nxtstt
 .t:     ldd RNDSEED             ; no number: a new seed from the clock

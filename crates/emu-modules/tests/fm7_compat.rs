@@ -2232,6 +2232,26 @@ fn load_shows_the_name_it_found_at_once() {
 
 // ---------------------------------------------------------------- disk BASIC
 
+/// CHAIN (grammar manual p.25): ALL keeps the variables and arrays (a string from
+/// the old text too), a line starts it there, without ALL they are cleared, and
+/// MERGE joins an ascii file's lines after DELETE's go.
+#[test]
+fn chain_runs_another_program() {
+    let mut m = disk_basic();
+    let t = run_basic(&mut m, "new\n10 print \"A=\";a;b$;c(2);d%(1)\n20 print \"line 20\";a\nsave \"0:SUB\"\n", 3);
+    assert!(!t.contains("Error"), "{}", t);
+    let t = run_basic(&mut m, "new\n100 print \"m\";a;b$\nsave \"0:MRG\",a\n", 3);
+    assert!(!t.contains("Error"), "{}", t);
+    let t = run_basic(&mut m, "new\n10 a=123:b$=\"lit\":dim c(5):c(2)=7:d%(1)=-4\n20 chain \"0:SUB\",,all\ncls\nrun\n", 3);
+    assert!(t.contains("A= 123 lit 7 -4\nline 20 123\nReady"), "all: {}", t);
+    let t = run_basic(&mut m, "new\n10 a=5:chain \"0:SUB\",20\ncls\nrun\n", 3);
+    assert!(t.contains("line 20 0\nReady") && !t.contains("A="), "a line, no ALL: {}", t);
+    let t = run_basic(&mut m, "new\n10 a=9:b$=\"x\"+\"y\"\n20 chain merge \"0:MRG\",100,all,delete 10\ncls\nrun\n", 3);
+    assert!(t.contains("m 9 xy\nReady"), "merge: {}", t);
+    let t = run_basic(&mut m, "cls\nlist\n", 1);
+    assert!(t.contains("20 CHAIN") && t.contains("100 PRINT") && !t.contains("10 A=9"), "merged: {}", t);
+}
+
 /// The machine at the disk BASIC's "Ready", booted from the system disk
 /// fm7_system_disk() makes, the questions answered with RETURN.
 fn disk_basic() -> Machine {
@@ -2562,6 +2582,15 @@ fn small_free_memory_still_makes_arrays() {
     let mut m = basic();
     let t = run_basic(&mut m, "10 dim z%((fre(0)-420)/2)\n20 gosub 100:print \"ok\";fre(0):end\n100 for h=0 to 10:x(h)=h:y(h)=h:f(h)=1:next:return\nrun\n", 3);
     assert!(t.contains("ok") && !t.contains("Out of"), "{}", t);
+}
+
+/// RANDOMIZE takes a number beyond an integer (BLUE-DREAM's RPG: RANDOMIZE TIME),
+/// and the same seed gives the same numbers.
+#[test]
+fn randomize_takes_the_time() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "randomize time:randomize 86399:randomize -1e10:randomize 5:a=rnd(1):randomize 5:print a=rnd(1)\n", 2);
+    assert!(t.contains("-1\nReady") && !t.contains("Overflow"), "{}", t);
 }
 
 /// PLAY's M (the envelope's period, up to 65535) and S (its shape) are taken.

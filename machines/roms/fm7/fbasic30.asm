@@ -342,6 +342,8 @@ TK_GT   equ 0E5h
 TK_EQ   equ 0E6h
 TK_LT   equ 0E7h
 TK_WHILE equ 0BEh
+TK_DEL  equ 9Eh             ; DELETE
+TK_MERGE equ 0ACh
 TK_WEND equ 0BFh
 TK_LAST equ 0F3h            ; PLAY: the last statement token
 TK_FILES equ 0B0h

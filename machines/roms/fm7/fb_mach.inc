@@ -3346,9 +3346,13 @@ loadpg: clr CURFN
         clr AUTOF
         clr PROTECT
         tst FASCII
-        bne .asc
-        ldx TXTTAB
-        lbsr cgetb              ; FFh (FEh: protected, not read here)
+        beq .bin
+        bsr mergea
+        lbra fclos1
+.bin:   ldx TXTTAB
+; The binary lines of the open file to X on, then the link of 0 (CHAIN MERGE: the
+; end of the program)
+ldbin:  lbsr cgetb              ; FFh (FEh: protected, not read here)
         bcs .e
         cmpa #0FFh
         bne .bm
@@ -3373,8 +3377,6 @@ loadpg: clr CURFN
         lbsr fclos1
         ldb #51                 ; Bad File Mode
         lbra error
-.asc:   bsr mergea
-        lbra fclos1
 
 ; The ascii lines of the file into the program
 mergea: ldx #LBUF
@@ -3456,6 +3458,286 @@ runfile:
 .k:     lbsr loadpg
         lbsr clrvar
         lbra runprg
+
+        org auto
+; CHAIN [MERGE] "name"[, [line][, ALL][, DELETE range]] (grammar manual p.25): the
+; program is replaced (MERGE: the file's lines, ascii or binary, join it, after
+; DELETE's lines go) and run from the line (an expression) or its start. With ALL
+; the variables and arrays stay: the strings in the old text are copied to the
+; string space first and the DEF FNs go (they are in the text). Without ALL they
+; are cleared (no COMMON in V3.0). Without MERGE the files are closed and the DEF
+; types reset. The FOR / GOSUB frames go. While the program is loaded the
+; variables wait at the top, under TOPSTK, and the stack below them.
+CHF     equ TEMPST          ; +0 flags (1 MERGE, 2 ALL, 4 DELETE), +1 the line,
+                            ; +3 / +5 DELETE's range, +7 the variables' size,
+                            ; +9 the arrays' offset, +11 where they wait, +13 CC
+s_chain:
+        leas -7,s               ; the flags, the line, the range, as CHF
+        clr ,s
+        clr 1,s
+        clr 2,s
+        cmpa #TK_MERGE
+        bne .nm
+        inc ,s
+        lbsr chrget
+.nm:    lbsr getfnm
+        lbsr chrgot
+        cmpa #','
+        bne .go
+        lbsr chrget
+        beq .go
+        cmpa #','
+        beq .opt
+        lbsr frmadr
+        std 1,s
+.opt:   lbsr chrgot
+        cmpa #','
+        bne .go
+        lbsr chrget
+        cmpa #','
+        beq .opt
+        cmpa #TK_DEL
+        beq .del
+        ldx #.alw               ; ALL
+.al:    anda #0DFh
+        cmpa ,x+
+        lbne snerr
+        lbsr chrget
+        cmpx #.alw+3
+        blo .al
+        lda ,s
+        ora #2
+        sta ,s
+        bra .opt
+.del:   lbsr chrget
+        lbsr lrange
+        ldd WRK2
+        std 3,s
+        ldd WRK2+2
+        std 5,s
+        lda ,s
+        ora #4
+        sta ,s
+        bra .opt
+.alw:   fcc "ALL"
+.go:    lbsr endchk
+        ldx #CHF
+        ldb #7
+.cf:    lda ,s+
+        sta ,x+
+        decb
+        bne .cf
+        clra
+        clrb
+        std CHF+7
+        std CHF+9
+        lda CHF
+        bita #2
+        beq .nv
+        lbsr chstr
+        ldd ARYEND
+        subd VARTAB
+        std CHF+7
+        ldd ARYTAB
+        subd VARTAB
+        std CHF+9
+.nv:    ldd TOPSTK              ; the variables up (no stack: it is there)
+        subd CHF+7
+        std CHF+11
+        tfr cc,a
+        sta CHF+13
+        orcc #50h
+        ldx ARYEND
+        ldu TOPSTK
+        ldy CHF+7
+        beq .up
+.u:     lda ,-x
+        sta ,-u
+        leay -1,y
+        bne .u
+.up:    lds CHF+11
+        lda CHF+13
+        tfr a,cc
+        lda CHF
+        lsra
+        bcs .mrg
+        lbsr fclose
+        lbsr loadpg
+        bra .back
+.mrg:   ldd VARTAB
+        std ARYTAB
+        std ARYEND
+        lda CHF
+        bita #4
+        beq .md
+        ldd CHF+3               ; DELETE as the command
+        lbsr fndlin
+        pshs x
+        ldd CHF+5
+        lbsr fndlin
+        bcc .nf
+        ldx ,x
+.nf:    cmpx ,s
+        lbls fcerr
+        ldd VARTAB
+        pshs x
+        subd ,s++
+        puls u
+        lbsr bmove
+        lbsr relink
+.md:    lbsr chmrg
+.back:  orcc #50h               ; the variables down after the text
+        ldx CHF+11
+        ldu VARTAB
+        ldy CHF+7
+        beq .dn
+.d:     lda ,x+
+        sta ,u+
+        leay -1,y
+        bne .d
+.dn:    lds TOPSTK
+        lda CHF+13
+        tfr a,cc
+        ldd VARTAB
+        addd CHF+9
+        std ARYTAB
+        ldd VARTAB
+        addd CHF+7
+        std ARYEND
+        addd #STKBUF
+        lbcs omerr
+        cmpd TOPSTK
+        lbhi omerr
+        lda CHF+7               ; no variables: the strings go too
+        ora CHF+8
+        bne .ks
+        ldd MEMTOP
+        std FRETOP
+.ks:    lbsr trapof
+        lbsr vcclr
+        lda CHF
+        lsra
+        bcs .kt                 ; MERGE: the types stay
+        ldx #DEFTBL
+        lda #4
+.t:     sta ,x+
+        cmpx #DEFTBL+26
+        blo .t
+.kt:    clra
+        clrb
+        std ONERR
+        std OLDTXT
+        std DATLIN
+        sta INERR
+        ldd TXTTAB
+        subd #1
+        std DATPTR
+        ldx #TEMPST
+        stx TEMPPT
+        ldd CHF+1
+        beq .st
+        lbsr fndlin
+        lbcc ulerr
+        lbra golin
+.st:    lbra runprg
+
+        org auto
+; CHAIN MERGE's file: an ascii one's lines go in by number, a binary one's at the
+; end (Bad File Mode if it is not a BASIC program)
+chmrg:  clr CURFN
+        lda #1
+        lbsr fopen
+        lda FTYPE
+        bne .bad
+        tst FASCII
+        beq .bin
+        lbsr mergea
+        lbra fclos1
+.bin:   ldx VARTAB
+        leax -2,x
+        lbra ldbin
+.bad:   lbsr fclos1
+        ldb #51
+        lbra error
+
+        org auto
+; CHAIN ... ALL: the strings of the variables and arrays that are in the program
+; text copied to the string space; the DEF FNs dropped
+chstr:  ldx VARTAB
+.v:     cmpx ARYTAB
+        bhs .ar
+        lda ,x
+        ldb 1,x
+        pshs x                  ; the entry
+        leax 2,x
+        abx
+        cmpa #80h
+        bhs .fn
+        leas 2,s
+        cmpa #3
+        bne .n
+        bsr .cp
+.n:     lbsr vsize
+        abx
+        bra .v
+.fn:    leax 2,x                ; a DEF FN: the entry goes
+        tfr x,d
+        subd ,s                 ; its length
+        pshs d
+        ldd ARYTAB
+        subd ,s
+        std ARYTAB
+        ldd ARYEND
+        subd ,s++
+        std ARYEND
+        subd ,s                 ; what follows it
+        ldu ,s
+        lbsr bmove
+        puls x
+        bra .v
+.ar:    ldx ARYTAB
+.al:    cmpx ARYEND
+        bhs .r
+        lda ,x
+        ldb 1,x
+        pshs a
+        leax 2,x
+        abx
+        ldd ,x++
+        leau d,x                ; the next array
+        puls a
+        pshs u
+        cmpa #3
+        bne .an
+        ldb ,x+                 ; the elements
+        lslb
+        abx
+.ae:    cmpx ,s
+        bhs .an
+        bsr .cp
+        leax 3,x
+        bra .ae
+.an:    puls x
+        bra .al
+.r:     rts
+.cp:    pshs a,x                ; the descriptor at X
+        ldb ,x
+        beq .cr
+        ldd 1,x
+        cmpd TXTTAB
+        blo .cr
+        cmpd VARTAB
+        bhs .cr
+        ldb ,x
+        lbsr stralc             ; X: its place (B kept)
+        ldu 1,s
+        ldy 1,u
+        stx 1,u
+.c:     lda ,y+
+        sta ,x+
+        decb
+        bne .c
+.cr:    puls a,x,pc
 
         org auto
 ; LOADM ["name"][, offset][, R]
