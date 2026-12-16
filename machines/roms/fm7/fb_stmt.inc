@@ -2939,10 +2939,15 @@ s_intv: cmpa #TK_ON
         lbra trapct
 
 ; COM(n) ON | OFF | STOP (no RS-232C here: no interrupts come). COMMON (COM MON)
-; is skipped as DATA is: CHAIN reads it.
+; is skipped as DATA is: CHAIN reads it. MON must come right after COM: "COM MON"
+; is COM's (a Syntax Error).
 s_com:  cmpa #TK_MON
+        bne .c
+        ldx TP
+        ldb -1,x
+        cmpb #TK_COM
         lbeq s_data
-        ldb #5
+.c:     ldb #5
         lbsr trapn
         incb
         lbra trapct

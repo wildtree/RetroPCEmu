@@ -4236,9 +4236,11 @@ chcom:  ldx TXTTAB
         lbsr chrgot
         cmpa #TK_COM
         bne .sk
-        lbsr chrget
+        ldy TP                  ; MON right after it
+        lda 1,y
         cmpa #TK_MON
         bne .sk
+        lbsr chrget
         lbsr chcl
 .sk:    lbsr datskp
         ldx TP

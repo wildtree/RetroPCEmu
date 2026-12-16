@@ -2285,6 +2285,9 @@ fn common_names_what_chain_passes() {
     assert!(t.contains(" 1 s 5  7  0\nReady"), "common: {}", t);
     let t = run_basic(&mut m, "new\n10 common z()\n20 chain \"0:SUB\"\ncls\nrun\n", 3);
     assert!(t.contains("Illegal Function Call in 20"), "no array: {}", t);
+    // "COM MON" is COM's, not COMMON
+    let t = run_basic(&mut m, "new\n10 com mon a\ncls\nlist\nrun\n", 3);
+    assert!(t.contains("10 COM MON A\n") && t.contains("Syntax Error in 10"), "com mon: {}", t);
 }
 
 /// LOAD? ["name"] reads a tape file through and checks its blocks' sums (Device I/O
