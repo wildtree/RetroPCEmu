@@ -20,6 +20,13 @@ PBD     equ 0D0ECh              ;   the dots so far (low bits)
 PBJ     equ 0D0EDh              ;   bits left in the data byte
 PBFL    equ 0D0EEh              ;   what puts them in VRAM
 PBALN   equ 0D0F0h              ;   0: the lines are whole bytes (a data byte is a VRAM byte)
+PCX     equ PBA                 ; PAINT's cursor (see pcset)
+PCA     equ PBL
+PCM     equ PBS
+PCB     equ PBE
+PCS     equ PBNB0               ;   (and BMASK's colours for pcldx: a list on
+PCE     equ PBNL                ;   the stack, down from PCE to PCS)
+PCT     equ PBCV
 
         org auto
 ; ---------------------------------------------------------------- dots
@@ -452,6 +459,9 @@ paint:  lda SH_DAT+5
         lbsr bmask
         clr GFN
         lbsr setop
+        sts PCE                 ; BMASK's colours for pcldx
+        leas -24,s
+        lbsr pcols
         ldx #PSTK
         stx SOPTR               ; the seed stack
         ldu #SH_DAT
@@ -465,26 +475,17 @@ paint:  lda SH_DAT+5
         lbsr ppop
         lbsr inmask
         bcs .loop
-        ldd GX1                 ; the run to the left
-        std GX2
-.lf:    ldd GX1                 ; (GDX: its last dot to paint)
-        std GDX
-        beq .lfd
-        subd #1
-        lbsr fillx
-        bcc .lf
-.lfd:   ldd GDX                 ; and to the right
+        lbsr pcset              ; the run to the left
+        ldb #-1
+        lbsr pcrun
+        ldd PCX
         pshs d
-        ldd GX2
-        std GX1
-.rt:    ldd GX1
+        lbsr pcset              ; and to the right
+        ldb #1
+        lbsr pcrun
+        ldd PCX
         std GX2
-        cmpd #639
-        beq .rtd
-        addd #1
-        lbsr fillx
-        bcc .rt
-.rtd:   puls d
+        puls d
         std GX1
         lbsr hline
         ldd GY1                 ; seeds above and below
@@ -504,7 +505,8 @@ paint:  lda SH_DAT+5
         lbsr pscan
 .nx:    puls d
         bra .loop
-.done:  rts
+.done:  lds PCE
+        rts
 ; TMP+6 colours from X into BMASK (the colours already in it stay)
 bmask:  ldu #bit0
 .l:     ldb ,x+
@@ -517,9 +519,38 @@ bmask:  ldu #bit0
         rts
 
         org auto
-; carry clear if dot GX1, GY1 is to be painted (fillx: GX1 = D first); carry
-; set off the screen or (A not 0) if its colour is in BMASK
-fillx:  std GX1
+; BMASK's colours for pcldx, the paint colour first: down from PCE to PCS, for
+; each the planes blue, red, green to compare with (0FFh: on)
+pcols:  ldu PCE
+        ldb GCOL
+        bsr .tri
+        ldb #8
+.cl:    decb
+        bmi .cd
+        cmpb GCOL
+        beq .cl
+        ldx #bit0
+        lda b,x
+        anda BMASK
+        beq .cl
+        bsr .tri
+        bra .cl
+.tri:   lda #1
+.tl:    clr ,-u
+        pshs a
+        bitb ,s+
+        beq .t0
+        com ,u
+.t0:    lsla
+        cmpa #8
+        blo .tl
+        rts
+.cd:    stu PCS
+        rts
+
+        org auto
+; carry clear if dot GX1, GY1 is to be painted; carry set off the screen or (A
+; not 0) if its colour is in BMASK
 inmask: lbsr pixcol
         bcs .r
         ldu #bit0
@@ -530,35 +561,193 @@ inmask: lbsr pixcol
 .r:     rts
 
         org auto
+; PAINT's cursor: PCX a dot, PCA its blue byte, PCM its bit, PCB the dots of
+; its byte to be painted (colour not in BMASK).
+; pcset: to dot GX1 of line GY1, on the screen
+pcset:  ldx GX1
+        stx PCX
+        ldy GY1
+        lbsr gaddr
+        stb PCM
+        tfr u,x
+pcldx:  stx PCA                 ; (the cursor to byte X)
+        ldy PCE                 ; the dots of byte X in none of the colours
+        lda #0FFh
+.c:     sta PCB
+        beq .r                  ; (none left: the others need not be looked at)
+        cmpy PCS
+        beq .r
+        lda ,x                  ; those not in this one
+        eora ,-y
+        sta PCT
+        lda 4000h,x
+        eora ,-y
+        ora PCT
+        sta PCT
+        lda -8000h,x
+        eora ,-y
+        ora PCT
+        anda PCB
+        bra .c
+.r:     rts
+
+        org auto
+; the cursor a dot to the right (B = 1) or left (-1); carry set (not moved) at
+; the line's end
+pcmov:  tstb
+        bmi .lf
+        ldd PCX
+        cmpd #639
+        beq .off
+        addd #1
+        std PCX
+        lsr PCM
+        bne .ok
+        ldx PCA
+        leax 1,x
+        lda #80h
+        bra .ld
+.lf:    ldd PCX
+        beq .off
+        subd #1
+        std PCX
+        lsl PCM
+        bne .ok
+        ldx PCA
+        leax -1,x
+        lda #1
+.ld:    sta PCM
+        lbsr pcldx
+.ok:    andcc #0FEh
+        rts
+.off:   orcc #01h
+        rts
+
+        org auto
+; the cursor on in direction B (1, -1) to the last dot to be painted (a byte at
+; a time where all its dots are)
+pcrun:  pshs b
+.l:     ldb ,s
+        lbsr pcmov
+        bcs .r
+        lda PCM
+        anda PCB
+        beq .bk
+        lda PCB
+        inca
+        bne .l
+        lda PCM
+        ldb ,s
+        bmi .lf
+        cmpa #80h               ; on a byte's first dot: to its last
+        bne .l
+        ldd PCX
+        addd #7
+        std PCX
+        lda #1
+        bra .s
+.lf:    cmpa #1
+        bne .l
+        ldd PCX
+        subd #7
+        std PCX
+        lda #80h
+.s:     sta PCM
+        bra .l
+.bk:    ldb ,s
+        negb
+        lbsr pcmov
+.r:     puls b,pc
+
+        org auto
+; the cursor's dot (1: to be painted; pcw0: A) into GERR's low 3 bits
+pcwin:  lda PCM
+        anda PCB
+        beq pcw0
+        lda #1
+pcw0:   lsl GERR
+        ora GERR
+        anda #7
+        sta GERR
+        rts
+
+        org auto
 ; a seed at the start of every run to paint on line GY1 between GX1 and GX2,
 ; B: 1 on the line above, -1 below. As F-BASIC's (DEMO1's ball park on Fujitsu's
 ; machine: its 3rd base is painted, the outfield beyond it not), not on a dot
 ; whose neighbour to the left (above: to the right) is not to be painted while
 ; the other one is: through a gap of a dot at a slant, the paint goes only from
-; its run's left end down and its right end up.
-pscan:  sex
-        std GDY
+; its run's left end down and its right end up. GERR: the dots left of, at and
+; right of GDX (bits 2-0); GDY: for each GERR, a seed run there (bit GERR).
+pscan:  lda #8Ch
+        tstb
+        bpl .u
+        lda #0C4h
+.u:     sta GDY
         ldd GX1
         pshs d
         std GDX
+        lbsr pcset
         clr GERR
-.l:     ldd GDX
-        addd GDY
-        lbsr fillx
-        bcc .ok
+        clr GERR+1              ; (in a seed run)
+        ldb #-1
+        lbsr pcmov
+        bcs .a
+        lbsr pcwin
+        ldb #1
+        lbsr pcmov
+.a:     lbsr pcwin
+.l:     ldb #1
+        lbsr pcmov
+        bcs .e
+        lda PCM                 ; on a byte's first dot (GDX + 1) and GDX + 8
+        bpl .w                  ; still to go: its dots all the same, so are
+        ldd GX2                 ; the 8 from GDX
+        subd GDX
+        cmpd #8
+        blt .w
+        lda PCB
+        beq .z
+        inca
+        bne .w
+        lda GERR                ; all to be painted, in a seed run with the 2
+        anda #3                 ; dots before to be painted: no seeds
+        cmpa #3
+        bne .w
+        tst GERR+1
+        bne .sk
+        bra .w
+.z:     lda GERR                ; none, nor GDX: no seeds either
+        bita #1
+        bne .w
+        clr GERR
+        clr GERR+1
+.sk:    ldd PCX                 ; to the byte's last dot
+        addd #7
+        std PCX
+        lda #1
+        sta PCM
         ldd GDX
-        subd GDY
-        lbsr fillx
-        bcc .no
-.ok:    ldd GDX
-        lbsr fillx
-        bcs .no
-        tst GERR
+        addd #8
+        std GDX
+        bra .l
+.w:     lbsr pcwin
+        bra .t
+.e:     clra
+        lbsr pcw0
+.t:     ldx #bit0
+        ldb GERR
+        lda b,x
+        anda GDY
+        beq .no
+        tst GERR+1
         bne .nx
-        inc GERR
+        inc GERR+1
+        ldd GDX
+        std GX1
         lbsr ppush
         bra .nx
-.no:    clr GERR
+.no:    clr GERR+1
 .nx:    ldd GDX
         cmpd GX2
         beq .r

@@ -729,6 +729,24 @@ fn paint_fills_up_to_the_boundary() {
     assert_eq!(dot(&mut m, 61, 20), 0);
 }
 
+/// PAINT tests 8 dots at a time: the whole screen around a box takes seconds,
+/// not the 2 minutes it took a dot at a time (`send` waits 10 s)
+#[test]
+fn paint_fills_the_whole_screen_within_seconds() {
+    let mut m = ready();
+    line(&mut m, 2, 0, [100, 50, 200, 150], 1);
+    let mut c = vec![0, 0x18];
+    c.extend_from_slice(&w(5));
+    c.extend_from_slice(&w(5));
+    c.extend_from_slice(&[7, 1, 2]);
+    assert_eq!(send(&mut m, &c)[0], 0);
+    for (x, y) in [(0, 0), (639, 0), (0, 199), (639, 199), (99, 100), (201, 100), (150, 49), (150, 151)] {
+        assert_eq!(dot(&mut m, x, y), 7, "({}, {}) painted", x, y);
+    }
+    assert_eq!(dot(&mut m, 100, 100), 2);
+    assert_eq!(dot(&mut m, 150, 100), 0, "inside the box left alone");
+}
+
 #[test]
 fn symbol_and_point_and_ccolor() {
     let mut m = ready();
@@ -2005,6 +2023,32 @@ fn color_before_locate_keeps_the_graphics_under_the_old_cursor() {
     assert!(!t.contains("Error"), "{}", t);
     // the cursor was at column 0 of line 16 (dots 0-15, 128-135)
     assert!((0..16).all(|x| (128..136).all(|y| dot(&mut m, x, y) == 5)), "{}", t);
+}
+
+/// SCREEN waits for the text sent before it: drawn with the old planes (DEMO21's
+/// LOCK, printed on the blue plane just before SCREEN 2,3)
+#[test]
+fn screen_lets_the_text_before_it_finish_on_the_old_planes() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:screen 1,7:locate 38,7:color 7:print \"LOCK\":screen 7,7\n", 2);
+    let mut lit = 0;
+    for y in 56..64 {
+        for x in 304..336 {
+            let c = dot(&mut m, x, y);
+            assert!(c == 0 || c == 1, "dot ({}, {}) is {}: {}", x, y, c, t);
+            lit += (c == 1) as u32;
+        }
+    }
+    assert!(lit > 20, "{}", t);
+}
+
+/// POINT: -1 for a dot that is set (any colour), 0 for one that is not, and off the
+/// screen (the F-BASIC manual; DEMO21's last scene waits for the -1)
+#[test]
+fn point_is_minus_one_for_a_set_dot() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "cls:pset(320,100,7):pset(10,10,2):print point(320,100);point(321,100);point(10,10);point(700,0)\n", 2);
+    assert!(t.contains("-1  0 -1  0"), "{}", t);
 }
 
 /// The same with a character left in that cell (INOUE's map, printed as text and

@@ -300,6 +300,9 @@ s_screen:
 .p:     lbsr nxtarg
         lbsr nxtarg
 .go:    lbsr endchk
+        lbsr outfl              ; what was sent drawn first, with the old planes
+.w:     lda SUBCTL              ; (PRINT "LOCK":SCREEN 2,3 on DEMO21: the text
+        bmi .w                  ; went on to the new plane and moved with the plane)
         puls a
         sta SCRNMK
         sta 0FD37h
@@ -1315,8 +1318,10 @@ scal:   cmpx #256
 .r:     rts
 
         org auto
-; POINT(x, y): the dot's colour (-1 off the screen), read through the sub
-; system's TEST command (copies of the three planes' bytes to its shared RAM)
+; POINT(x, y): -1 if the dot is set (in any plane), else 0 (off the screen too),
+; as the F-BASIC manual has it, not the colour (DEMO21's last scene waits for a
+; -1 at the sight's centre). Read through the sub system's TEST command (copies
+; of the three planes' bytes to its shared RAM)
 f_point:
         ldb #'('
         lbsr synchr
@@ -1381,19 +1386,16 @@ f_point:
         lsra
         decb
         bra .b
-.c:     clrb
-        bita SUBBUF+72h         ; green, red, blue
-        beq .g
-        orb #4
-.g:     bita SUBBUF+71h
-        beq .r
-        orb #2
-.r:     bita SUBBUF+70h
-        beq .e
-        orb #1
-.e:     clra
-        lbra givd
-.off:   ldd #0FFFFh
+.c:     ldb SUBBUF+70h          ; blue, red, green
+        orb SUBBUF+71h
+        orb SUBBUF+72h
+        pshs a
+        andb ,s+
+        beq .v
+        ldb #0FFh
+        bra .v
+.off:   clrb
+.v:     sex
         lbra givd
 
         org auto
