@@ -29,19 +29,17 @@ setop:  lda GFN
         lbhi errfn
         ldx #PLOP
         lda #1
-.l:     clr TMP
-        ldb GFN
+.l:     ldb GFN
         cmpb #1
         bne .n1
         clrb                    ; PRESET: PSET with the background colour
         bita BCOL
         bra .z
-.n1:    bita GCOL
+.n1:    lslb
+        bita GCOL
 .z:     beq .n0
-        inc TMP
-.n0:    lslb
-        addb TMP
-        ldu #optab
+        incb
+.n0:    ldu #optab
         ldb b,u
         stb ,x+
         lsla
@@ -54,17 +52,13 @@ optab:  fcb 0,1, 0,1, 3,1, 0,3, 3,2, 2,2
 
         org auto
 errfn:  lda #40h
-        lbra cmderr
-        org auto
+        fcb 8Ch                 ; (CMPX #: over the next two bytes)
 err41:  lda #41h
-        lbra cmderr
-        org auto
+        fcb 8Ch
 err42:  lda #42h
-        lbra cmderr
-        org auto
+        fcb 8Ch
 err43:  lda #43h
-        lbra cmderr
-        org auto
+        fcb 8Ch
 err3f:  lda #3Fh
         lbra cmderr
 
@@ -98,17 +92,15 @@ apply:  decb                    ; (B lost)
         bne .r
         tfr a,b
         eorb ,x
-        stb ,x
-.r:     rts
+        bra .st
 .set:   tfr a,b
         orb ,x
-        stb ,x
-        rts
+        bra .st
 .clr:   tfr a,b
         comb
         andb ,x
-        stb ,x
-        rts
+.st:    stb ,x
+.r:     rts
 
 ; The colour of dot GX1, GY1 in A; carry set off the screen.
         org auto
@@ -272,41 +264,37 @@ drawln: ldx #GX1
 
         org auto
 ; GX1 <= GX2, GY1 <= GY2
-norm:   ldd GX1
-        cmpd GX2
-        ble .y
-        ldx GX2
-        std GX2
-        stx GX1
-.y:     ldd GY1
-        cmpd GY2
+norm:   ldx #GX1
+        bsr .one
+        ldx #GY1
+.one:   ldd ,x
+        cmpd 4,x
         ble .r
-        ldx GY2
-        std GY2
-        stx GY1
+        ldy 4,x
+        std 4,x
+        sty ,x
 .r:     rts
 
 ; CL, F at SH_DAT, SH_DAT+1 (F up to A); then the four words from X into GX1..GY2
         org auto
-colfn:  pshs a
-        lda SH_DAT
+colfn:  ldx #SH_DAT
+colfnx: pshs a                  ; CL, F at X, X+1 (F up to A)
+        lda ,x
         anda #7
         sta GCOL
-        lda SH_DAT+1
+        lda 1,x
         cmpa ,s+
         lbhi errfn
         sta GFN
         lbra setop
         org auto
 corners:
-        ldd ,x
-        std GX1
-        ldd 2,x
-        std GY1
-        ldd 4,x
-        std GX2
-        ldd 6,x
-        std GY2
+        ldy #GX1                ; (X ends past them; D and Y lost)
+        ldb #8
+.l:     lda ,x+
+        sta ,y+
+        decb
+        bne .l
         rts
 
         org auto
@@ -375,23 +363,16 @@ chain:  lda SH_DAT+1
         lda #4
         lbsr colfn
         lda SH_DAT+2
-        cmpa #2
-        lblo err41
-        cmpa #30
-        lbhi err41
+        lbsr chk
+        fcb 2,30,41h
         deca
         sta TMP+6
         ldu #SH_DAT+3
-        ldd ,u
-        std GX1
-        ldd 2,u
-        std GY1
-        ldx #plot
+        bsr ldxy
         lda ,s
-        bita #40h
-        beq .p
-        ldx #plot1
-.p:     stx PLOTV
+        lsla
+        lsla                    ; bit 6 to carry: the first dot left out
+        bsr psel
 .l:     leau 4,u
         ldd ,u
         std GX2
@@ -400,54 +381,66 @@ chain:  lda SH_DAT+1
         pshs u
         lbsr drawln
         puls u
-        ldx #plot
-        tst ,s
-        bpl .q
-        ldx #plot1
-.q:     stx PLOTV
+        lda ,s
+        lsla                    ; bit 7 to carry
+        bsr psel
         dec TMP+6
         bne .l
         puls b,pc
 
 ; A line's first dot left out: the rest are plotted
-plot1:  ldx #plot
-        stx PLOTV
+plot1:  andcc #0FEh
+        bra psel
+; PLOTV = plot, or plot1 if carry
+psel:   ldx #plot
+        bcc .s
+        ldx #plot1
+.s:     stx PLOTV
+        rts
+; GX1, GY1 from the two words at U
+ldxy:   ldd ,u
+        std GX1
+        ldd 2,u
+        std GY1
         rts
 
         org auto
 ; POINT 17: +3 N (1-20), +4 N x (X, Y, CL, F)
 point:  lda SH_DAT
-        lbeq err41
-        cmpa #20
-        lbhi err41
+        bsr chk
+        fcb 1,20,41h
         sta TMP+6
         ldu #SH_DAT+1
-.l:     ldd ,u
-        std GX1
-        ldd 2,u
-        std GY1
-        lda 4,u
-        anda #7
-        sta GCOL
-        lda 5,u
-        sta GFN
+.l:     lbsr ldxy
         pshs u
-        lbsr setop
+        leax 4,u
+        lda #5
+        lbsr colfnx
         lbsr plot
         puls u
         leau 6,u
         dec TMP+6
         bne .l
         rts
+; A between the two bytes after the call, else error the third (X lost)
+chk:    ldx ,s
+        cmpa ,x
+        blo .err
+        cmpa 1,x
+        bhi .err
+        leax 3,x
+        stx ,s
+        rts
+.err:   lda 2,x
+        lbra cmderr
 
         org auto
 ; ---------------------------------------------------------------- PAINT
 ; PAINT 18: +3 X, +5 Y, +7 paint colour, +8 NC (1-8), +9 the boundary colours.
 ; The paint colour and the screen's edge are boundaries too.
 paint:  lda SH_DAT+5
-        lbeq err43
-        cmpa #8
-        lbhi err43
+        lbsr chk
+        fcb 1,8,43h
         sta TMP+6
         lda SH_DAT+4
         anda #7
@@ -456,21 +449,13 @@ paint:  lda SH_DAT+5
         lda a,u
         sta BMASK
         ldx #SH_DAT+6
-.b:     ldb ,x+
-        andb #7
-        lda b,u
-        ora BMASK
-        sta BMASK
-        dec TMP+6
-        bne .b
+        lbsr bmask
         clr GFN
         lbsr setop
         ldx #PSTK
         stx SOPTR               ; the seed stack
-        ldd SH_DAT
-        std GX1
-        ldd SH_DAT+2
-        std GY1
+        ldu #SH_DAT
+        lbsr ldxy
         lbsr ppush
 .loop:  tst ABORT
         bne .done
@@ -478,7 +463,7 @@ paint:  lda SH_DAT+5
         cmpx #PSTK
         beq .done
         lbsr ppop
-        lbsr fillable
+        lbsr inmask
         bcs .loop
         ldd GX1                 ; the run to the left
         std GX2
@@ -520,12 +505,22 @@ paint:  lda SH_DAT+5
 .nx:    puls d
         bra .loop
 .done:  rts
+; TMP+6 colours from X into BMASK (the colours already in it stay)
+bmask:  ldu #bit0
+.l:     ldb ,x+
+        andb #7
+        lda b,u
+        ora BMASK
+        sta BMASK
+        dec TMP+6
+        bne .l
+        rts
 
         org auto
-; carry clear if dot GX1, GY1 is to be painted (fillx: GX1 = D first)
+; carry clear if dot GX1, GY1 is to be painted (fillx: GX1 = D first); carry
+; set off the screen or (A not 0) if its colour is in BMASK
 fillx:  std GX1
-fillable:
-        lbsr pixcol
+inmask: lbsr pixcol
         bcs .r
         ldu #bit0
         lda a,u
@@ -601,9 +596,8 @@ ppop:   ldx SOPTR
 symbol: lda #5
         lbsr colfn
         lda SH_DAT+9
-        lbeq err42
-        cmpa #80
-        lbhi err42
+        lbsr chk
+        fcb 1,80,42h
         lda SH_DAT+3
         lbeq bad45
         lda SH_DAT+4
@@ -612,15 +606,14 @@ symbol: lda #5
         cmpa #3
         lbhi bad45
         clr TMP+6               ; the character
-        ldd #0
+        clra
+        clrb
         std GERR                ; where it starts along the text
 .ch:    ldx #SH_DAT+10
         ldb TMP+6
-        ldb b,x
-        lda #8
-        mul
-        addd #FONT
-        std GSY
+        lda b,x
+        lbsr cfadr
+        stx GSY
         clr TMP+5               ; font line
 .row:   ldx GSY
         ldb TMP+5
@@ -683,37 +676,26 @@ sblock: clr TMP+1
         rts
 
         org auto
-; u, v (GX2, GY2) turned by the angle and moved to X, Y: GX1, GY1
+; u, v (GX2, GY2, turned in place) by the angle and moved to X, Y: GX1, GY1
 srot:   lda SH_DAT+2
-        beq .a0
-        deca
-        beq .a1
-        deca
-        beq .a2
-        ldd SH_DAT+5            ; 270: x = X - v, y = Y + u
-        subd GY2
-        std GX1
-        ldd SH_DAT+7
-        addd GX2
-        bra .set
-.a2:    ldd SH_DAT+5            ; 180: x = X - u, y = Y - v
-        subd GX2
-        std GX1
-        ldd SH_DAT+7
-        subd GY2
-        bra .set
-.a1:    ldd SH_DAT+5            ; 90: x = X + v, y = Y - u
-        addd GY2
-        std GX1
-        ldd SH_DAT+7
-        subd GX2
-        bra .set
-.a0:    ldd SH_DAT+5            ; x = X + u, y = Y + v
+        beq .base
+        pshs a
+.loop:  ldd GX2                 ; (u, v) -> (v, -u), angle times
+        ldx GY2
+        stx GX2
+        coma
+        comb
+        addd #1
+        std GY2
+        dec ,s
+        bne .loop
+        leas 1,s
+.base:  ldd SH_DAT+5
         addd GX2
         std GX1
         ldd SH_DAT+7
         addd GY2
-.set:   std GY1
+        std GY1
         rts
 
         org auto
@@ -798,15 +780,13 @@ cline:  lda SH_DAT
         clr GY2
         lbra drawln
 ; a column word, then a line word, within the screen
-.chk:   ldd ,x++
+.chk:   ldy #NCOL               ; (NLIN follows NCOL)
+        bsr .one
+        bra .one
+.one:   ldd ,x++
         tsta
         bne .bad
-        cmpb NCOL
-        bhs .bad
-        ldd ,x++
-        tsta
-        bne .bad
-        cmpb NLIN
+        cmpb ,y+
         bhs .bad
         rts
 .bad:   lda #3Dh
@@ -850,6 +830,9 @@ gbox:   lbsr corners
         clr XLV
         clr EDMOD
         rts
+; the box at SH_DAT, checked
+boxsh:  ldx #SH_DAT
+        bra gbox
 
         org auto
 ; the box's next dot; GERR set past the end
@@ -874,38 +857,29 @@ gnext:  ldd GX1
 ; GGBLK1 1B: +3 box, +B N (1-8), +C the colours; returns +1 S', +3 B, +4 the
 ; dots (1: one of the colours), a bit each from bit 7, line after line
 ggblk1: lda SH_DAT+8
-        lbeq err43
-        cmpa #8
-        lbhi err43
+        lbsr chk
+        fcb 1,8,43h
         sta TMP+6
         clr BMASK
         ldx #SH_DAT+9
-        ldu #bit0
-.c:     ldb ,x+
-        andb #7
-        lda b,u
-        ora BMASK
-        sta BMASK
-        dec TMP+6
-        bne .c
-        ldx #SH_DAT
-        lbsr gbox
+        lbsr bmask
+        lbsr boxsh
         ldx #gg1n
-ggsend: stx XFFN
-        ldx #SH_DAT+1
-        ldb #124
-        lbra sendout
+        lbra gcsend
         org auto
 gg1n:   tst GERR
         lbne ggend
-        clr TMP+6
+        ldu #inmask
+        bra gather
+; a byte of the box's dots through routine U (A: 0, or not 0 if the dot
+; counts); carry clear, or ggpad's padding past the box's end
+gather: clr TMP+6
         lda #8
         sta TMP+5
-.b:     lbsr pixcol
-        ldu #bit0
-        lda a,u
-        anda BMASK
-        adda #0FFh              ; carry: one of the colours
+.b:     pshs u
+        jsr ,u
+        puls u
+        adda #0FFh              ; carry: the dot counts
         rol TMP+6
         lbsr gnext
         dec TMP+5
@@ -925,10 +899,9 @@ ggend:  orcc #01h               ; nothing more
 ; GGBLK2 1D: +3 box; returns +1 S', +3 B, +4 the blue dots, then the red, then the
 ; green (each plane from a new byte)
         org auto
-ggblk2: ldx #SH_DAT
-        lbsr gbox
+ggblk2: lbsr boxsh
         ldx #gg2n
-        lbra ggsend
+        lbra gcsend
         org auto
 gg2n:   tst GERR
         beq .go
@@ -937,20 +910,12 @@ gg2n:   tst GERR
         lbhs ggend
         inc XST
         lbsr restart
-.go:    clr TMP+6
-        lda #8
-        sta TMP+5
-.b:     lbsr paddr
+.go:    ldu #gg2dot
+        lbra gather
+gg2dot: lbsr paddr
         lbsr plane
         anda ,x
-        adda #0FFh              ; carry: the dot is set
-        rol TMP+6
-        lbsr gnext
-        dec TMP+5
-        lbeq ggok
-        tst GERR
-        beq .b
-        lbra ggpad
+        rts
 
         org auto
 ; X to plane XST
@@ -1057,16 +1022,10 @@ pbput:  ldb PBD
 
         org auto
 ; PGBLK1 1C: +1 S', +3 box, +B CL, +C F, +D B, +E the dots (1: drawn)
-pgblk1: lda SH_DAT+8
-        anda #7
-        sta GCOL
-        lda SH_DAT+9
-        cmpa #5
-        lbhi errfn
-        sta GFN
-        lbsr setop
-        ldx #SH_DAT
-        lbsr gbox
+pgblk1: ldx #SH_DAT+8
+        lda #5
+        lbsr colfnx
+        lbsr boxsh
         lda #2                  ; one pass (as the last plane of PGBLK2)
         sta XST
         ldx #pbf1
@@ -1090,8 +1049,7 @@ pgblk2: lda SH_DAT+9
         cmpa #1
         lbeq errfn
         sta GFN
-        ldx #SH_DAT
-        lbsr gbox
+        lbsr boxsh
         ldx #pbf2
         lbra pggo
 ; A byte of PUT BLOCK's dots
@@ -1157,9 +1115,8 @@ pb2op:  fcb 1,0, 3,3, 1,3, 3,0, 2,3, 0,1
 ; ---------------------------------------------------------------- CCOLOR
 ; CCOLOR 1A: +3 X1, +5 Y1, +7 X2, +9 Y2, +B N (1-8), +C N x (old colour, new colour)
 ccolor: lda SH_DAT+8
-        lbeq err43
-        cmpa #8
-        lbhi err43
+        lbsr chk
+        fcb 1,8,43h
         ldx #SH_DAT
         lbsr corners
         lbsr norm
@@ -1250,9 +1207,8 @@ ccbyte: sta XST+4
 ; the cursor keys (SHIFT: 20 dots; 1-9, 0: the step) and takes a point with
 ; RETURN. Returns +3 N x (X, Y).
 gcurs:  lda SH_DAT+1
-        lbeq err41
-        cmpa #10
-        lbhi err41
+        lbsr chk
+        fcb 1,10,41h
         sta TMP+6
         lda SH_DAT
         anda #7
@@ -1357,13 +1313,12 @@ gcdraw: pshs b
         subd #3
         std GX1
         lda #7
-.h:     pshs a
-        lbsr plot
+        sta TMP
+.h:     lbsr plot
         ldd GX1
         addd #1
         std GX1
-        puls a
-        deca
+        dec TMP
         bne .h
         ldd GSX
         std GX1
@@ -1371,15 +1326,14 @@ gcdraw: pshs b
         subd #3
         std GY1
         lda #7
-.v:     pshs a
-        ldd GY1
+        sta TMP
+.v:     ldd GY1
         cmpd GSY
         beq .skip
         lbsr plot
 .skip:  ldd GY1
         addd #1
         std GY1
-        puls a
-        deca
+        dec TMP
         bne .v
         puls b,pc

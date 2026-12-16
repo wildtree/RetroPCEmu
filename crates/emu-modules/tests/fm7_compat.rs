@@ -2452,6 +2452,18 @@ fn exec_ec05_returns_to_basic() {
     assert!(t.contains("back\nReady"), "{}", t);
 }
 
+/// PLAY's M (the envelope's period, up to 65535) and S (its shape) are taken.
+#[test]
+fn play_takes_the_envelope() {
+    let mut m = basic();
+    let t = run_basic(&mut m, "play \"m1000s0o6l32c\":play \"m25000s0o6l4aa\":play \"s8v15c\":print \"back\"\n", 4);
+    assert!(t.contains("back\nReady") && !t.contains("Illegal"), "{}", t);
+    let t = run_basic(&mut m, "play \"m0c\"\n", 1);
+    assert!(t.contains("Illegal function call") || t.contains("Illegal Function Call"), "{}", t);
+    let t = run_basic(&mut m, "play \"s16c\"\n", 1);
+    assert!(t.contains("Illegal function call") || t.contains("Illegal Function Call"), "{}", t);
+}
+
 /// EC05h as the analysis manual's 2-3-7: the timer's IRQ masked (EC1Bh, after
 /// EC14h turned it on), F and I let in, A, B, X, Y and U kept.
 #[test]

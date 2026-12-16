@@ -44,27 +44,16 @@ keyget: pshs cc,a,x
 
         org auto
 ; ---------------------------------------------------------------- timer (NMI)
-timer:  ldx #T1
-        inc 3,x                 ; the clock
-        lda 3,x
-        cmpa #50
-        blo .al
-        clr 3,x
-        inc 2,x
-        lda 2,x
-        cmpa #60
-        blo .al
-        clr 2,x
-        inc 1,x
-        lda 1,x
-        cmpa #60
-        blo .al
-        clr 1,x
-        inc ,x
+timer:  ldx #T1+3
+        ldu #limtab
+.l:     inc ,x                  ; the clock
         lda ,x
-        cmpa #24
+        cmpa ,u+
         blo .al
         clr ,x
+        leax -1,x
+        cmpx #T1-1
+        bne .l
         lda TC                  ; midnight
         bita #08h
         beq .al
@@ -114,6 +103,7 @@ attn:   ora SH_STAT
         sta SH_STAT
         lda ATTN
 attnr:  rts
+limtab: fcb 50,60,60,24         ; 20ms, seconds, minutes, hours
 
         org auto
 ; ---------------------------------------------------------------- commands
@@ -143,18 +133,15 @@ inkey:  lda SH_DAT
 
 ; PF key A (1-10) -> U = its string's entry
         org auto
-pfent:  tsta
-        beq .bad
-        cmpa #10
-        bhi .bad
+pfent:  lbsr chk
+        fcb 1,10,44h
         deca
         ldb #16
         mul
         addd #PFTBL
         tfr d,u
+        ldx #SH_DAT+2
         rts
-.bad:   lda #44h
-        lbra cmderr
 
 ; DEFPF 2A: +3 the key (1-10), +4 N (0-15), +5 the string
         org auto
@@ -164,14 +151,8 @@ defpf:  lda SH_DAT
         cmpb #15
         lbhi err42
         stb ,u+
-        ldx #SH_DAT+2
-.l:     tstb
-        beq .sh
-        lda ,x+
-        sta ,u+
-        decb
-        bra .l
-.sh:    lbra pfshow
+        lbsr memcpy
+        lbra pfshow
 
 ; GETPF 2B: +3 the key; returns +3 the key, +4 N, +5 the string
         org auto
@@ -179,14 +160,8 @@ getpf:  lda SH_DAT
         lbsr pfent
         ldb ,u+
         stb SH_DAT+1
-        ldx #SH_DAT+2
-.l:     tstb
-        beq .r
-        lda ,u+
-        sta ,x+
-        decb
-        bra .l
-.r:     rts
+        exg x,u
+        lbra memcpy
 
 ; INTCTL 2C: +3 bit 1 PF10, bit 0 PF9, +4 bits 7-0 PF8-PF1: these keys interrupt
         org auto
@@ -212,13 +187,12 @@ setime: inc TACC
         sta TMP+1
 .blk:   lsr TMP
         bcc .skip
-        ldd ,x
-        std ,u
-        ldd 2,x
-        std 2,u
+        ldb #4
+        lbsr memcpy
+        bra .next
 .skip:  leax 4,x
         leau 4,u
-        dec TMP+1
+.next:  dec TMP+1
         bne .blk
         clr TACC
         rts
@@ -229,10 +203,7 @@ getime: inc TACC
         ldx #TC
         ldu #SH_DAT+1
         ldb #17
-.l:     lda ,x+
-        sta ,u+
-        decb
-        bne .l
+        lbsr memcpy
         clr TACC
         rts
 
@@ -268,25 +239,23 @@ test:   ldu #SH_DAT+8
         pshs u
         jsr ,x
         puls u
-        lda #0D0h
-        tfr a,dp
+        lbsr dpd0
         bra .l
 .r:     rts
 
 ; CONT 64: the rest of the last command's data. Output: +1 S', +3 N, +4 the data.
 ; Input: returns +1 S', +3 N, +4 the data.
         org auto
-cont:   lda XFDIR
+cont:   ldx #SH_DAT+1
+        lda XFDIR
         cmpa #1
         beq .out
         cmpa #2
         beq .in
         lda #45h
         lbra cmderr
-.out:   ldx #SH_DAT+1
-        ldb SH_DAT
+.out:   ldb SH_DAT
         ldu XFFN
         lbra eachgo
-.in:    ldx #SH_DAT+1
-        ldb #123
+.in:    ldb #123
         lbra sendout

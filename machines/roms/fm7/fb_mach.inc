@@ -1614,7 +1614,8 @@ plyini: bsr psgini
 
 ; PLAY [a][, [b][, c]]: the MML strings on the PSG's three channels together.
 ; A channel (12 bytes at FBUF): +0 the next character, +2 how many are left,
-; +3 octave, +4 length, +5 volume, +6 ticks left, +9 playing, +10 the string.
+; +3 octave, +4 length, +5 volume, +6 ticks left, +8 the envelope's shape + 1 (S;
+; 0: V's volume), +9 playing, +10 the string.
 ; A tick is 1/48 of a quarter note.
 PTEMPO  equ WRK             ; ticks' delay count (2)
 s_play: ldu #FBUF
@@ -1642,6 +1643,7 @@ s_play: ldu #FBUF
         sta 5,u
         clr 6,u
         clr 7,u
+        clr 8,u                 ; no envelope
         lda #1
         sta 9,u
         lbsr chrgot
@@ -1759,12 +1761,13 @@ mmlnx:  lbsr mmlch
         lbsr ptempo
         bra mmlnx
 .v:     cmpa #'V'
-        bne .up
+        lbne .ms
         lbsr mmlnum
         lbcs fcerr
         cmpb #15
         lbhi fcerr
         stb 5,u
+        clr 8,u                 ; the fixed volume again
         bra mmlnx
 .up:    cmpa #'>'
         bne .dn
@@ -1832,13 +1835,42 @@ mmlnx:  lbsr mmlch
         ldb TMP3
         lbsr psgset
         lbsr mmllen
-        ldb 5,u
+        ldb 8,u                 ; S: the envelope starts again with the note
+        beq .fix
+        decb
+        lda #13
+        lbsr psgset
+        ldb #10h                ; the volume follows the envelope
+        bra .vol
+.fix:   ldb 5,u
 .vol:   lda TMP5
         adda #8
         lbra psgset
 .end:   clr 9,u
         clrb
         bra .vol
+.ms:    cmpa #'M'               ; M1-65535: the envelope's period
+        bne .s
+        lbsr mmlnum
+        lbcs fcerr
+        cmpd #0
+        lbeq fcerr
+        pshs a
+        lda #11
+        lbsr psgset
+        puls b
+        inca
+        lbsr psgset
+        lbra mmlnx
+.s:     cmpa #'S'               ; S0-15: the envelope's shape
+        lbne .up
+        lbsr mmlnum
+        lbcs fcerr
+        cmpb #15
+        lbhi fcerr
+        incb
+        stb 8,u
+        lbra mmlnx
 .ntab:  fcb 9, 11, 0, 2, 4, 5, 7        ; A B C D E F G
 .ptab:  fdb 2348, 2217, 2092, 1975, 1864, 1759, 1661, 1567, 1479, 1396, 1318, 1244
 
@@ -1862,26 +1894,38 @@ mmlbk:  ldx ,u
         inc 2,u
         rts
 
-; A number in channel U's string -> B (carry set if there is none)
+; A number in channel U's string -> D (up to 65535; carry set if there is none)
 mmlnum: clr CNT1
+        clra
         clrb
 .l:     tst 2,u
         beq .e
         ldx ,u
-        lda ,x
-        suba #'0'
-        blo .e
-        cmpa #9
-        bhi .e
+        pshs d                  ; the number so far
+        ldb ,x
+        subb #'0'
+        blo .e2
+        cmpb #9
+        bhi .e2
         leax 1,x
         stx ,u
         dec 2,u
-        pshs a
-        lda #10
-        mul
-        addb ,s+
         inc CNT1
+        clra
+        pshs d                  ; the digit
+        ldd 2,s                 ; the number x 10, + the digit
+        lslb
+        rola
+        std 2,s
+        lslb
+        rola
+        lslb
+        rola
+        addd 2,s
+        addd ,s++
+        leas 2,s
         bra .l
+.e2:    puls d
 .e:     tst CNT1
         beq .no
         andcc #0FEh

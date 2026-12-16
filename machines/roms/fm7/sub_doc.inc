@@ -383,10 +383,11 @@ cbadr:  lda CY
         rts
         org auto
 csr:    lbsr edfwd              ; past the area's end: its top
-        lbcc csret
+        bcc .r
         clr CX
         lda AREAT
         lbra csl1
+.r:     rts
         org auto
 csl:    lbsr edback             ; before its start: its end
         bcc csret
@@ -403,29 +404,30 @@ getena: tfr y,d
         subd GTTOPA
         lbcs gnr
 geten:  pshs d,x
-        ldx #0
-.d:     cmpd #80
-        blo .e
+        ldx #-1
+.d:     leax 1,x
         subd #80
-        leax 1,x
-        bra .d
-.e:     stb CX
+        bhs .d
+        addd #80
+        stb CX
         tfr x,d
         addb AREAT
         stb CY
         puls d,x,pc
         org auto
-cshom0: lbsr getena
-        lbsr curadr
-        tst CBSZ,x
-        lbmi gnr
+cshom0: bsr fldpre
         lbra ed_nfield
-        org auto
-getbhm: lbsr getena
+getbhm: bsr fldpre
+        lbra ed_pfield
+; the cursor to attribute address Y, unless a field starts there: then
+; straight back to the caller
+fldpre: lbsr getena
         lbsr curadr
         tst CBSZ,x
-        lbmi gnr
-        lbra ed_pfield
+        bmi .r
+        rts
+.r:     leas 2,s
+        rts
         org auto
 gnr:    rts
 
@@ -450,20 +452,22 @@ indchr: pshs d,x
         org auto
 ; ---------------------------------------------------------------- checks and addresses
 caxcr:  cmpa NCOL
-        lbhs cclr
+        bhs .no
         cmpb LASTR
-        lbhi cclr
-cset:   orcc #01h
+        bhi .no
+        orcc #01h
         rts
-        org auto
-cclr:   andcc #0FEh
+.no:    andcc #0FEh
         rts
         org auto
 gaxcr:  cmpx #640
-        lbhs cclr
+        bhs .no
         cmpy #200
-        lbhs cclr
-        lbra cset
+        bhs .no
+        orcc #01h
+        rts
+.no:    andcc #0FEh
+        rts
         org auto
 gaxchk: lbsr gaxcr
         lbcc err41
@@ -563,10 +567,9 @@ ersara: pshs d,y,u
         org auto
 ersv:   lsra
         pshs a,x,u
-        lda #0
-        bcc .z
-        lda #0FFh
-.z:     lbsr ersara
+        lda #0                  ; carry to 00h / 0FFh (LDA keeps the carry)
+        sbca #0
+        lbsr ersara
         puls a,x,u
         leax 4000h,x
         leau 4000h,u

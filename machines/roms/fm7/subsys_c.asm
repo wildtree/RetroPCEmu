@@ -176,8 +176,7 @@ HBYTV   equ 0D073h          ; hline: the routine for each byte (A its dots, X th
         org auto
 reset:  orcc #50h
         lds #STACK
-        lda #0D0h
-        tfr a,dp
+        lbsr dpd0
         ldx #0D000h             ; work area, PF keys, key buffer
 .clr:   clr ,x+
         cmpx #0D380h
@@ -217,7 +216,7 @@ cmdtab: fdb badcmd,  init,    erase,   put,     get,     getc,    gcblk1,  pcblk
         org 0EDE3h              ; CUROFF: the cursor is not shown
         jmp curdis
         org 0E50Bh              ; BITEXT: bits 3-0 of A each doubled into B
-        lsra                    ; (A is shifted right 4)
+bitext: lsra                    ; (A is shifted right 4)
         rorb
         asrb
         lsra
@@ -264,8 +263,7 @@ keyin:  bra .get
         org auto
 ; CUROFF (EDE3h): the cursor goes and stays off (CNSCTL's cursor bit cleared)
 curdis: pshs cc,a,dp
-        lda #0D0h
-        tfr a,dp
+        lbsr dpd0
         lda CFLG
         anda #0FEh
         sta CFLG
@@ -275,8 +273,7 @@ curdis: pshs cc,a,dp
 ; ---------------------------------------------------------------- command loop
         org auto
 mainlp: lds #STACK
-        lda #0D0h
-        tfr a,dp
+        bsr dpd0
         clr ABORT
         clr SH_CMD
         lda SH_ERR
@@ -297,6 +294,10 @@ mainlp: lds #STACK
         lda SH_CMD
         lbsr docmd
         bra mainlp
+; DP = the work area's page (A = 0D0h)
+dpd0:   lda #0D0h
+        tfr a,dp
+        rts
 
 ; A = command
         org auto
@@ -342,8 +343,7 @@ idle:   tst CURSR
 ; ---------------------------------------------------------------- interrupts
         org auto
 ; NMI every 20ms: the cursor blink and the timer.
-nmi:    lda #0D0h
-        tfr a,dp
+nmi:    lbsr dpd0
         inc BLINK
         tst TACC
         bne .r
@@ -353,8 +353,7 @@ nmi:    lda #0D0h
         org auto
 ; FIRQ: a key (the main CPU lets the sub CPU have the keyboard).
 firq:   pshs d,x,u,dp
-        lda #0D0h
-        tfr a,dp
+        lbsr dpd0
         lda KEYH
         ldb KEYL
         tsta
@@ -374,13 +373,17 @@ firq:   pshs d,x,u,dp
 .pf:    decb                    ; 0-9
         cmpb #10
         bhs .out
-        ldx #pfbit
-        lda b,x
+        ldx #bit0
         cmpb #8
         bhs .hi
+        lda b,x
         anda PFIL
         bra .chk
-.hi:    anda PFIH
+.hi:    pshs b
+        subb #8
+        lda b,x
+        puls b
+        anda PFIH
 .chk:   beq .str
         incb                    ; interrupt: STATUS bits 3-0 = the key's number
         lda SH_STAT
@@ -398,9 +401,6 @@ firq:   pshs d,x,u,dp
         ldu #keypush
         lbsr eachb
         bra .out
-
-        org auto
-pfbit:  fcb 01h,02h,04h,08h,10h,20h,40h,80h,01h,02h
 
         org auto
 ; IRQ: CANCEL from the main CPU stops GET and GRAPHIC CURSOR.
