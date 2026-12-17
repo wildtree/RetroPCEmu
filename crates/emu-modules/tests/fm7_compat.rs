@@ -2295,6 +2295,21 @@ fn common_names_what_chain_passes() {
     assert!(t.contains("10 COM MON A\n") && t.contains("Syntax Error in 10"), "com mon: {}", t);
 }
 
+/// The line input at D807h reads a line of file DEVNUM (BFh) into LBUF when that is
+/// set, the carry set at the file's end (the K Compiler reads its source so).
+#[test]
+fn line_input_d807_reads_the_file_in_devnum() {
+    let mut m = disk_basic();
+    let prog = "new\n10 for i=0 to 16:read a:poke &h3000+i,a:next\n\
+        20 data &hc6,1,&hf7,0,&hbf,&hbd,&hd8,7,&h1f,&ha8,&hb7,&h30,&hf0,&h7f,0,&hbf,&h39\n\
+        30 open \"o\",#1,\"0:T\":print #1,\"AB\":print #1,\"CD\":close\n\
+        40 open \"i\",#1,\"0:T\"\n\
+        50 for j=1 to 3:poke &h43d,0:exec &h3000:print peek(&h30f0) and 1;peek(&h43d);peek(&h43e);peek(&h43f):next:close\n\
+        cls\nrun\n";
+    let t = run_basic(&mut m, prog, 5);
+    assert!(t.contains(" 0  65  66  0\n 0  67  68  0\n 1  0  68  0\nReady"), "{}", t);
+}
+
 /// LOAD? ["name"] reads a tape file through and checks its blocks' sums (Device I/O
 /// Error), keeping nothing; no name: the first file. "?" stays "?" after LOAD.
 #[test]

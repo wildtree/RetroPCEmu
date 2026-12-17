@@ -1951,8 +1951,21 @@ lpopen: ldb #60                 ; D9A7h: Device Unavailable
 lpout1:                         ; D617h
 lpcrlf: rts                     ; D64Ah
 
-; Line input (D807h, D7F7h): the screen editor's line into LBUF
-linin1:
+; Line input (D807h, D7F7h): the screen editor's line into LBUF. D807h with
+; DEVNUM (1-16) set reads a line of that file instead (as LINE INPUT #, 0 at the
+; end, X = LBUF), the carry set at the file's end (programs such as the K
+; Compiler read their source through it)
+linin1: ldb DEVNUM
+        beq linin2
+        lbsr fseli
+        clr INPDEV
+        clr INPERR
+        lbsr fpeek
+        bcs .r
+        lbsr rdline
+        ldx #LBUF
+        andcc #0FEh
+.r:     rts
 linin2: clrb
         lbra getln
 
