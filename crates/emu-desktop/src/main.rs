@@ -1,6 +1,6 @@
 //! Desktop frontend (Windows / Linux / macOS): winit window, softbuffer blit, cpal audio.
 //!
-//! usage: emu <machine> [--fd0 disk.d88] [--fd1 disk.d88] [--set name=value]...
+//! usage: emu <machine> [--fd0 disk.d88] [--fd1 disk.d88] [--protect fdd0] [--set name=value]...
 //!        emu <machine.toml> --headless --seconds 5 --png shot.png [--type "text\n"]
 //!
 //!        emu <machine.toml> --scale smooth|sharp|integer  [--backend x11|wayland] (Linux)
@@ -42,6 +42,8 @@ struct Args {
     record: Vec<String>,
     signals: Vec<String>,
     saves: Vec<(String, PathBuf)>,
+    /// --protect slot: write-protect what went into the slot
+    protects: Vec<String>,
     /// --hold Key@start:end (seconds): hold a host key over a time window
     holds: Vec<(String, f64, f64)>,
     /// --pad state@start:end: gamepad 0 state (PAD_* bits) over a time window
@@ -66,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
         record: vec![],
         signals: vec![],
         saves: vec![],
+        protects: vec![],
         holds: vec![],
         pads: vec![],
     };
@@ -113,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
                 a.disks.push((k.to_string(), f.into()));
             }
             "--record" => a.record.push(val("--record")?),
+            "--protect" => a.protects.push(val("--protect")?),
             "--signals" => a.signals.push(val("--signals")?),
             "--save" => {
                 let v = val("--save")?;
@@ -147,7 +151,16 @@ pub(crate) fn load_machine(path: &Path) -> Result<Machine, String> {
 fn insert_disk(m: &mut Machine, slot: &str, path: &Path) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))?;
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    m.insert_media(slot, data, &name)
+    m.insert_media(slot, data, &name)?;
+    if read_only(path) {
+        m.protect_all_images(slot)?;
+    }
+    Ok(())
+}
+
+/// A file that cannot be written: media from it go in write-protected.
+pub(crate) fn read_only(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
 }
 
 /// Map an ASCII character to host key codes (JIS layout) for --type.
@@ -434,6 +447,11 @@ fn main() {
                 eprintln!("{}", e);
             }
         }
+        for slot in &a.protects {
+            if let Err(e) = m.protect_all_images(slot) {
+                eprintln!("{}: {}", slot, e);
+            }
+        }
         for slot in &a.record {
             if let Err(e) = m.media_command(slot, emu_core::MediaCmd::Record) {
                 eprintln!("{}: {}", slot, e);
@@ -446,7 +464,10 @@ fn main() {
         return;
     }
     let path = if a.machine.to_string_lossy().starts_with(paths::BUILTIN) { a.machine.clone() } else { a.machine.canonicalize().unwrap_or(a.machine.clone()) };
-    let g = gui::Gui::new(m, path, a.disks.clone(), a.scale.as_deref().and_then(gui::Scale::parse));
+    let mut g = gui::Gui::new(m, path, a.disks.clone(), a.scale.as_deref().and_then(gui::Scale::parse));
+    for slot in &a.protects {
+        g.write_protect(slot);
+    }
     if let Err(e) = gui::run(g, a.backend.as_deref()) {
         eprintln!("cannot open a window: {}", e);
         std::process::exit(1);

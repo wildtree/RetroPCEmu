@@ -24,7 +24,12 @@ pub struct Track {
 #[derive(Clone, Debug)]
 pub struct Disk {
     pub name: String,
+    /// The drive's write-protect tab: writes and formats are refused. It starts as
+    /// the D88 header says (or off), and the user may turn it either way.
     pub write_protect: bool,
+    /// The D88 header's write-protect byte (1Ah) as read: written back as it was,
+    /// so turning the tab off for a session does not unprotect the file for good.
+    pub protect_byte: u8,
     pub media: u8,
     pub tracks: Vec<Track>,
     pub dirty: bool,
@@ -43,7 +48,7 @@ fn rd32(b: &[u8], o: usize) -> usize {
 
 impl Disk {
     pub fn blank(media: u8) -> Disk {
-        Disk { name: String::new(), write_protect: false, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false, header: vec![] }
+        Disk { name: String::new(), write_protect: false, protect_byte: 0, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false, header: vec![] }
     }
 
     /// A disk of 80 tracks per side kept at 2t (a 1DD disk: media byte 10h, as
@@ -70,6 +75,7 @@ impl Disk {
             let name = String::from_utf8_lossy(&img[..name_end]).to_string();
             let mut disk = Disk::blank(img[0x1B]);
             disk.name = name;
+            disk.protect_byte = img[0x1A];
             disk.write_protect = img[0x1A] & 0x10 != 0;
             // the first track offset tells us how big the track table really is
             let mut ntracks = MAX_TRACKS;
@@ -209,7 +215,7 @@ impl Disk {
         let mut out = vec![0u8; 0x20 + MAX_TRACKS * 4];
         let nb = self.name.as_bytes();
         out[..nb.len().min(16)].copy_from_slice(&nb[..nb.len().min(16)]);
-        out[0x1A] = if self.write_protect { 0x10 } else { 0 };
+        out[0x1A] = self.protect_byte;
         out[0x1B] = self.media;
         for (t, track) in self.tracks.iter().enumerate() {
             if track.sectors.is_empty() {
@@ -235,5 +241,47 @@ impl Disk {
         let size = out.len() as u32;
         out[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-sector D88 (track 0, R = 1, 256 bytes of 5Ah) with the given 1Ah byte.
+    fn d88(protect: u8) -> Vec<u8> {
+        let mut d = Disk::blank(0x00);
+        d.protect_byte = protect;
+        d.tracks[0].sectors.push(Sector { c: 0, h: 0, r: 1, n: 1, density: 0, deleted: false, status: 0, data: vec![0x5A; 256] });
+        d.to_d88()
+    }
+
+    #[test]
+    fn the_header_flag_is_the_initial_write_protect() {
+        let on = Disk::parse_d88(&d88(0x10)).unwrap();
+        assert!(on[0].write_protect, "1Ah = 10h: protected");
+        let off = Disk::parse_d88(&d88(0x00)).unwrap();
+        assert!(!off[0].write_protect, "1Ah = 00h: writable");
+        // raw dumps and FDI images have no flag: they start writable
+        let raw = Disk::load(&vec![0xE5; 327_680]).unwrap();
+        assert!(!raw[0].write_protect);
+    }
+
+    /// The tab is the session's: the file keeps its own flag when saved.
+    #[test]
+    fn turning_the_tab_keeps_the_header_flag() {
+        let mut d = Disk::parse_d88(&d88(0x10)).unwrap().remove(0);
+        d.write_protect = false;
+        assert_eq!(d.to_d88()[0x1A], 0x10);
+        let mut d = Disk::parse_d88(&d88(0x00)).unwrap().remove(0);
+        d.write_protect = true;
+        assert_eq!(d.to_d88()[0x1A], 0x00);
+        // in a file of several disks, each keeps its own
+        let mut two = d88(0x10);
+        two.extend(d88(0x00));
+        let disks = Disk::parse_d88(&two).unwrap();
+        assert_eq!(disks.iter().map(|d| d.write_protect).collect::<Vec<_>>(), [true, false]);
+        let out: Vec<u8> = disks.iter().flat_map(|d| d.to_d88()).collect();
+        assert_eq!(out, two);
     }
 }

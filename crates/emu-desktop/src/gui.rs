@@ -694,6 +694,13 @@ impl Gui {
         g
     }
 
+    /// Write-protect what is in the slot, every image of it (`--protect`).
+    pub fn write_protect(&mut self, slot: &str) {
+        if let Err(e) = self.m.protect_all_images(slot) {
+            self.notify(format!("{}: {}", slot, e));
+        }
+    }
+
     /// Capture the host mouse for the machine, or let it go.
     fn set_mouse_grab(&mut self, on: bool, window: &winit::window::Window) {
         if on == self.mouse_grab {
@@ -874,7 +881,9 @@ impl Gui {
                         self.media_paths.insert(slot.to_string(), path.to_path_buf());
                         let kind = self.m.media_slots().into_iter().find(|s| s.name == slot).map(|s| kind_key(s.info.kind)).unwrap_or("other");
                         self.settings.machine(&self.machine_path).add_recent(kind, path);
-                        self.notify(format!("{} ← {}", slot, name));
+                        // a read-only file goes in write-protected: what is written could not be kept
+                        let locked = crate::read_only(path) && self.m.protect_all_images(slot).is_ok();
+                        self.notify(format!("{} ← {}{}", slot, name, if locked { t(" (読み取り専用: 書き込み禁止)", " (read-only: write-protected)") } else { "" }));
                     }
                     Err(e) => self.notify(format!("{}: {}", name, e)),
                 }
@@ -913,6 +922,12 @@ impl Gui {
     fn write_back(&mut self, slot: &str) -> bool {
         let Some(st) = self.m.media_status(slot) else { return true };
         if !st.loaded || !st.modified {
+            return true;
+        }
+        // a write-protected disk is not written to its file (what it held before
+        // the tab went on was saved then); in a file of several disks the others
+        // may have changed, and the protected one's bytes are the same anyway
+        if st.write_protected && st.images.len() <= 1 {
             return true;
         }
         let Some(path) = self.write_back_path(slot) else {
@@ -1173,6 +1188,12 @@ impl Gui {
                 None => self.notify(t("保存する内容がありません", "Nothing to save")),
             },
             Action::Media(slot, cmd) => {
+                // changes made before the tab goes on are saved first: a protected
+                // disk is not written back afterwards
+                if cmd == MediaCmd::WriteProtect(true) && !self.write_back(&slot) {
+                    self.notify(t("変更が保存されていません。「名前を付けて保存」してから書き込み禁止にしてください", "Unsaved changes: use Save As before write-protecting"));
+                    return;
+                }
                 if let Err(e) = self.m.media_command(&slot, cmd) {
                     self.notify(e);
                 }
@@ -1654,7 +1675,7 @@ impl Gui {
                             }
                             None => {
                                 ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
-                                ui.label(if st.loaded { self.shown_name(slot, st) } else { slot_label(&slots, slot) });
+                                ui.label(if st.loaded { format!("{}{}", if st.write_protected { "🔒" } else { "" }, self.shown_name(slot, st)) } else { slot_label(&slots, slot) });
                             }
                         }
                     }
@@ -1979,7 +2000,7 @@ impl Gui {
                 }
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
-                    let what = if st.loaded { format!("{}{}", st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
+                    let what = if st.loaded { format!("{}{}{}", if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
                     if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
@@ -1993,7 +2014,11 @@ impl Gui {
                 };
                 let st = status.iter().find(|x| x.0 == *name).map(|x| x.1.clone()).unwrap_or_default();
                 title(ui, &slot_label(slots, name));
-                ui.label(if st.loaded { format!("{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }) } else { t("(空)", "(empty)").to_string() });
+                ui.label(if st.loaded {
+                    format!("{}{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }, if st.write_protected { t(" (書き込み禁止)", " (write-protected)") } else { "" })
+                } else {
+                    t("(空)", "(empty)").to_string()
+                });
                 let s = name.clone();
                 if item(ui, "📂", t("開く…", "Open…")).clicked() {
                     acts.push(Action::InsertDialog(s.clone()));

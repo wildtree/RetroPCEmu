@@ -1865,7 +1865,7 @@ impl WebApp {
                             }
                             None => {
                                 ui.colored_label(if lit { egui::Color32::from_rgb(255, 80, 60) } else { egui::Color32::from_gray(70) }, "●");
-                                ui.label(if st.loaded { st.name.clone() } else { slot_label(&slots, slot) });
+                                ui.label(if st.loaded { format!("{}{}", if st.write_protected { "🔒" } else { "" }, st.name) } else { slot_label(&slots, slot) });
                             }
                         }
                     }
@@ -2366,7 +2366,7 @@ impl WebApp {
                 }
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
-                    let what = if st.loaded { format!("{}{}", st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
+                    let what = if st.loaded { format!("{}{}{}", if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
                     if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
@@ -2380,7 +2380,11 @@ impl WebApp {
                 };
                 let st = status.iter().find(|x| x.0 == *name).map(|x| x.1.clone()).unwrap_or_default();
                 title(ui, &slot_label(slots, name));
-                ui.label(if st.loaded { format!("{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }) } else { t("(空)", "(empty)").to_string() });
+                ui.label(if st.loaded {
+                    format!("{}{}{}", st.name, if st.modified { t(" (変更あり)", " (modified)") } else { "" }, if st.write_protected { t(" (書き込み禁止)", " (write-protected)") } else { "" })
+                } else {
+                    t("(空)", "(empty)").to_string()
+                });
                 let s = name.clone();
                 let folder = server_folder(sl.info.kind);
                 let stored = self.library.iter().filter(|n| sl.info.extensions.contains(&ext_of(n)) && self.stored_ok(folder, n)).count();

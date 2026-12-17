@@ -61,6 +61,8 @@ pub struct MediaStatus {
     pub current_image: usize,
     /// Contents changed since loading (should be written back).
     pub modified: bool,
+    /// The write-protect tab of the current image (a floppy's, a Quick Disk's, the
+    /// erase-protect tab of a tape).
     pub write_protected: bool,
     /// Increments on every access (drive LED).
     pub activity: u64,
@@ -76,6 +78,8 @@ pub enum MediaCmd {
     Record,
     /// Choose an image inside a multi-image file.
     SelectImage(usize),
+    /// Set or clear the current image's write-protect tab; the controller then
+    /// reports it to the software and refuses writes and formats.
     WriteProtect(bool),
     /// Insert a blank (unformatted) medium.
     NewBlank,

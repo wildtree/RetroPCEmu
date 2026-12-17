@@ -375,6 +375,24 @@ impl Machine {
         r
     }
 
+    /// Write-protect every image of what is in the slot (one opened from a
+    /// read-only file): `MediaCmd::WriteProtect` sets the current image's tab only,
+    /// each disk of a multi-disk D88 having its own.
+    pub fn protect_all_images(&mut self, slot: &str) -> Result<(), String> {
+        let st = self.media_status(slot).ok_or_else(|| format!("no media slot '{}'", slot))?;
+        if !st.loaded {
+            return Ok(());
+        }
+        if st.images.len() <= 1 {
+            return self.media_command(slot, MediaCmd::WriteProtect(true));
+        }
+        for i in 0..st.images.len() {
+            self.media_command(slot, MediaCmd::SelectImage(i))?;
+            self.media_command(slot, MediaCmd::WriteProtect(true))?;
+        }
+        self.media_command(slot, MediaCmd::SelectImage(st.current_image))
+    }
+
     pub fn media_name(&self, slot: &str) -> Option<String> {
         self.media_status(slot).filter(|m| m.loaded).map(|m| m.name)
     }

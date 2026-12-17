@@ -389,6 +389,9 @@ impl Server {
                         let data = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
                         let fname = Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                         self.machine()?.insert_media(slot, data, &fname)?;
+                        if read_only(path) {
+                            self.machine()?.protect_all_images(slot)?;
+                        }
                     }
                 }
                 let info = self.info()?;
@@ -548,7 +551,8 @@ impl Server {
                         let mut s = String::new();
                         for sl in m.media_slots() {
                             let st = m.media_status(&sl.name).unwrap_or_default();
-                            s += &format!("{} ({}): {}\n", sl.name, sl.info.label, if st.loaded { st.name } else { "empty".into() });
+                            let what = if st.loaded { format!("{}{}", st.name, media_flags(&st)) } else { "empty".into() };
+                            s += &format!("{} ({}): {}\n", sl.name, sl.info.label, what);
                         }
                         s
                     }
@@ -557,7 +561,12 @@ impl Server {
                         let data = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
                         let fname = Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                         m.insert_media(slot()?, data, &fname)?;
-                        format!("inserted {} into {}", fname, slot()?)
+                        // a read-only file goes in write-protected; protect = true/false decides it
+                        let protect = a.get("protect").and_then(|v| v.as_bool()).unwrap_or_else(|| read_only(path));
+                        if protect {
+                            m.protect_all_images(slot()?)?;
+                        }
+                        format!("inserted {} into {}{}", fname, slot()?, if protect { " (write-protected)" } else { "" })
                     }
                     "eject" => {
                         let data = m.eject_media(slot()?);
@@ -591,7 +600,27 @@ impl Server {
                         m.media_command(slot()?, MediaCmd::SelectImage(i))?;
                         format!("image {} of {}", i, slot()?)
                     }
-                    _ => return Err("action: list, insert, eject, save, play, stop, rewind, record, blank, select".into()),
+                    "protect" | "unprotect" => {
+                        m.media_command(slot()?, MediaCmd::WriteProtect(action == "protect"))?;
+                        let st = m.media_status(slot()?).unwrap_or_default();
+                        if !st.loaded {
+                            return Err(format!("{}: no media", slot()?));
+                        }
+                        format!("{}: {}", slot()?, if st.write_protected { "write-protected" } else { "writable" })
+                    }
+                    "status" => {
+                        let st = m.media_status(slot()?).ok_or_else(|| format!("no media slot '{}'", slot().unwrap_or_default()))?;
+                        if st.loaded {
+                            let mut s = format!("{}: {}{}", slot()?, st.name, media_flags(&st));
+                            if st.images.len() > 1 {
+                                s += &format!("; image {} of {}", st.current_image, st.images.join(", "));
+                            }
+                            s
+                        } else {
+                            format!("{}: empty", slot()?)
+                        }
+                    }
+                    _ => return Err("action: list, status, insert, eject, save, play, stop, rewind, record, blank, select, protect, unprotect".into()),
                 };
                 Ok(vec![text(msg)])
             }
@@ -917,6 +946,27 @@ impl Server {
     }
 }
 
+/// A file that cannot be written: media from it go in write-protected.
+fn read_only(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
+/// " [protected, modified]" and the like, for a slot's line.
+fn media_flags(st: &emu_core::MediaStatus) -> String {
+    let mut f = vec![];
+    if st.write_protected {
+        f.push("protected");
+    }
+    if st.modified {
+        f.push("modified");
+    }
+    if f.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", f.join(", "))
+    }
+}
+
 fn hexdump(addr: u32, bytes: &[u8]) -> String {
     let mut s = String::new();
     for (i, chunk) in bytes.chunks(16).enumerate() {
@@ -1097,8 +1147,8 @@ fn tools() -> Value {
                   "action": { "type": "string", "enum": ["tap", "down", "up"] }, "hold_ms": { "type": "integer", "description": "tap: held this long (default 80)" }, "screenshot": shot }), &["keys"]),
         t("pad", "Set a gamepad's buttons (up, down, left, right, a, b, b0-b7); with hold_ms they are released after that time.",
           json!({ "pad": { "type": "integer" }, "buttons": { "type": "array", "items": { "type": "string" } }, "hold_ms": { "type": "integer" }, "screenshot": shot }), &["buttons"]),
-        t("media", "Media slots: list, insert (path), eject (path: save there), save (path), play / stop / rewind / record (tapes), blank (a blank medium), select (image number in a multi-image file).",
-          json!({ "action": { "type": "string" }, "slot": { "type": "string" }, "path": { "type": "string" }, "image": { "type": "integer" } }), &["action"]),
+        t("media", "Media slots: list, status, insert (path; a read-only file goes in write-protected unless protect = false), eject (path: save there), save (path), play / stop / rewind / record (tapes), blank (a blank medium), select (image number in a multi-image file), protect / unprotect (the current image's write-protect tab: the controller reports it and refuses writes; list and status show [protected]).",
+          json!({ "action": { "type": "string" }, "slot": { "type": "string" }, "path": { "type": "string" }, "image": { "type": "integer" }, "protect": { "type": "boolean", "description": "insert: write-protect it (default: when the file is read-only)" } }), &["action"]),
         t("set_switch", "Change a switch (info lists them); switches that are read at power on reset the machine unless reset = false.",
           json!({ "name": { "type": "string" }, "value": { "type": "integer" }, "reset": { "type": "boolean" } }), &["name", "value"]),
         t("read_memory", "Hex dump of a memory space (default: the first). Without side_effects it peeks (no device reacts).",
