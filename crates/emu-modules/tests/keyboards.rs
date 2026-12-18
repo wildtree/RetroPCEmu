@@ -34,6 +34,16 @@ fn merge(into: &mut toml::Table, from: toml::Table) {
     }
 }
 
+/// Only the PC-8801's CAPS is a plain switch that makes the letters capitals; a
+/// `caps_lock` on another machine would change what scripts type there.
+#[test]
+fn only_the_pc8801_has_a_caps_lock_switch() {
+    for (file, _) in builtin_machines() {
+        let switch = definition(file)["device"].as_array().unwrap().iter().filter_map(|d| d.get("keymap")?.as_str()).any(|k| table(k).contains_key("caps_lock"));
+        assert_eq!(switch, file.starts_with("pc8801"), "{}", file);
+    }
+}
+
 #[test]
 fn every_key_is_in_the_keymap() {
     let mut checked = 0;

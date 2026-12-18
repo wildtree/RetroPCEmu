@@ -1,6 +1,10 @@
 # PC-8801 keyboard matrix: host key (W3C KeyboardEvent.code) -> [row, bit]
 # or a list of positions pressed together. Laid out for a Japanese 106/109 keyboard.
 
+# CAPS is a switch that locks down: letters are capitals while its position is
+# closed. Text typed by a script (the MCP server's type_text) sets it per letter.
+caps_lock = "CapsLock"
+
 [keys]
 # row 0-1: ten-key
 Numpad0 = [0, 0]

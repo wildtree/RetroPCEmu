@@ -86,6 +86,13 @@ pub trait Device {
         false
     }
 
+    /// Text typed by a script: make the letter keys give capitals (`Some(true)`) or
+    /// small letters (`Some(false)`) whatever the CAPS key is doing, or give CAPS back
+    /// to its key (None). Return false if this keyboard has no lock to do it with.
+    fn letter_case(&mut self, _upper: Option<bool>, _ctx: &mut Ctx) -> bool {
+        false
+    }
+
     /// Host gamepad `pad` now has `state` (bits: [`crate::host::PAD_UP`] ...).
     /// Return true if consumed.
     fn pad_event(&mut self, _pad: u32, _state: u32, _ctx: &mut Ctx) -> bool {

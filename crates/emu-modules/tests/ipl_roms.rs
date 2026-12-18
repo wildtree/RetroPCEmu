@@ -25,6 +25,25 @@ fn machine() -> Machine {
     emu_core::build("pc8801fh_ipl.toml", &fs, &emu_modules::registry()).expect("machine builds")
 }
 
+/// `caps_lock`: a script sets the CAPS switch (row 0Ah bit 7, active low) for the
+/// letters it types and gives it back to the key afterwards.
+#[test]
+fn letter_case_sets_the_caps_switch_and_gives_it_back() {
+    let mut m = machine();
+    let caps = |m: &mut Machine| m.io_read("main_io", 0x0A).unwrap() & 0x80 == 0;
+    let key = emu_core::key_code("CapsLock").unwrap();
+    for held in [false, true] {
+        m.key_event(key, held);
+        assert_eq!(caps(&mut m), held);
+        for upper in [true, false] {
+            assert!(m.letter_case(Some(upper)));
+            assert_eq!(caps(&mut m), upper, "CAPS key held: {}", held);
+        }
+        assert!(m.letter_case(None));
+        assert_eq!(caps(&mut m), held, "CAPS is the key's again");
+    }
+}
+
 /// Contents of a sector on the test disk: different for every byte of every sector.
 fn pattern(track: usize, sector: usize, i: usize) -> u8 {
     (track * 17 + sector * 3 + i) as u8

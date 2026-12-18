@@ -160,6 +160,9 @@ impl Device for Periodic {
 /// "KeyName" or "Shift+KeyName", naming keys of `[keys]`. While such a character's
 /// host key is held, SHIFT (the positions of `ShiftLeft`) is forced on or off as
 /// the entry says, whatever the host's shift keys are doing.
+/// Optional `caps_lock = "KeyName"` (before the tables): that key is a switch, and
+/// letters are capitals while its positions are closed. Text typed by a script sets
+/// them for each letter (`Device::letter_case`).
 pub struct MatrixKeyboard {
     rows: usize,
     active_low: bool,
@@ -174,6 +177,9 @@ pub struct MatrixKeyboard {
     down: Vec<KeyCode>,
     chars: std::collections::HashMap<char, (Vec<(u8, u8)>, bool)>,
     shift: Vec<(u8, u8)>,
+    /// the `caps_lock` positions, and the case they are forced to while a script types
+    caps: Vec<(u8, u8)>,
+    case: Option<bool>,
     grounded: Vec<(u8, u8)>,
     /// host keys currently typing a character: (key, positions, shift)
     held: Vec<(KeyCode, Vec<(u8, u8)>, bool)>,
@@ -185,6 +191,7 @@ impl MatrixKeyboard {
         let mut map: Vec<Vec<(u8, u8)>> = vec![vec![]; 256];
         let mut char_map = std::collections::HashMap::new();
         let mut shift_pos = vec![];
+        let mut caps_pos = vec![];
         if let Some(path) = bc.str("keymap").map(|s| s.to_string()) {
             let text = String::from_utf8(bc.load_file(&path)?).map_err(|_| "keymap is not UTF-8".to_string())?;
             let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
@@ -207,6 +214,13 @@ impl MatrixKeyboard {
                     }
                 }
                 map[code as usize] = pos;
+            }
+            if let Some(v) = t.get("caps_lock") {
+                let name = v.as_str().ok_or_else(|| format!("{}: caps_lock must be a key name", path))?;
+                caps_pos = key_code(name).map(|c| map[c as usize].clone()).unwrap_or_default();
+                if caps_pos.is_empty() {
+                    return Err(format!("{}: caps_lock: key '{}' is not in [keys]", path, name));
+                }
             }
             if let Some(chars) = t.get("chars").and_then(|v| v.as_table()) {
                 let shift = key_code("ShiftLeft").map(|c| map[c as usize].clone()).unwrap_or_default();
@@ -251,6 +265,8 @@ impl MatrixKeyboard {
             down: vec![],
             chars: char_map,
             shift: shift_pos,
+            caps: caps_pos,
+            case: None,
             grounded,
             held: vec![],
         })
@@ -286,6 +302,13 @@ impl MatrixKeyboard {
                 }
             }
         }
+        if let Some(upper) = self.case {
+            for &(pr, pb) in &self.caps {
+                if pr as usize == r {
+                    if upper { v |= 1 << pb } else { v &= !(1 << pb) }
+                }
+            }
+        }
         if self.active_low { !v } else { v }
     }
 
@@ -318,6 +341,14 @@ impl Device for MatrixKeyboard {
                 return false;
             }
         }
+        self.update_cols(ctx);
+        true
+    }
+    fn letter_case(&mut self, upper: Option<bool>, ctx: &mut Ctx) -> bool {
+        if self.caps.is_empty() {
+            return false;
+        }
+        self.case = upper;
         self.update_cols(ctx);
         true
     }

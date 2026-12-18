@@ -225,6 +225,17 @@ impl Machine {
         }
     }
 
+    /// Force the case of the letter keys while a script types (see
+    /// [`Device::letter_case`](crate::Device::letter_case)); None ends it. Returns
+    /// false when the keyboard cannot: its letters then come out in its own case.
+    pub fn letter_case(&mut self, upper: Option<bool>) -> bool {
+        let devs = &self.devs[..];
+        let mut ctx = Ctx::new(&mut self.w, devs);
+        let done = devs.iter().any(|d| d.try_borrow_mut().is_ok_and(|mut d| d.letter_case(upper, &mut ctx)));
+        ctx.flush_pending();
+        done
+    }
+
     /// Host gamepad `pad` (0-based) changed; `state` uses the `host::PAD_*` bits.
     /// Returns false when no emulated joystick takes that pad.
     pub fn pad(&mut self, pad: u32, state: u32) -> bool {
