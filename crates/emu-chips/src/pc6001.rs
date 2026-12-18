@@ -671,6 +671,9 @@ impl Device for P6Sub {
         self.recording = false;
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        self.tape_modified = false;
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         if self.tape_loaded { Some(self.tape.clone()) } else { None }
     }

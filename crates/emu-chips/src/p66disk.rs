@@ -153,6 +153,9 @@ impl Device for P66Disk {
     fn media_eject(&mut self, slot: usize, ctx: &mut Ctx) -> Option<Vec<u8>> {
         self.fdc.media_eject(slot, ctx)
     }
+    fn media_saved(&mut self, slot: usize) {
+        self.fdc.media_saved(slot);
+    }
     fn media_save(&self, slot: usize) -> Option<Vec<u8>> {
         self.fdc.media_save(slot)
     }

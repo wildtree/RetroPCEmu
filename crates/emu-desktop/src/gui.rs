@@ -944,6 +944,7 @@ impl Gui {
         let new_file = !path.exists();
         match self.m.save_media(slot).map(|d| std::fs::write(&path, d)) {
             Some(Ok(())) => {
+                self.m.media_saved(slot);
                 // a new tape or blank disk, written for the first time: offer it again
                 if new_file {
                     if let Some(info) = self.slot_info(slot) {
@@ -1171,7 +1172,8 @@ impl Gui {
                 Some(d) => match std::fs::write(&p, d) {
                     Ok(()) => {
                         self.media_paths.insert(slot.clone(), p.clone());
-                        // a fresh insert clears the "modified" flag and keeps the deck position simple
+                        self.m.media_saved(&slot);
+                        // a disk goes in again under its new name; a tape stays where it is
                         if let Ok(data) = std::fs::read(&p) {
                             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                             let keep_tape = self.slot_info(&slot).is_some_and(|i| i.kind == MediaKind::Tape);
@@ -2701,6 +2703,34 @@ mod panel_tests {
         assert_eq!(g.panel, Some(Panel::System));
         tap(&mut g, &ctx, "Machine");
         assert_eq!(g.panel, Some(Panel::Machines));
+    }
+
+    /// The slot page's Save writes the file and takes "(modified)" away, and
+    /// another Save has nothing to write.
+    #[test]
+    fn save_clears_the_modified_mark() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        let path = std::env::temp_dir().join(format!("emu-save-test-{}.d88", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // a new disk counts as modified: it is in no file yet
+        g.m.media_command("fdd0", MediaCmd::NewBlank).unwrap();
+        g.media_paths.insert("fdd0".into(), path.clone());
+        frame(&mut g, &ctx, vec![]);
+        g.panel = Some(Panel::Slot("fdd0".into()));
+        frame(&mut g, &ctx, vec![]); // the page's first frame only measures it
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "(modified)").is_some());
+        tap(&mut g, &ctx, "Save");
+        for a in std::mem::take(&mut g.actions) {
+            g.do_action(a);
+        }
+        let written = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(written.ok(), g.m.save_media("fdd0"));
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "(modified)").is_none(), "still marked after Save");
+        assert!(g.write_back("fdd0") && !path.exists(), "saved again with nothing changed");
     }
 }
 

@@ -301,6 +301,9 @@ impl Device for SerialTape {
         self.update(ctx);
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        self.modified = false;
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         if !self.loaded {
             return None;
@@ -564,6 +567,8 @@ pub struct PulseTape {
     /// high time (us) of each pulse written while recording
     rec: Vec<u32>,
     modified: bool,
+    /// how much of `rec` the last save had
+    rec_saved: usize,
 }
 
 impl PulseTape {
@@ -577,10 +582,11 @@ impl PulseTape {
     /// Move recorded files into the tape contents.
     fn flush_recording(&mut self) {
         let files = decode_mz_pulses(&classify_pulses(&self.rec));
+        let unsaved = self.rec.len() > std::mem::take(&mut self.rec_saved);
         self.rec.clear();
         if !files.is_empty() {
             self.mzf.extend(files);
-            self.modified = true;
+            self.modified |= unsaved;
             if let Ok(e) = encode_mzf(&self.mzf, &self.spec) {
                 self.edges = e;
                 self.total_us = self.edges.iter().map(|d| *d as u64).sum();
@@ -615,6 +621,7 @@ impl PulseTape {
             rise: None,
             rec: vec![],
             modified: false,
+            rec_saved: 0,
         })
     }
 
@@ -696,6 +703,7 @@ impl Device for PulseTape {
         self.total_us = self.edges.iter().map(|d| *d as u64).sum();
         self.mzf = data;
         self.rec.clear();
+        self.rec_saved = 0;
         self.modified = false;
         self.name = name.to_string();
         self.loaded = true;
@@ -718,6 +726,11 @@ impl Device for PulseTape {
         self.update(ctx);
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        // a recording under way stays in `rec`; only what comes after counts as a change
+        self.modified = false;
+        self.rec_saved = self.rec.len();
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         let v = self.contents();
         if self.loaded && !v.is_empty() { Some(v) } else { None }
@@ -726,7 +739,7 @@ impl Device for PulseTape {
         MediaStatus {
             loaded: self.loaded,
             name: self.name.clone(),
-            modified: self.modified || !self.rec.is_empty(),
+            modified: self.modified || self.rec.len() > self.rec_saved,
             tape: Some(TapeStatus {
                 state: self.state,
                 moving: self.running,
@@ -804,6 +817,10 @@ impl Device for PulseTape {
         s.f(&mut self.running);
         s.f(&mut self.rise);
         s.f(&mut self.rec);
+        // the state's recording is not what was saved
+        if s.loading() {
+            self.rec_saved = 0;
+        }
         s.f(&mut self.motor_ff);
         s.f(&mut self.remote_level);
     }

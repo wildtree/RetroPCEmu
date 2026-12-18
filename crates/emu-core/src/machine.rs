@@ -361,6 +361,15 @@ impl Machine {
         self.devs[s.dev as usize].borrow().media_save(s.index)
     }
 
+    /// The slot's contents (`save_media`) are in its file now: `modified` goes off
+    /// until the machine writes to the medium again.
+    pub fn media_saved(&mut self, slot: &str) {
+        if let Ok(s) = self.slot(slot) {
+            let (dev, index) = (s.dev as usize, s.index);
+            self.devs[dev].borrow_mut().media_saved(index);
+        }
+    }
+
     pub fn media_status(&self, slot: &str) -> Option<MediaStatus> {
         let s = self.slot(slot).ok()?;
         Some(self.devs[s.dev as usize].borrow().media_status(s.index))

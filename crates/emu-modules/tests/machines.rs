@@ -592,7 +592,12 @@ fn mz700_plays_back_right_after_recording() {
     m.media_command("tape", emu_core::MediaCmd::Record).unwrap();
     type_text(&mut m, "J1200\n");
     m.run_for(20 * SEC);
+    assert!(m.media_status("tape").unwrap().modified);
+    // saved with the deck still recording: stopping it changes nothing more
+    m.media_saved("tape");
+    assert!(!m.media_status("tape").unwrap().modified);
     m.media_command("tape", emu_core::MediaCmd::Play).unwrap();
+    assert!(!m.media_status("tape").unwrap().modified);
     let tape = m.save_media("tape").unwrap();
     assert_eq!(&tape[..first.len()], &first[..], "the file already on the tape is kept");
     assert_eq!(&tape[tape.len() - 32..], &body[..], "the recording follows it");

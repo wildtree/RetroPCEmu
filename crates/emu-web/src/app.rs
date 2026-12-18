@@ -901,6 +901,10 @@ impl WebApp {
         });
         entry.activity = st.activity;
         let hash = fnv(&data);
+        // stored already, or from here on: not modified until the next write
+        if let Some(m) = &mut self.m {
+            m.media_saved(slot);
+        }
         if hash == entry.hash {
             return;
         }

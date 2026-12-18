@@ -481,6 +481,9 @@ impl Device for QuickDisk {
         self.modified = false;
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        self.modified = false;
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         if !self.loaded {
             return None;

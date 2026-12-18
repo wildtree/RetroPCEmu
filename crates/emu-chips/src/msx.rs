@@ -653,6 +653,8 @@ pub struct MsxTape {
     last_edge: Option<Time>,
     rec: Vec<u32>,
     modified: bool,
+    /// how much of `rec` the last save had
+    rec_saved: usize,
 }
 
 impl MsxTape {
@@ -675,6 +677,7 @@ impl MsxTape {
             last_edge: None,
             rec: vec![],
             modified: false,
+            rec_saved: 0,
         })
     }
 
@@ -692,6 +695,7 @@ impl MsxTape {
 
     fn flush_recording(&mut self) {
         let add = decode_cas(&self.rec);
+        let unsaved = self.rec.len() > std::mem::take(&mut self.rec_saved);
         self.rec.clear();
         self.last_edge = None;
         if !add.is_empty() {
@@ -699,7 +703,7 @@ impl MsxTape {
                 self.cas.push(0);
             }
             self.cas.extend(add);
-            self.modified = true;
+            self.modified |= unsaved;
             if let Ok(s) = encode_cas(&self.cas) {
                 self.sig = s;
                 self.total = self.sig.iter().map(|x| x.0).sum();
@@ -772,6 +776,7 @@ impl Device for MsxTape {
         self.total = self.sig.iter().map(|x| x.0).sum();
         self.cas = data;
         self.rec.clear();
+        self.rec_saved = 0;
         self.modified = false;
         self.name = name.to_string();
         self.loaded = true;
@@ -794,6 +799,11 @@ impl Device for MsxTape {
         self.update(ctx);
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        // a recording under way stays in `rec`; only what comes after counts as a change
+        self.modified = false;
+        self.rec_saved = self.rec.len();
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         let v = self.contents();
         if self.loaded && !v.is_empty() { Some(v) } else { None }
@@ -802,7 +812,7 @@ impl Device for MsxTape {
         MediaStatus {
             loaded: self.loaded,
             name: self.name.clone(),
-            modified: self.modified || self.rec.len() > 100,
+            modified: self.modified || self.rec.len() > self.rec_saved.max(100),
             tape: Some(TapeStatus {
                 state: self.state,
                 moving: self.running,
@@ -867,6 +877,10 @@ impl Device for MsxTape {
         s.f(&mut self.running);
         s.f(&mut self.last_edge);
         s.f(&mut self.rec);
+        // the state's recording is not what was saved
+        if s.loading() {
+            self.rec_saved = 0;
+        }
     }
 }
 

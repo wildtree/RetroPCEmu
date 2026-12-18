@@ -975,6 +975,9 @@ impl Device for X1Sub {
         self.pos = 0;
         out
     }
+    fn media_saved(&mut self, _slot: usize) {
+        self.tape_modified = false;
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         if self.tape_loaded { Some(self.tap_image()) } else { None }
     }

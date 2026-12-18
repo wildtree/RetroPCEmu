@@ -218,6 +218,9 @@ impl Device for T77Tape {
         out
     }
 
+    fn media_saved(&mut self, _slot: usize) {
+        self.modified = false;
+    }
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         (self.loaded && !self.words.is_empty()).then(|| encode_t77(&self.words))
     }

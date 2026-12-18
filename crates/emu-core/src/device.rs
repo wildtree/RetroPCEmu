@@ -118,6 +118,8 @@ pub trait Device {
     fn media_save(&self, _slot: usize) -> Option<Vec<u8>> {
         None
     }
+    /// What `media_save` gave is in the slot's file now: not modified until the next write.
+    fn media_saved(&mut self, _slot: usize) {}
     fn media_status(&self, _slot: usize) -> MediaStatus {
         MediaStatus::default()
     }

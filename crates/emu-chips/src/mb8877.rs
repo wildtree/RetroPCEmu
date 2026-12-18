@@ -817,6 +817,11 @@ impl Device for Mb8877 {
         d.name.clear();
         out
     }
+    fn media_saved(&mut self, slot: usize) {
+        if let Some(d) = self.drives.get_mut(slot) {
+            d.disks.iter_mut().for_each(|x| x.dirty = false);
+        }
+    }
     fn media_save(&self, slot: usize) -> Option<Vec<u8>> {
         let d = self.drives.get(slot)?;
         if d.disks.is_empty() {

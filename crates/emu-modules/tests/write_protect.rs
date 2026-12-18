@@ -159,6 +159,31 @@ fn upd765_reports_the_tab_and_refuses_writes() {
     assert_eq!(m.save_media("fdd1").unwrap()[0x1A], 0x00);
 }
 
+/// Saved to its file, a disk is no longer modified, until it is written again.
+#[test]
+fn saved_disk_is_not_modified_until_the_next_write() {
+    let mut m = machine();
+    m.insert_media("fdd0", d88(0x00), "w.d88").unwrap();
+    m.insert_media("fdd1", d88(0x00), "x.d88").unwrap();
+    upd_write(&mut m, 0, 0xEE);
+    upd_write(&mut m, 1, 0xEE);
+    let modified = |m: &Machine, s: &str| m.media_status(s).unwrap().modified;
+    assert!(modified(&m, "fdd0") && modified(&m, "fdd1"));
+    m.media_saved("fdd0");
+    assert!(!modified(&m, "fdd0"));
+    assert!(modified(&m, "fdd1"), "the other drive's disk is not saved");
+    assert_eq!(sector1(&m, "fdd0"), vec![0xEE; 256]);
+    upd_write(&mut m, 0, 0x22);
+    assert!(modified(&m, "fdd0"));
+
+    m.insert_media("mfd0", d88(0x00), "m.d88").unwrap();
+    out(&mut m, 0xFC, 0x80); // motor on, drive 0, side 0
+    mb_command(&mut m, 0xA0, 0xEE);
+    assert!(modified(&m, "mfd0"));
+    m.media_saved("mfd0");
+    assert!(!modified(&m, "mfd0"));
+}
+
 /// Every disk of a multi-disk D88 has its own tab; `protect_all_images` (a
 /// read-only file) sets them all and keeps the current one.
 #[test]
