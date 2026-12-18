@@ -895,6 +895,7 @@ movfc:  lda <NUMTYP
         sta <FAC1T
         lbra movfm
 
+        org auto
 ; FAC2 = the constant / temporary at X, as FAC1's type
 movf2c: lda <FAC1T
         sta <FAC2T

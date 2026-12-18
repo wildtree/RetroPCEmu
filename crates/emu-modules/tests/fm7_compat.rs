@@ -2718,6 +2718,28 @@ fn ec05_masks_the_timer_and_keeps_the_registers() {
     assert_eq!(m.mem_read("main", 0x05D7).unwrap(), 0x00, "the timer masked");
 }
 
+/// EC72h plays the PLAY strings at TP (D9h) and returns (ARABIAN CARPET's music
+/// sets TP to its own string and calls it).
+#[test]
+fn ec72_plays_the_strings_at_tp_and_returns() {
+    let mut m = basic();
+    let code = [
+        0xBE, 0x00, 0xD9, 0x34, 0x10, // LDX D9h, PSHS X (BASIC's own TP kept)
+        0x8E, 0x60, 0x40, 0xBF, 0x00, 0xD9, // TP = 6040h
+        0xBD, 0xEC, 0x72, // JSR EC72h
+        0x35, 0x10, 0xBF, 0x00, 0xD9, // PULS X, STX D9h
+        0x86, 0x5A, 0xB7, 0x70, 0x00, // LDA #5Ah, STA 7000h
+        0x39,
+    ];
+    for (i, v) in code.iter().chain(&[0u8; 64 - 25][..]).chain(b"\"t240l64cde\"\0").enumerate() {
+        m.mem_write("main", 0x6000 + i as u32, *v).unwrap();
+    }
+    m.mem_write("main", 0x7000, 0).unwrap();
+    let t = run_basic(&mut m, "exec &h6000:print \"back\"\n", 2);
+    assert!(t.contains("back\nReady"), "{}", t);
+    assert_eq!(m.mem_read("main", 0x7000).unwrap(), 0x5A, "returned");
+}
+
 /// 8FE1h (the BREAK entry of GCURSOR and the like): "Break in n" with the carry
 /// set, only "Ready" with it clear; CONT goes on from there either way.
 #[test]

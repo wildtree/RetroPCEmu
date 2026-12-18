@@ -1592,7 +1592,12 @@ plyini: bsr psgini
 ; 0: V's volume), +9 playing, +10 the string.
 ; A tick is 1/48 of a quarter note.
 PTEMPO  equ WRK             ; ticks' delay count (2)
-s_play: ldu #FBUF
+s_play: lbsr play
+        lbra nxtstt
+; PLAY's strings at TP played, returning: F-BASIC's own address, as programs
+; call it so with TP set to their strings (ARABIAN CARPET's music)
+        org 0EC72h
+play:   ldu #FBUF
         lda #3
         sta CNT2
 .ch:    clr 9,u
@@ -1630,7 +1635,7 @@ s_play: ldu #FBUF
         lbsr endchk
         ldb #120
         lbsr ptempo
-        bsr plyini
+        lbsr plyini
 .run:   clr CNT2                ; channels still playing
         clr TMP5
         ldu #FBUF
@@ -1687,7 +1692,7 @@ s_play: ldu #FBUF
 .f1:    ldx FBUF+10
         beq .f0
         lbsr frestx
-.f0:    lbra nxtstt
+.f0:    rts
 
         org auto
 ; The tempo B (quarter notes a minute): the delay count of a tick (40 cycles a turn)
