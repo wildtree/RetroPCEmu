@@ -2454,6 +2454,56 @@ fn the_system_disk_is_in_the_f_basic_format() {
     assert_eq!(&s[&(0, 0, 1)][..2], &[0xFC, 0xFB]);
 }
 
+/// fm7_put_system (fm7_sysdisk --system) writes the system into a disk made with
+/// another ROM: track 0 as a new system disk's, its ID sector, its files and every
+/// other byte as they were, and the disk BASIC starts from it again.
+#[test]
+fn put_system_rewrites_only_the_system_sectors() {
+    let sys = emu_modules::fm7_system_disk();
+    let mut old = sys.clone();
+    let offs: Vec<(u8, u8, u8, usize)> = {
+        let rd = |o: usize| u32::from_le_bytes(old[o..o + 4].try_into().unwrap()) as usize;
+        let mut v = vec![];
+        for t in 0..4 {
+            let mut p = rd(0x20 + t * 4);
+            for _ in 0..16 {
+                v.push((old[p], old[p + 1], old[p + 2], p + 16));
+                p += 16 + 256;
+            }
+        }
+        v
+    };
+    for &(c, h, r, at) in &offs {
+        if c == 0 && (h, r) != (0, 3) {
+            old[at..at + 256].fill(0x55); // an older ROM's system
+        }
+    }
+    let id = offs.iter().find(|o| (o.0, o.1, o.2) == (0, 0, 3)).unwrap().3;
+    old[id + 1] = 0x77;
+    let file = offs.iter().find(|o| (o.0, o.1, o.2) == (1, 1, 5)).unwrap().3;
+    old[file] = 0x99;
+    old[0] = b'X'; // the disk's name
+    let mut new = old.clone();
+    assert_eq!(emu_modules::fm7_put_system(&mut new), Ok(31));
+    let (a, b, n) = (sectors(&old), sectors(&new), sectors(&sys));
+    for (k, v) in &b {
+        if k.0 == 0 && (k.1, k.2) != (0, 3) {
+            assert_eq!(v, &n[k], "{:?}", k);
+        } else {
+            assert_eq!(v, &a[k], "{:?}", k);
+        }
+    }
+    assert_eq!(new[0], b'X');
+    assert_eq!(new.len(), old.len());
+    let mut m = machine();
+    m.insert_media("fdd0", new, "old.d77").unwrap();
+    m.reset();
+    m.run_for(4 * SEC);
+    let t = run_basic(&mut m, "\n\n", 2);
+    assert!(t.contains("Fake-BASIC Version 3.0 (Disk)"), "{}", t);
+    assert!(emu_modules::fm7_put_system(&mut vec![0u8; 100]).is_err());
+}
+
 /// The disk utilities the F-BASIC grammar manual describes (3.3): SYSDSK formats a
 /// blank disk through DFMCD and copies the system to it, DSKINI makes its
 /// directory, and it boots

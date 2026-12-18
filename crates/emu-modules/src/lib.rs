@@ -140,6 +140,58 @@ pub fn fm7_system_disk() -> Vec<u8> {
     disk.to_d88()
 }
 
+/// The data of each sector of the first disk of a D88 image: (C, H, R), where its
+/// data starts, its length.
+fn d88_sectors(img: &[u8]) -> Result<Vec<((u8, u8, u8), usize, usize)>, String> {
+    let rd16 = |a: usize| img.get(a..a + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let rd32 = |a: usize| img.get(a..a + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let size = rd32(0x1C).filter(|&n| n >= 0x2A0 && n <= img.len()).ok_or("not a D88 image")?;
+    let mut out = vec![];
+    // the tracks' offsets: from 20h up to the first track's data
+    let mut first = size;
+    let mut t = 0x20;
+    while t < first && t < 0x2B0 {
+        let off = rd32(t).ok_or("not a D88 image")?;
+        t += 4;
+        if off == 0 || off >= size {
+            continue;
+        }
+        first = first.min(off);
+        let mut p = off;
+        let count = rd16(p + 4).ok_or("a track past the end")?;
+        for _ in 0..count {
+            let len = rd16(p + 14).ok_or("a sector past the end")?;
+            if p + 16 + len > size {
+                return Err("a sector past the end".into());
+            }
+            out.push(((img[p], img[p + 1], img[p + 2]), p + 16, len));
+            p += 16 + len;
+        }
+    }
+    Ok(out)
+}
+
+/// The Fake-BASIC system (the boot sector and the disk BASIC's sectors: track 0
+/// but its ID sector, side 0 sector 3) written into an F-BASIC disk image, the
+/// rest (the ID sector, the files) as it was. Every byte but those sectors' data
+/// stays. Returns how many sectors were written.
+pub fn fm7_put_system(img: &mut [u8]) -> Result<usize, String> {
+    let sys = fm7_system_disk();
+    let mut n = 0;
+    let dst = d88_sectors(img)?;
+    for (chr, at, len) in d88_sectors(&sys)?.into_iter().filter(|(chr, ..)| chr.0 == 0 && *chr != (0, 0, 3)) {
+        let Some(&(_, to, tlen)) = dst.iter().find(|d| d.0 == chr) else {
+            return Err(format!("no sector C{} H{} R{} on the disk", chr.0, chr.1, chr.2));
+        };
+        if tlen != len {
+            return Err(format!("sector C{} H{} R{} holds {} bytes, not {}", chr.0, chr.1, chr.2, tlen, len));
+        }
+        img[to..to + len].copy_from_slice(&sys[at..at + len]);
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// `[machine] name` of a definition file, if it is one.
 pub fn machine_name(toml_text: &[u8]) -> Option<String> {
     let t: toml::Table = toml::from_str(std::str::from_utf8(toml_text).ok()?).ok()?;
