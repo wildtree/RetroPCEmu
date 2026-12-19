@@ -1302,6 +1302,26 @@ fn console_moves_the_cursor_into_its_area_and_scrolls_only_that() {
     assert!(t.contains(" 25\nReady"), "{}", t);
 }
 
+/// CLS clears the whole screen and puts the cursor at the top of the scroll area,
+/// not of the screen (THE LOST WORLD's CONSOLE 18,7:CLS: its messages came out over
+/// its pictures)
+#[test]
+fn cls_puts_the_cursor_at_the_scroll_areas_top() {
+    for (console, first) in [("console 18,7", 18), ("console 20,3,1", 20), ("console 0,10", 0)] {
+        let mut m = basic();
+        run_basic(&mut m, &format!("locate 0,3:print \"gone\":{}:locate 5,{}:cls:print csrlin\n", console, first + 1), 1);
+        let l = lines(&m);
+        assert_eq!(l[first], format!(" {}", first), "{}: {:?}", console, l);
+        assert_eq!(l[first + 1], "Ready", "{}: {:?}", console, l);
+        assert!(l[..first].iter().all(|s| s.is_empty()), "{}: {:?}", console, l);
+    }
+    // in 40 columns too (the text is read two lines at a time)
+    let mut m = basic();
+    run_basic(&mut m, "width 40,25:console 18,7:cls:print csrlin\n", 1);
+    let l = lines(&m);
+    assert!(l[..9].iter().all(|s| s.is_empty()) && l[9].starts_with(" 18 ") && l[9].ends_with("Ready"), "{:?}", l);
+}
+
 /// The simple variables found are remembered by their names (VCACHE, two for
 /// each place): names that share a place, the same name with two types, and
 /// after CLEAR or a new line the variables made again in another order.

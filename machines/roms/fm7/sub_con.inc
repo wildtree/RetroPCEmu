@@ -1087,10 +1087,9 @@ erasew: sta FILLA
         sta BCOL
         lbsr clrvofs
         lbsr clsall
-        clr CX
-        clr CY
         lbsr pfshow
-        bra .done
+        lbsr home               ; the cursor to the scroll area's top, not the
+        bra .done               ; screen's (CONSOLE 18,7:CLS, THE LOST WORLD)
 .w1:    cmpa #1
         bne .w2
         lda NSCR
