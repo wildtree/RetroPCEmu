@@ -469,11 +469,13 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     LIST は数値を PRINT と同じ形で出す (1E10 は 1E+10、要らない # は付けない) ので、打った文字と
     違うことがあります。実数は正しく丸めて持つので、切り捨てで作られたテキストと最後のビットが違うことがあります。
 * ディスク BASIC (`fbdisk.asm`、起動セクタは `fbboot.asm`): 実機と同じく、システムディスクから起動すると
-  起動セクタがディスク BASIC を RAM (6F00h〜7FFFh) に読み込み、F-BASIC が DISK モードで立ち上がります。
+  起動セクタがディスク BASIC を RAM (7090h〜7FFFh) に読み込み、F-BASIC が DISK モードで立ち上がります。
   起動すると「DISK VERSION」と出て、ドライブの数 (How many disk drives、1〜4、RETURN だけなら 4) と
   ファイルの数 (How many disk files(0-15)、RETURN だけなら 3) を聞き、ドライブごとの FAT の領域とファイルごとの
   バッファ (と LOAD / SAVE 用の 1 つ) をディスク BASIC の下に取ってから「Fake-BASIC Version 3.0 (Disk)」を
-  出します (そのぶん Bytes Free が減ります。RETURN だけのときの値は実機と同じではありません)。システムディスクは次のコマンドで作ります (ファイル名は自由)。
+  出します (そのぶん Bytes Free が減ります。RETURN だけのときの値は実機と同じではありません)。FAT の領域を一番上に
+  置くので、6BFFh までの LOADM は、同時に開いているファイルが 1 つまでなら RETURN だけの設定でもディスクの
+  バッファを壊しません (THE LOST WORLD の DAT->PIC がこの形)。システムディスクは次のコマンドで作ります (ファイル名は自由)。
   ```
   cargo run --release -p emu-modules --bin fm7_sysdisk -- FAKEBASIC.d77
   ```

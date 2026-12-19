@@ -2402,8 +2402,8 @@ fn the_disk_basic_asks_how_many_drives_and_files() {
     let mut m = disk_basic_with("1", "1");
     let t = text(&m);
     assert!(t.contains("How many disk drives     ?1\nHow many disk files(0-15)?1\n"), "{}", t);
-    // 3 drives' FAT buffers (258 bytes) and 2 files' blocks (272 bytes) less
-    assert_eq!(bytes_free(&t), full + 3 * 258 + 2 * 272, "{}", t);
+    // 3 drives' FAT buffers (154 bytes) and 2 files' blocks (272 bytes) less
+    assert_eq!(bytes_free(&t), full + 3 * 154 + 2 * 272, "{}", t);
     let t = run_basic(&mut m, "cls\nfiles \"1:\"\nopen \"o\",#2,\"X\"\nopen \"o\",#1,\"X\":print #1,1:close\nfiles\n", 4);
     assert!(t.contains("Device Unavailable\nReady\nopen \"o\",#2,\"X\"\nBad File Number\nReady"), "{}", t);
     assert!(t.contains("X        1 A S 1"), "{}", t);
@@ -2415,6 +2415,46 @@ fn the_disk_basic_asks_how_many_drives_and_files() {
     let t = run_basic(&mut m, "5\n2\n16\n0\n", 2);
     assert!(t.contains("?5\nHow many disk drives     ?2\nHow many disk files(0-15)?16\nHow many disk files(0-15)?0\n"), "{}", t);
     assert!(t.contains("Ready"), "{}", t);
+}
+
+/// LOADM up to 6BFFh with a random file open (THE LOST WORLD's DAT->PIC), whatever
+/// the answers for the drives with 1 file, and with the default ones: the buffers of
+/// the file, of the LOADM and the FATs are above it. It gave Bad File Mode, or
+/// spoiled the FAT the next PUT wrote to the disk.
+#[test]
+fn loadm_up_to_6bff_leaves_the_disk_buffers_alone() {
+    for (drives, files) in [("", ""), ("1", "1"), ("4", "1")] {
+        let mut m = disk_basic_with(drives, files);
+        run_basic(&mut m, "clear 256,&h2fff\n", 1);
+        for a in 0x3000..0x6C00u32 {
+            m.mem_write("main", a, 0x5A).unwrap();
+        }
+        let t = run_basic(&mut m, "savem \"GDAT0\",&h3000,&h6bff,&h3000\n", 8);
+        assert!(!t.contains("Mode") && !t.contains("Error"), "{}", t);
+        let before = sectors(&m.save_media("fdd0").unwrap());
+        let t = run_basic(
+            &mut m,
+            "cls
+10 open \"r\",#1,\"PICT\":field #1,4 as a$
+20 k=0:loadm \"GDAT\"+chr$(48+k)
+30 for i=1 to 9:lset a$=chr$(peek(&h6bff))+\"abc\":put #1,i:next:close
+40 print \"ok\"
+run
+",
+            15,
+        );
+        assert!(t.trim_end().ends_with("\nok\nReady"), "{:?} {:?}: {}", drives, files, t);
+        let after = sectors(&m.save_media("fdd0").unwrap());
+        // the FAT: only PICT's two clusters are new (the end one with 1 sector)
+        let (old, new) = (&before[&(1, 0, 1)], &after[&(1, 0, 1)]);
+        let diff: Vec<usize> = (0..256).filter(|&i| old[i] != new[i]).collect();
+        assert_eq!(diff.len(), 2, "{:?} {:?}: {:?}", drives, files, diff);
+        let (a, b) = (diff[0], diff[1]);
+        assert_eq!((old[a], old[b], new[a] as usize + 5, new[b]), (0xFF, 0xFF, b, 0xC0));
+        let c = a as u8 - 5;
+        let pict = &after[&((c / 2 + 4) / 2, (c / 2) & 1, (c & 1) * 8 + 1)];
+        assert_eq!(&pict[..4], b"Zabc");
+    }
 }
 
 /// The sectors of a D77 image: (C, H, R) -> data

@@ -29,7 +29,10 @@
 
         include "fbasic30.asm"
 
-DSKBASE equ 6F00h           ; the code and its fixed work; the buffers are below
+; The code and its fixed work; the buffers are below: the FATs, then the file control
+; blocks, the first used highest. As high as it goes: a LOADM up to 6BFFh (THE LOST
+; WORLD's pictures) leaves the FATs of 4 drives and the first two blocks alone.
+DSKBASE equ 7090h
         output DSKBASE, 7FFFh
 
 BRESTR  equ 0FE02h          ; the boot ROM: restore, read / write a sector
@@ -43,7 +46,7 @@ FDCREQ  equ 0FD1Fh          ; bit 7 DRQ, bit 6 INTRQ
 NCLUS   equ 152
 NDIRS   equ 29              ; directory sectors
 FCBSZ   equ 16+256          ; a file control block
-FATSZ   equ 2+256           ; a drive's FAT: read, changed, the sector
+FATSZ   equ 2+NCLUS         ; a drive's FAT: read, changed, the clusters' entries
 DEFDRV  equ 4               ; the answers when nothing is typed
 DEFFIL  equ 3
 
@@ -62,197 +65,8 @@ F_ASC   equ 11              ; FFh ascii
 F_BUF   equ 16
 
         org DSKBASE
-; ---------------------------------------------------------------- start
-; Called by the cold start (DP = 0) once the screen is set, before the memory is
-; laid out: the questions, then the buffers below DSKBASE
-install:
-        ldd #dvtab
-        std DSKVEC
-        lda #6
-        sta DSKSTN
-        ldd #dstw
-        std DSKSTW
-        ldd #dstj
-        std DSKSTJ
-        lda #9
-        sta DSKFNN
-        ldd #dfnw
-        std DSKFNW
-        ldd #dfnj
-        std DSKFNJ
-        lda #80h                ; "0:"
-        sta DEFDEV
-        ldx #DW
-.c:     clr ,x+
-        cmpx #DSKTOP
-        blo .c
-        lda #0FFh
-        sta DIRK
-        lbsr idsec              ; the system disk's settings
-        jsr 86CFh
-        ldx #mver-1
-        lbsr strout1
-.dr:    ldx #mdrv               ; drives: 1-4
-        lbsr ask
-        bcc .d1
-        ldb #DEFDRV
-.d1:    tstb
-        beq .dr
-        cmpb #4
-        bhi .dr
-        stb NDRVV
-        decb
-        stb MAXDRV
-.fl:    ldx #mfil               ; files: 0-15
-        lbsr ask
-        bcc .f1
-        ldb #DEFFIL
-.f1:    cmpb #15
-        bhi .fl
-        stb MAXFN
-        incb
-        stb NFCBV               ; (and file 0)
-        lbsr crdo
-        ldx #DSKBASE            ; the FCBs, then the FATs, below DSKBASE
-        ldb NFCBV
-.l1:    leax -FCBSZ,x
-        decb
-        bne .l1
-        stx FCBP
-        ldb NDRVV
-.l2:    leax -FATSZ,x
-        decb
-        bne .l2
-        stx FATP
-        stx BUFLO
-.c2:    clr ,x+
-        cmpx #DSKBASE
-        blo .c2
-        ldx BUFLO
-        leax -1,x
-        stx MEMTOP
-        stx USRTOP
-        rts
-
-; The system disk's ID sector (drive 0, track 0, sector 3): X = the PF keys
-; (PFDEF's from byte 32 if byte 31 is "P", else DISK mode's), and AUTOUTY's
-; program (bytes 16-23, nothing if the first is not a letter or a digit) to
-; AUTORN. The layout is this disk BASIC's: byte 0 "S" on a system disk.
-idsec:  lda #10
-        sta DRCB
-        ldx #SYSBUF
-        stx DRCB+2
-        ldd #0003h
-        std DRCB+4
-        clr DRCB+6
-        clr DRCB+7
-        ldx #DRCB
-        jsr BDISK
-        bcs .no
-        lda SYSBUF+16
-        cmpa #'0'
-        blo .pf
-        cmpa #'z'
-        bhi .pf
-        ldx #SYSBUF+16
-        ldu #AUTORN
-        ldb #8
-.c:     lda ,x+
-        sta ,u+
-        decb
-        bne .c
-.pf:    ldx #SYSBUF+32
-        lda SYSBUF+31
-        cmpa #'P'
-        beq .r
-.no:    ldx #pfdsk
-.r:     rts
-
-; The question X (0 at its end) through the screen editor: B = the number typed,
-; FFh if it is not one; carry set if nothing was typed (or BREAK)
-ask:    ldu #LBUF
-.c:     lda ,x+
-        beq .e
-        sta ,u+
-        bra .c
-.e:     lda #11h                ; (the colour, as INPUT's prompt)
-        sta ,u+
-        lda FORECOL
-        sta ,u+
-        tfr u,d
-        subd #LBUF
-        ldx #LBUF
-        lbsr getln
-        lbsr getdrop
-        ldx #LBUF
-.s:     lda ,x+
-        cmpa #' '
-        beq .s
-        tsta
-        beq .emp
-        clrb
-.d:     suba #'0'
-        cmpa #9
-        bhi .bad
-        pshs a
-        lda #10
-        mul
-        tsta
-        puls a
-        bne .bad
-        pshs a
-        addb ,s+
-        bcs .bad
-        lda ,x+
-        beq .ok
-        cmpa #' '
-        bne .d
-.ok:    andcc #0FEh
-        rts
-.bad:   ldb #0FFh
-        andcc #0FEh
-        rts
-.emp:   orcc #01h
-        rts
-mver:   fcc "DISK VERSION"
-        fcb 0Dh, 0
-mdrv:   fcc "How many disk drives     ?"
-        fcb 0
-mfil:   fcc "How many disk files(0-15)?"
-        fcb 0
-
 dvtab:  fdb dvopen, dvclose, dvgetc, dvputc, dvpeek, dveof, dvlof, dvfiles
         fdb dvkill, dvget, dvput, dvdrop, dvopfor
-
-; DISK mode's PF keys (the FM-7 manual's table), for 86CFh
-pfdsk:  fcb 4
-        fcc "AUTO"
-        fcb 5
-        fcc "LIST"
-        fcb 0Dh
-        fcb 4
-        fcc "RUN"
-        fcb 0Dh
-        fcb 5
-        fcc "CONT"
-        fcb 0Dh
-        fcb 6
-        fcc "LLIST"
-        fcb 0Dh
-        fcb 5
-        fcc "LOAD"
-        fcb 22h
-        fcb 5
-        fcc "SAVE"
-        fcb 22h
-        fcb 5
-        fcc "FILES"
-        fcb 11
-        fcc "SCREEN 7,7"
-        fcb 0Dh
-        fcb 6
-        fcc "HARDC"
-        fcb 0Dh
 
 dstw:   fcc "DSKIN","I"|80h         ; E8
         fcc "DSKO","$"|80h
@@ -348,7 +162,7 @@ dsecad: ldb #1
         rts
 
 ; ---------------------------------------------------------------- FAT
-; Drive CDRV's FAT buffer: X = CURFP = it (+0 read, +1 changed, +2 the sector)
+; Drive CDRV's FAT buffer: X = CURFP = it (+0 read, +1 changed, +2 the entries)
 fatblk: ldx FATP
         ldb CDRV
         beq .r
@@ -358,31 +172,50 @@ fatblk: ldx FATP
 .r:     stx CURFP
         rts
 
-; Drive CDRV's FAT read (if it is not yet): CURFP
+; Drive CDRV's FAT read (if it is not yet): CURFP. It goes through DIRBUF.
 getfat: bsr fatblk
         tst ,x
         bne .r
-        bsr fatsec
-        leax 2,x
-        lda #10
-        lbsr dskio
+        pshs y
+        bsr fatrd
+.c:     lda ,x+
+        sta ,y+
+        decb
+        bne .c
         ldx CURFP
-        lda #1
-        sta ,x
-        clr 1,x
+        ldd #0100h              ; read, not changed
+        std ,x
+        puls y
 .r:     rts
 
-; Drive CDRV's FAT to its disk if it was changed
+; Drive CDRV's FAT to its disk if it was changed (the rest of the sector as it is)
 putfat: bsr fatblk
         tst 1,x
         beq .r
-        bsr fatsec
-        leax 2,x
-        lda #9
-        lbsr dskio
+        pshs y
+        bsr fatrd
+.c:     lda ,y+
+        sta ,x+
+        decb
+        bne .c
+        lbsr wdir
         ldx CURFP
         clr 1,x
+        puls y
 .r:     rts
+
+; The FAT sector to DIRBUF: X = the entries in it, Y = the ones at CURFP, B = NCLUS
+fatrd:  bsr fatsec
+        ldx #DIRBUF
+        lda #0FFh
+        sta DIRK
+        lda #10
+        lbsr dskio
+        ldx #DIRBUF+5
+        ldy CURFP
+        leay 2,y
+        ldb #NCLUS
+        rts
 
 ; The FAT at CURFP was changed. Everything kept.
 setfm:  pshs a,x
@@ -393,7 +226,7 @@ setfm:  pshs a,x
 
 ; Cluster A's entry: X = its address, B = its value. A kept.
 fatent: ldx CURFP
-        leax 7,x
+        leax 2,x
         tfr a,b
         abx
         ldb ,x
@@ -410,7 +243,7 @@ nsec:   bsr fatent
 
 ; A free cluster for the end of a file: A (its entry C0h). Disk Full.
 alloc:  ldx CURFP
-        leax 7,x
+        leax 2,x
         clra
 .l:     ldb ,x
         cmpb #0FFh
@@ -479,7 +312,7 @@ fsecs:  clr DCNT
 
 ; The free clusters: D
 fcount: ldx CURFP
-        leax 7,x
+        leax 2,x
         clr DT
         lda #NCLUS
 .l:     ldb ,x+
@@ -622,7 +455,7 @@ drvuse: ldy FCBP
         ora #80h
 .l:     cmpa F_USE,y
         beq .y
-        leay FCBSZ,y
+        leay -FCBSZ,y
         decb
         bne .l
         orcc #04h
@@ -645,10 +478,9 @@ fresh:  lda #0FFh
 chkuse: sta DT
         ldy FCBP
         ldb NFCBV
-.l:     lda F_USE,y
-        beq .n
-        anda #03h
-        cmpa CDRV
+.l:     lda CDRV
+        ora #80h
+        cmpa F_USE,y
         bne .n
         lda F_DIR,y
         cmpa DIDX
@@ -658,7 +490,7 @@ chkuse: sta DT
         lda F_MOD,y
         cmpa #2
         beq .bad
-.n:     leay FCBSZ,y
+.n:     leay -FCBSZ,y
         decb
         bne .l
         rts
@@ -697,7 +529,7 @@ dvopen: sta DMODE
         ldb NFCBV
 .f:     tst F_USE,u
         beq .got
-        leau FCBSZ,u
+        leau -FCBSZ,u
         decb
         bne .f
         ldb #66                 ; Too Many Open Disk Files
@@ -1759,12 +1591,209 @@ fdski:  ldb #'('
         ldx #SYSBUF
         lbra strtmp
 
+dskres:                         ; the end of what stays
+; ---------------------------------------------------------------- start
+; Called by the cold start (DP = 0) once the screen is set, before the memory is
+; laid out: the questions, then the buffers below DSKBASE. All of this section is
+; used once: SYSBUF and DIRBUF are over it.
+install:
+        ldd #dvtab
+        std DSKVEC
+        lda #6
+        sta DSKSTN
+        ldd #dstw
+        std DSKSTW
+        ldd #dstj
+        std DSKSTJ
+        lda #9
+        sta DSKFNN
+        ldd #dfnw
+        std DSKFNW
+        ldd #dfnj
+        std DSKFNJ
+        lda #80h                ; "0:"
+        sta DEFDEV
+        ldx #DW
+.c:     clr ,x+
+        cmpx #DSKTOP
+        blo .c
+        lda #0FFh
+        sta DIRK
+        lbsr idsec              ; the system disk's settings
+        jsr 86CFh
+        ldx #mver-1
+        lbsr strout1
+.dr:    ldx #mdrv               ; drives: 1-4
+        lbsr ask
+        bcc .d1
+        ldb #DEFDRV
+.d1:    tstb
+        beq .dr
+        cmpb #4
+        bhi .dr
+        stb NDRVV
+        decb
+        stb MAXDRV
+.fl:    ldx #mfil               ; files: 0-15
+        lbsr ask
+        bcc .f1
+        ldb #DEFFIL
+.f1:    cmpb #15
+        bhi .fl
+        stb MAXFN
+        incb
+        stb NFCBV               ; (and file 0)
+        lbsr crdo
+        ldx #DSKBASE            ; the FATs, then the FCBs, below DSKBASE
+        ldb NDRVV
+.l1:    leax -FATSZ,x
+        decb
+        bne .l1
+        stx FATP
+        leay -FCBSZ,x           ; (the first one used)
+        sty FCBP
+        ldb NFCBV
+.l2:    leax -FCBSZ,x
+        decb
+        bne .l2
+        stx BUFLO
+.c2:    clr ,x+
+        cmpx #DSKBASE
+        blo .c2
+        ldx BUFLO
+        leax -1,x
+        stx MEMTOP
+        stx USRTOP
+        ldu #SYSBUF-F_BUF       ; SYSBUF to zeros: this code goes, bclr returns to
+        lbra bclr               ; the cold start
+
+; The system disk's ID sector (drive 0, track 0, sector 3) to IDBUF: X = the PF keys
+; (PFDEF's from byte 32 if byte 31 is "P", else DISK mode's), and AUTOUTY's
+; program (bytes 16-23, nothing if the first is not a letter or a digit) to
+; AUTORN. The layout is this disk BASIC's: byte 0 "S" on a system disk.
+idsec:  lda #10
+        sta DRCB
+        ldx #IDBUF
+        stx DRCB+2
+        ldd #0003h
+        std DRCB+4
+        clr DRCB+6
+        clr DRCB+7
+        ldx #DRCB
+        jsr BDISK
+        bcs .no
+        lda IDBUF+16
+        cmpa #'0'
+        blo .pf
+        cmpa #'z'
+        bhi .pf
+        ldx #IDBUF+16
+        ldu #AUTORN
+        ldb #8
+.c:     lda ,x+
+        sta ,u+
+        decb
+        bne .c
+.pf:    ldx #IDBUF+32
+        lda IDBUF+31
+        cmpa #'P'
+        beq .r
+.no:    ldx #pfdsk
+.r:     rts
+
+; The question X (0 at its end) through the screen editor: B = the number typed,
+; FFh if it is not one; carry set if nothing was typed (or BREAK)
+ask:    ldu #LBUF
+.c:     lda ,x+
+        beq .e
+        sta ,u+
+        bra .c
+.e:     lda #11h                ; (the colour, as INPUT's prompt)
+        sta ,u+
+        lda FORECOL
+        sta ,u+
+        tfr u,d
+        subd #LBUF
+        ldx #LBUF
+        lbsr getln
+        lbsr getdrop
+        ldx #LBUF
+.s:     lda ,x+
+        cmpa #' '
+        beq .s
+        tsta
+        beq .emp
+        clrb
+.d:     suba #'0'
+        cmpa #9
+        bhi .bad
+        pshs a
+        lda #10
+        mul
+        tsta
+        puls a
+        bne .bad
+        pshs a
+        addb ,s+
+        bcs .bad
+        lda ,x+
+        beq .ok
+        cmpa #' '
+        bne .d
+.ok:    andcc #0FEh
+        rts
+.bad:   ldb #0FFh
+        andcc #0FEh
+        rts
+.emp:   orcc #01h
+        rts
+mver:   fcc "DISK VERSION"
+        fcb 0Dh, 0
+mdrv:   fcc "How many disk drives     ?"
+        fcb 0
+mfil:   fcc "How many disk files(0-15)?"
+        fcb 0
+
+; DISK mode's PF keys (the FM-7 manual's table), for 86CFh
+pfdsk:  fcb 4
+        fcc "AUTO"
+        fcb 5
+        fcc "LIST"
+        fcb 0Dh
+        fcb 4
+        fcc "RUN"
+        fcb 0Dh
+        fcb 5
+        fcc "CONT"
+        fcb 0Dh
+        fcb 6
+        fcc "LLIST"
+        fcb 0Dh
+        fcb 5
+        fcc "LOAD"
+        fcb 22h
+        fcb 5
+        fcc "SAVE"
+        fcb 22h
+        fcb 5
+        fcc "FILES"
+        fcb 11
+        fcc "SCREEN 7,7"
+        fcb 0Dh
+        fcb 6
+        fcc "HARDC"
+        fcb 0Dh
+
 dskend:
+        assert dskend <= DIRBUF+256, "the start code goes past the buffers over it"
 NSYS    equ (dskend-DSKBASE+255)/256    ; the system sectors of the disk
         assert NSYS <= 30, "the disk BASIC is more than the system sectors"
 
 ; ---------------------------------------------------------------- work
-DW      equ dskend
+SYSBUF  equ dskres              ; FIELD #0, DSKI$, DSKO$ (over the start code)
+DIRBUF  equ SYSBUF+256
+IDBUF   equ DSKBASE-256         ; the start: the ID sector
+DW      equ DIRBUF+256
 DIRK    equ DW+2            ; the directory sector in DIRBUF (FFh: none)
 DIRD    equ DW+3            ; its drive
 CDRV    equ DW+4            ; the drive of the operation (0-3)
@@ -1786,13 +1815,11 @@ DFH     equ DW+70
 DFR     equ DW+71
 DRS     equ DW+72
 DFCB    equ DW+73           ; 2
-FCBP    equ DW+75           ; 2: the FCBs (below DSKBASE)
+FCBP    equ DW+75           ; 2: the highest FCB (the first used)
 NFCBV   equ DW+77           ; how many (the files asked + 1)
-FATP    equ DW+78           ; 2: the drives' FATs (below the FCBs)
+FATP    equ DW+78           ; 2: the drives' FATs (below DSKBASE)
 CURFP   equ DW+80           ; 2: drive CDRV's
 BUFLO   equ DW+82           ; 2: the lowest buffer (MEMTOP + 1)
 NDRVV   equ DW+84           ; the drives asked
-SYSBUF  equ DW+85           ; FIELD #0, DSKI$, DSKO$
-DIRBUF  equ SYSBUF+256
-DSKTOP  equ DIRBUF+256
+DSKTOP  equ DW+85
         assert DSKTOP <= 8000h, "the disk BASIC's work goes past 7FFFh"
