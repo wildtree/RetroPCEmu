@@ -2554,6 +2554,42 @@ fn the_disk_basic_asks_how_many_drives_and_files() {
     assert!(t.contains("Ready"), "{}", t);
 }
 
+/// DISK mode's memory map is F-BASIC V3.0's (Fujitsu's technical book, figure 2-1):
+/// the file buffers before the text, the disk BASIC from 71D6h, all up to 71D5h the
+/// user's, whatever the answers
+#[test]
+fn the_disk_basic_is_above_71d6_and_its_buffers_before_the_text() {
+    let word = |m: &Machine, a: u32| (m.peek("main", a).unwrap() as u32) << 8 | m.peek("main", a + 1).unwrap() as u32;
+    for (drives, files, text_at) in [("", "", 0x790 + 512 + 4 * 154 + 4 * 272 + 1), ("1", "0", 0x790 + 512 + 154 + 272 + 1), ("4", "15", 0x790 + 512 + 4 * 154 + 16 * 272 + 1)] {
+        let mut m = disk_basic_with(drives, files);
+        assert_eq!(word(&m, 0x71D6), 0x790, "the file buffers");
+        assert_eq!(word(&m, 0x33), text_at, "the text");
+        assert_eq!((word(&m, 0x45), word(&m, 0x59D)), (0x71D5, 0x71D5), "the user's last byte");
+        // all the user's memory filled, to its last byte, while a file is open
+        if files != "0" {
+            let t = run_basic(
+                &mut m,
+                "new
+10 clear 100,&h6000:open \"o\",#1,\"A\":print #1,\"one\"
+20 for i=&h6000 to &h71d5:poke i,&ha5:next
+30 print #1,\"two\":close
+40 open \"i\",#1,\"A\":input #1,a$,b$:close:print a$;b$;dskf(0)
+run
+",
+                40,
+            );
+            assert!(t.contains("\nonetwo "), "{:?} {:?}: {}", drives, files, t);
+        }
+        // a limit that leaves the program no room, or past 71D5h: it stays as it was
+        let top = word(&m, 0x45);
+        let t = run_basic(&mut m, "cls:clear 100,&h900\n", 1);
+        assert!(t.contains("Out of Memory"), "{}", t);
+        let t = run_basic(&mut m, "cls:clear 100,&h71d7\n", 1);
+        assert!(t.contains("Illegal Function Call"), "{}", t);
+        assert_eq!(word(&m, 0x45), top);
+    }
+}
+
 /// LOADM up to 6BFFh with a random file open (THE LOST WORLD's DAT->PIC), whatever
 /// the answers for the drives with 1 file, and with the default ones: the buffers of
 /// the file, of the LOADM and the FATs are above it. It gave Bad File Mode, or

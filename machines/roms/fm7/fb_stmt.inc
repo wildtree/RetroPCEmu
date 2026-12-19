@@ -219,7 +219,11 @@ s_clear:
         subd #1
         cmpd USRTOP             ; (below the disk BASIC in DISK mode)
         lbhi fcerr
-        cmpd #TEXT+200h
+        pshs d                  ; room after the program, before MEMTOP changes
+        subd VARTAB
+        bcs .om
+        cmpd #200h
+.om:    puls d
         lblo omerr
         std MEMTOP
 .s:     lbsr clrvar

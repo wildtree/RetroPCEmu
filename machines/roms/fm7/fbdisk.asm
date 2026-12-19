@@ -1,9 +1,9 @@
 ; The disk BASIC of the F-BASIC V3.0 compatible ROM (fbasic30.asm), written for
-; this emulator. fbboot.asm's boot sector reads it from a system disk to DSKBASE and
+; this emulator. fbboot.asm's boot sector reads it from a system disk to DSKLOAD and
 ; starts the ROM's cold start with it (A = 1, X = install): the ROM then runs in
 ; DISK mode. It asks how many drives and files there are and puts a FAT buffer for
-; each drive and a file control block for each file (and LOAD / SAVE's) below
-; itself: MEMTOP is below them.
+; each drive and a file control block for each file (and LOAD / SAVE's) before the
+; program text, which starts after them.
 ;
 ; It follows the behaviour the F-BASIC grammar manual documents for the disk
 ; statements and the F-BASIC disk format (2D, 40 cylinders x 2 sides x 16 sectors
@@ -29,11 +29,14 @@
 
         include "fbasic30.asm"
 
-; The code and its fixed work; the buffers are below: the FATs, then the file control
-; blocks, the first used highest. As high as it goes: a LOADM up to 6BFFh (THE LOST
-; WORLD's pictures) leaves the FATs of 4 drives and the first two blocks alone.
-DSKBASE equ 7090h
-        output DSKBASE, 7FFFh
+; The memory map of F-BASIC V3.0 in DISK mode (Fujitsu's technical book, figure 2-1):
+; the work area, the file buffers (from where the word at 71D6h says), the text ...
+; up to 71D5h, the disk BASIC's code and its fixed work at 71D6h-7FFFh, the ROM. So
+; nothing of the disk BASIC's is below 71D6h but the buffers before the text. The
+; start code is read below DSKBASE, and gone once the program or CLEAR uses it.
+DSKBASE equ 71D6h
+DSKLOAD equ 6F00h
+        output DSKLOAD, 7FFFh
 
 BRESTR  equ 0FE02h          ; the boot ROM: restore, read / write a sector
 BDISK   equ 0FE08h
@@ -65,6 +68,7 @@ F_ASC   equ 11              ; FFh ascii
 F_BUF   equ 16
 
         org DSKBASE
+        fdb BUFS                ; the file buffers
 dvtab:  fdb dvopen, dvclose, dvgetc, dvputc, dvpeek, dveof, dvlof, dvfiles
         fdb dvkill, dvget, dvput, dvdrop, dvopfor
 
@@ -163,7 +167,7 @@ dsecad: ldb #1
 
 ; ---------------------------------------------------------------- FAT
 ; Drive CDRV's FAT buffer: X = CURFP = it (+0 read, +1 changed, +2 the entries)
-fatblk: ldx FATP
+fatblk: ldx #FATS
         ldb CDRV
         beq .r
 .l:     leax FATSZ,x
@@ -455,7 +459,7 @@ drvuse: ldy FCBP
         ora #80h
 .l:     cmpa F_USE,y
         beq .y
-        leay -FCBSZ,y
+        leay FCBSZ,y
         decb
         bne .l
         orcc #04h
@@ -490,7 +494,7 @@ chkuse: sta DT
         lda F_MOD,y
         cmpa #2
         beq .bad
-.n:     leay -FCBSZ,y
+.n:     leay FCBSZ,y
         decb
         bne .l
         rts
@@ -529,7 +533,7 @@ dvopen: sta DMODE
         ldb NFCBV
 .f:     tst F_USE,u
         beq .got
-        leau -FCBSZ,u
+        leau FCBSZ,u
         decb
         bne .f
         ldb #66                 ; Too Many Open Disk Files
@@ -1085,9 +1089,9 @@ lrset:  lbsr ptrget
         lbsr frestr             ; A = its length, X = its characters
         ldu DVAR
         ldy 1,u                 ; the field
-        cmpy BUFLO
+        cmpy #BUFS
         blo .nf
-        cmpy #DSKTOP
+        cmpy TXTTAB
         bhs .nf
         stx DK
         ldb ,u
@@ -1594,8 +1598,9 @@ fdski:  ldb #'('
 dskres:                         ; the end of what stays
 ; ---------------------------------------------------------------- start
 ; Called by the cold start (DP = 0) once the screen is set, before the memory is
-; laid out: the questions, then the buffers below DSKBASE. All of this section is
-; used once: SYSBUF and DIRBUF are over it.
+; laid out: the questions, then the buffers and TXTTAB after them. All of this
+; section is used once, in the user's memory.
+        org DSKLOAD
 install:
         ldd #dvtab
         std DSKVEC
@@ -1644,28 +1649,26 @@ install:
         incb
         stb NFCBV               ; (and file 0)
         lbsr crdo
-        ldx #DSKBASE            ; the FATs, then the FCBs, below DSKBASE
+        ldx #FATS               ; the FATs, the FCBs, a 0, the text
         ldb NDRVV
-.l1:    leax -FATSZ,x
+.l1:    leax FATSZ,x
         decb
         bne .l1
-        stx FATP
-        leay -FCBSZ,x           ; (the first one used)
-        sty FCBP
+        stx FCBP
         ldb NFCBV
-.l2:    leax -FCBSZ,x
+.l2:    leax FCBSZ,x
         decb
         bne .l2
-        stx BUFLO
+        leax 1,x
+        stx TXTTAB
+        ldx #BUFS
 .c2:    clr ,x+
-        cmpx #DSKBASE
+        cmpx TXTTAB
         blo .c2
-        ldx BUFLO
-        leax -1,x
-        stx MEMTOP
-        stx USRTOP
-        ldu #SYSBUF-F_BUF       ; SYSBUF to zeros: this code goes, bclr returns to
-        lbra bclr               ; the cold start
+        ldd #DSKBASE-1
+        std MEMTOP
+        std USRTOP
+        rts
 
 ; The system disk's ID sector (drive 0, track 0, sector 3) to IDBUF: X = the PF keys
 ; (PFDEF's from byte 32 if byte 31 is "P", else DISK mode's), and AUTOUTY's
@@ -1785,15 +1788,17 @@ pfdsk:  fcb 4
         fcb 0Dh
 
 dskend:
-        assert dskend <= DIRBUF+256, "the start code goes past the buffers over it"
-NSYS    equ (dskend-DSKBASE+255)/256    ; the system sectors of the disk
+        assert dskend <= DSKBASE, "the start code goes past DSKBASE"
+NSYS    equ (dskres-DSKLOAD+255)/256    ; the system sectors of the disk
         assert NSYS <= 30, "the disk BASIC is more than the system sectors"
 
 ; ---------------------------------------------------------------- work
-SYSBUF  equ dskres              ; FIELD #0, DSKI$, DSKO$ (over the start code)
+BUFS    equ TEXT                ; the buffers (the text of ROM mode is here)
+SYSBUF  equ BUFS                ; FIELD #0, DSKI$, DSKO$
+IDBUF   equ SYSBUF              ; the start: the ID sector
 DIRBUF  equ SYSBUF+256
-IDBUF   equ DSKBASE-256         ; the start: the ID sector
-DW      equ DIRBUF+256
+FATS    equ DIRBUF+256          ; the drives' FATs, then the FCBs
+DW      equ dskres
 DIRK    equ DW+2            ; the directory sector in DIRBUF (FFh: none)
 DIRD    equ DW+3            ; its drive
 CDRV    equ DW+4            ; the drive of the operation (0-3)
@@ -1815,11 +1820,9 @@ DFH     equ DW+70
 DFR     equ DW+71
 DRS     equ DW+72
 DFCB    equ DW+73           ; 2
-FCBP    equ DW+75           ; 2: the highest FCB (the first used)
+FCBP    equ DW+75           ; 2: the first FCB
 NFCBV   equ DW+77           ; how many (the files asked + 1)
-FATP    equ DW+78           ; 2: the drives' FATs (below DSKBASE)
-CURFP   equ DW+80           ; 2: drive CDRV's
-BUFLO   equ DW+82           ; 2: the lowest buffer (MEMTOP + 1)
-NDRVV   equ DW+84           ; the drives asked
-DSKTOP  equ DW+85
+CURFP   equ DW+78           ; 2: drive CDRV's
+NDRVV   equ DW+80           ; the drives asked
+DSKTOP  equ DW+81
         assert DSKTOP <= 8000h, "the disk BASIC's work goes past 7FFFh"

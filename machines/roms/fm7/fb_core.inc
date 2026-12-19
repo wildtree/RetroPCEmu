@@ -13,8 +13,8 @@ STRDEF  equ 300             ; string space after a cold start
 ; ---------------------------------------------------------------- cold / hot start
         org auto
 ; A = 0: ROM mode. Else the disk BASIC (in RAM) starts it: X = its routine that
-; joins in (DSKVEC, the tables at DSKSTN.., DEFDEV, MAXFN, MAXDRV, MEMTOP /
-; USRTOP lowered), called once the screen is set and before the memory is laid
+; joins in (DSKVEC, the tables at DSKSTN.., DEFDEV, MAXFN, MAXDRV, TXTTAB after
+; its buffers, MEMTOP / USRTOP below it), called once the screen is set and before the memory is laid
 ; out.
 cold:   orcc #50h
         lds #0FC7Fh

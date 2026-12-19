@@ -6,7 +6,7 @@
 ;   2003h  EXEC: write them to drive 2007h
 ;   2006h  the source drive, 2007h the destination drive, 2008h the first track
 ;   2009h  out: 0, or the disk BIOS's error number (FFh: the memory it needs,
-;          2100h-60FFh, reaches the disk BASIC's buffers)
+;          2100h-60FFh, goes past what BASIC may give the user)
 ; The sectors go through the boot ROM's routine (FE08h).
 
         cpu 6809

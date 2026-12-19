@@ -3,7 +3,7 @@
 ;
 ; If the F-BASIC ROM is the compatible one this disk was made for (its stamp at
 ; FBF4h, "FAKE" at FBF6h), the disk BASIC (fbdisk.asm) is read from the system
-; sectors (side 0 sectors 2, 4-16, then side 1 sectors 1-16) to DSKBASE and the
+; sectors (side 0 sectors 2, 4-16, then side 1 sectors 1-16) to DSKLOAD and the
 ; ROM's cold start runs with it (DISK mode). Otherwise, or on a read error, the
 ; cold start runs in ROM mode.
 
@@ -20,7 +20,7 @@ boot:   ldd 0FBF6h
         ldd 0FBF4h
         cmpd #ROMSTAMP
         bne rommode
-        ldu #DSKBASE
+        ldu #DSKLOAD
         ldb #NSYS
 .l:     stu brcb+2
         ldx #brcb
