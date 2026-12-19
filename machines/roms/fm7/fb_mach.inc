@@ -3336,15 +3336,8 @@ s_load: cmpa #'M'
         org auto
 ; Load a BASIC program (CF77h): the file FNAME, binary or ascii, in place of the
 ; program there
-loadpg: clr CURFN
-        lda #1
-        lbsr fopen
-        lda FTYPE
-        beq .ok
-        lbsr fclos1
-        ldb #51                 ; Bad File Mode
-        lbra error
-.ok:    ldx TXTTAB              ; the old program goes
+loadpg: lbsr opnbas
+        ldx TXTTAB              ; the old program goes
         clr ,x
         clr 1,x
         leax 2,x
@@ -3382,9 +3375,7 @@ ldbin:  lbsr cgetb              ; FFh (FEh: protected, not read here)
         lbra relink
 .bm:    clr ,x
         clr 1,x
-        lbsr fclos1
-        ldb #51                 ; Bad File Mode
-        lbra error
+        lbra bfmcl
 
 ; The ascii lines of the file into the program
 mergea: ldx #LBUF
@@ -3470,7 +3461,10 @@ runfile:
         org auto
 ; CHAIN [MERGE] "name"[, [line][, ALL][, DELETE range]] (grammar manual p.25): the
 ; program is replaced (MERGE: the file's lines, ascii or binary, join it, after
-; DELETE's lines go) and run from the line (an expression) or its start. With ALL
+; DELETE's lines go, if there are any in its range: THE LOST WORLD's MAIN deletes
+; 11000- before it has them) and run from the line (an expression) or its start.
+; MERGE's file is opened before anything changes: without it, ON ERROR finds the
+; program and the variables as they were. With ALL
 ; the variables and arrays stay: the strings in the old text are copied to the
 ; string space first and the DEF FNs go (they are in the text). Without ALL they
 ; are cleared (no COMMON in V3.0). Without MERGE the files are closed and the DEF
@@ -3529,7 +3523,11 @@ s_chain:
         bra .opt
 .alw:   fcc "ALL"
 .go:    lbsr endchk
-        ldx #CHF
+        lda ,s
+        lsra
+        bcc .nf
+        lbsr opnbas
+.nf:    ldx #CHF
         ldb #7
 .cf:    lda ,s+
         sta ,x+
@@ -3583,7 +3581,7 @@ s_chain:
         std WRK2
         ldd CHF+5
         std WRK2+2
-        lbsr dellin
+        lbsr delrng
 .md:    lbsr chmrg
 .back:  orcc #50h               ; the variables down after the text
         ldx CHF+11
@@ -3641,23 +3639,25 @@ s_chain:
 .st:    lbra runprg
 
         org auto
-; CHAIN MERGE's file: an ascii one's lines go in by number, a binary one's at the
-; end (Bad File Mode if it is not a BASIC program)
-chmrg:  clr CURFN
-        lda #1
-        lbsr fopen
+; The BASIC program FNAME opened as file 0 (Bad File Mode if it is not one)
+opnbas: lbsr fopenr
         lda FTYPE
-        bne .bad
-        tst FASCII
+        bne bfmcl
+        rts
+; Bad File Mode, the file closed
+bfmcl:  lbsr fclos1
+        ldb #51
+        lbra error
+
+        org auto
+; CHAIN MERGE's file (opnbas) joined: an ascii one's lines go in by number, a binary one's at the end
+chmrg:  tst FASCII
         beq .bin
         lbsr mergea
         lbra fclos1
 .bin:   ldx VARTAB
         leax -2,x
         lbra ldbin
-.bad:   lbsr fclos1
-        ldb #51
-        lbra error
 
         org auto
 ; LOADM ["name"][, offset][, R]
@@ -3692,15 +3692,10 @@ loadm:  lbsr chrget
 
 ; Load machine code: the file FNAME on FDRV, WRK2 added to its addresses; with
 ; RFLAG it is run
-ldmac:  clr CURFN
-        lda #1
-        lbsr fopen
+ldmac:  lbsr fopenr
         lda FTYPE
         cmpa #2
-        beq .seg
-        lbsr fclos1
-        ldb #51
-        lbra error
+        lbne bfmcl
 .seg:   lbsr fgetc
         cmpa #0FFh
         beq .ex

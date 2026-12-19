@@ -2457,6 +2457,46 @@ run
     }
 }
 
+/// CHAIN MERGE (THE LOST WORLD's MAIN): a DELETE range with no lines yet is no
+/// error, and a missing file leaves the program and the variables to ON ERROR.
+#[test]
+fn chain_merge_deletes_nothing_and_survives_a_missing_file() {
+    let mut m = disk_basic_with("", "");
+    let t = run_basic(
+        &mut m,
+        "new
+1000 print \"part \";a;b$;:goto 100
+save \"PART1\"
+new
+1000 print \"part two \";a;b$:goto 110
+1010 rem two
+save \"PART2\",a
+new
+10 on error goto 200
+20 a=7:b$=\"x\"+\"y\"
+30 chain merge \"NONE\",100,all,delete 1000-
+40 print \"resumed \";err;a;b$
+50 chain merge \"PART1\",1000,all,delete 1000-
+100 print:chain merge \"PART2\",1000,all,delete 1000-
+110 print \"end\":end
+200 print \"err\";err:resume next
+save \"MAIN\"
+cls
+run
+",
+        40,
+    );
+    assert!(t.contains("err 63"), "the missing file: {}", t);
+    assert!(t.contains("resumed  63  7 xy") || t.contains("resumed  0  7 xy"), "the variables stay: {}", t);
+    assert!(t.contains("part  7 xy") && t.contains("part two  7 xy"), "merged: {}", t);
+    assert!(t.trim_end().ends_with("end\nReady"), "{}", t);
+    let t = run_basic(&mut m, "cls\nlist\n", 5);
+    assert!(t.contains("1000 PRINT \"part two") && t.contains("1010 REM") && t.contains("10 ON ERROR"), "{}", t);
+    // the DELETE command itself still says so
+    let t = run_basic(&mut m, "cls\ndelete 2000-3000\n", 3);
+    assert!(t.contains("Illegal Function Call"), "{}", t);
+}
+
 /// The sectors of a D77 image: (C, H, R) -> data
 fn sectors(d77: &[u8]) -> std::collections::HashMap<(u8, u8, u8), Vec<u8>> {
     let rd = |o: usize| u32::from_le_bytes(d77[o..o + 4].try_into().unwrap()) as usize;

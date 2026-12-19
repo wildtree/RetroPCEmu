@@ -450,7 +450,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     ビットを使う
   * 音: BEEP・SOUND・PLAY (PSG)
   * カセット: SAVE・LOAD (バイナリとアスキー)・LOAD?・MERGE・CHAIN (MERGE・開始行・ALL・DELETE。ALL なしでは
-    COMMON に書いた変数と配列だけを渡す)・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
+    COMMON に書いた変数と配列だけを渡す。DELETE の範囲に行がなくてもよく、MERGE のファイルがないときは
+    プログラムと変数をそのまま残して ON ERROR へ行く)・SAVEM・LOADM・SKIPF・MOTOR、データファイルの
     OPEN・CLOSE・PRINT #・INPUT #・EOF・INPUT$ (`CAS0:`、同時に 1 つ)
   * BIOS (JSR [FBFAh]・F17Dh・00DEh): 資料にある要求番号 (カセット、ディスク、キー入力、画面出力、
     サブシステム、漢字など)

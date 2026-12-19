@@ -2146,21 +2146,30 @@ s_del:  lbsr lrange
         lbra ready
 
 ; The lines from WRK2 to WRK2+2 deleted (Illegal Function Call if there are none)
-dellin: ldd WRK2
+dellin: bsr delrng
+        lbeq fcerr
+        rts
+; ... Z set if there are none (CHAIN MERGE goes on then)
+delrng: ldd WRK2
         lbsr fndlin
         pshs x                  ; the first to go
         ldd WRK2+2
         lbsr fndlin
         bcc .nf
         ldx ,x                  ; after the last
-.nf:    cmpx ,s                 ; none in the range
-        lbls fcerr
-        ldd VARTAB
+.nf:    cmpx ,s
+        bhi .k
+        leas 2,s                ; none in the range
+        orcc #04h
+        rts
+.k:     ldd VARTAB
         pshs x
         subd ,s++
         puls u
         lbsr bmove
-        lbra relink
+        lbsr relink
+        andcc #0FBh
+        rts
 
 ; ---------------------------------------------------------------- AUTO, EDIT
         org auto
