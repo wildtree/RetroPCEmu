@@ -1894,22 +1894,141 @@ fn range_statements_take_line_numbers_above_32767() {
     assert!(t.contains("edit 50000\n50000 PRINT 3"), "{}", t);
 }
 
-/// CIRCLE rounds the centre, keeps the radii's fractions (the tape's letters are
-/// drawn at 0.6 heights: whole dots leave the S and the C split, PAINT fills a
-/// part) and cuts each dot's distance from the centre down to whole dots; it goes
-/// round in 1/60 turns, an arc ending on a whole number of them (so the tape's 7
-/// closes on its lines)
+/// The dots of F-BASIC's LINE, worked out from screens of the FM-7's own ROM: N dots
+/// along and D lines (or columns), line j has every dot j*N/D to (j+1)*N/D touches
+fn fm7_line((x1, y1): (i32, i32), (x2, y2): (i32, i32)) -> Vec<(i32, i32)> {
+    let (dx, dy) = ((x2 - x1).abs(), (y2 - y1).abs());
+    let (n, d) = (dx.max(dy) + 1, dx.min(dy) + 1);
+    let (sx, sy) = ((x2 - x1).signum(), (y2 - y1).signum());
+    let mut out = vec![];
+    for j in 0..d {
+        for i in j * n / d..=((j + 1) * n - 1) / d {
+            let (a, b) = if dx >= dy { (i, j) } else { (j, i) };
+            out.push((x1 + a * sx, y1 + b * sy));
+        }
+    }
+    out
+}
+
+/// The screen's dots that are not as `want` (any colour)
+fn unlike(m: &mut Machine, want: &std::collections::HashSet<(i32, i32)>) -> Vec<(i32, i32)> {
+    let mut bad = vec![];
+    for y in 0..184 {
+        for x in 0..640 {
+            if (dot(m, x as u32, y as u32) != 0) != want.contains(&(x, y)) {
+                bad.push((x, y));
+            }
+        }
+    }
+    bad
+}
+
+/// LINE draws the dots of the FM-7's own F-BASIC from either end (THE LOST WORLD
+/// paints its pictures by the areas they leave)
 #[test]
-fn circle_cuts_its_dots_toward_the_centre_and_steps_in_sixtieths_of_a_turn() {
+fn line_draws_f_basics_dots() {
+    assert_eq!(fm7_line((0, 12), (60, 13)).iter().filter(|p| p.0 == 30).count(), 2, "a step's dot is in both lines");
     let mut m = basic();
-    // y 50.4 -> 50, height 20 x 0.28 (72 / 256) = 5.6: 5 dots each way, 45 to 55
-    let t = run_basic(&mut m, "cls:circle(100,50.4),20,7,.28\n", 2);
+    let t = run_basic(
+        &mut m,
+        "new
+10 cls:for s=0 to 7:read w,h:for d=0 to 3
+20 x=s*80:y=d*46:u=x+w:v=y+h
+30 if d and 1 then swap x,u
+40 if d and 2 then swap y,v
+50 line(x,y)-(u,v),pset,7:next d,s
+60 goto 60
+70 data 69,24,52,37,59,8,45,45,24,44,9,43,37,40,3,42
+run
+",
+        6,
+    );
     assert!(!t.contains("Error"), "{}", t);
-    assert_eq!((dot(&mut m, 100, 44), dot(&mut m, 100, 45), dot(&mut m, 100, 55), dot(&mut m, 100, 56)), (0, 7, 7, 0));
-    // to 0.208 of a turn: 13 sixtieths, x 321 (0.208 itself would end at x 326)
-    run_basic(&mut m, "cls:circle(300,50),100,7,.5,0,.208\n", 2);
-    let lit = |m: &mut Machine, x0: u32, x1: u32| (x0..=x1).flat_map(|x| (95..=100).map(move |y| (x, y))).filter(|&(x, y)| dot(m, x, y) == 7).count();
-    assert!(lit(&mut m, 321, 324) > 0 && lit(&mut m, 300, 319) == 0, "{} {}", lit(&mut m, 321, 324), lit(&mut m, 300, 319));
+    let mut want = std::collections::HashSet::new();
+    for (s, (w, h)) in (0..).zip([(69, 24), (52, 37), (59, 8), (45, 45), (24, 44), (9, 43), (37, 40), (3, 42)]) {
+        for d in 0..4 {
+            let (x, y) = (s * 80, d * 46);
+            let (a, b) = if d == 1 || d == 2 { ((x + w, y), (x, y + h)) } else { ((x, y), (x + w, y + h)) };
+            want.extend(fm7_line(a, b));
+        }
+    }
+    let bad = unlike(&mut m, &want);
+    assert!(bad.is_empty(), "{} dots: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+}
+
+/// CIRCLE draws the dots of the FM-7's own F-BASIC: lines between points 1/64 turn
+/// apart, r cos and r sin cut to whole dots, the second then x the ratio (cut to
+/// 1/256) and cut again; a point off the screen is at its edge; an arc's ends are
+/// rounded to 1/64 turn (the tape's 7 closes on its lines)
+#[test]
+fn circle_draws_f_basics_dots() {
+    let mut m = basic();
+    let t = run_basic(
+        &mut m,
+        "new
+10 cls:for i=1 to 12:read x,y,r,k:circle(x,y),r,7,k:next
+20 circle(300,130),90,7,.5,0,.208
+30 circle(300,130),70,7,.5,.5,0
+40 circle(300,130),50,7,.5,.7,.3
+50 goto 50
+60 data 100,50,96,.4495,100,50,60,.4495,100,50,24,.4495,100,50,12,.4495
+70 data 300,40,72,.4495,300,40,6,.4495,470,50,60,.28,470,50,36,.28
+80 data 590,50,44,2,470,130.6,60,.7,470,130.6,24,1,100,130.4,18,.44
+run
+",
+        8,
+    );
+    assert!(!t.contains("Error"), "{}", t);
+    let mut want = std::collections::HashSet::new();
+    let mut arc = |x: i32, y: i32, r: f64, k: i32, from: i32, to: i32| {
+        let pt = |i: i32| {
+            let (s, c) = (i as f64 * std::f64::consts::PI / 32.0).sin_cos();
+            let cut = |v: f64| (v.abs() + 1e-6) as i32;
+            let down = k * cut(r * s) / 256 * if s < 0.0 { -1 } else { 1 };
+            ((x + cut(r * c) * if c < 0.0 { -1 } else { 1 }).clamp(0, 639), (y + down).clamp(0, 199))
+        };
+        for i in from..to {
+            want.extend(fm7_line(pt(i), pt(i + 1)));
+        }
+    };
+    for (x, y, r, k) in [
+        (100, 50, 96., 115),
+        (100, 50, 60., 115),
+        (100, 50, 24., 115),
+        (100, 50, 12., 115),
+        (300, 40, 72., 115),
+        (300, 40, 6., 115),
+        (470, 50, 60., 71),
+        (470, 50, 36., 71),
+        (590, 50, 44., 512),
+        (470, 131, 60., 179),
+        (470, 131, 24., 256),
+        (100, 130, 18., 112),
+    ] {
+        arc(x, y, r, k, 0, 64);
+    }
+    arc(300, 130, 90., 128, 0, 13);
+    arc(300, 130, 70., 128, 32, 64);
+    arc(300, 130, 50., 128, 45, 64 + 19);
+    let bad = unlike(&mut m, &want);
+    assert!(bad.is_empty(), "{} dots: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+}
+
+/// PAINT goes up, down, left and right, not through a 45 degree line's corners
+#[test]
+fn paint_stops_at_a_slanted_line() {
+    let mut m = basic();
+    run_basic(&mut m, "cls:line(100,50)-(136,86),pset,7,b:line(100,50)-(136,86),pset,7:paint(130,56),2,7\n", 3);
+    run_basic(&mut m, "line(200,50)-(236,86),pset,7,b:line(200,86)-(236,50),pset,7:paint(230,80),2,7\n", 3);
+    for (x0, up) in [(100, false), (200, true)] {
+        for y in 1..36i32 {
+            for x in 1..36i32 {
+                let side = if up { x + y - 36 } else { x - y };
+                let want = [0, 7, 2][(side.signum() + 1) as usize];
+                assert_eq!(dot(&mut m, x0 + x as u32, 50 + y as u32), want, "({}, {})", x, y);
+            }
+        }
+    }
 }
 
 /// The demonstration tape's DEMO2: the O of its logo (XY 0.95) is painted from a
@@ -1939,9 +2058,7 @@ run
 }
 
 /// The demonstration tape's DEMO21: the pie charts' disc is rings of growing
-/// ellipses, each painted from its right side. Through a gap of a dot at a slant,
-/// the paint goes on the way it came (up the ring's side and over its top), so
-/// every ring is filled; DEMO1's 3rd base (the way back) stays closed
+/// ellipses, each painted from its right side, up the ring's side and over its top
 #[test]
 fn demo21s_rings_are_all_painted() {
     let mut m = basic();

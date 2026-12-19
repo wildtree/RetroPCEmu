@@ -27,8 +27,6 @@ PCB     equ PBE
 PCS     equ PBNB0               ;   (and BMASK's colours for pcldx: a list on
 PCE     equ PBNL                ;   the stack, down from PCE to PCS)
 PCT     equ PBCV
-PCD     equ PBSH                ;   the way the run's seed was found, the tag
-PCF     equ PBD                 ;   of those on this line (pscan)
 
         org auto
 ; ---------------------------------------------------------------- dots
@@ -218,58 +216,60 @@ lmasks: fcb 0FFh,7Fh,3Fh,1Fh,0Fh,07h,03h,01h
 rmasks: fcb 80h,0C0h,0E0h,0F0h,0F8h,0FCh,0FEh,0FFh
 
         org auto
-; From GX1, GY1 to GX2, GY2 through PLOTV (GX1, GY1 end at GX2, GY2): a dot on
-; each X (each Y when the line is longer down), the other coordinate rounded
-; (Bresenham's). U: the coordinate stepped each time, Y: the other (GX1 or GY1:
-; 4 on is its end, 0Dh its |d| (GDX, GDY), 13h its step (GSX, GSY)). GERR: the
-; error, from -(U's |d| / 2) - 1; a step of Y's when it is not below 0.
+; From GX1, GY1 to GX2, GY2 through PLOTV (GX1, GY1 end at GX2, GY2), the dots the
+; FM-7's F-BASIC draws (measured dot by dot): of a line N dots wide and D lines
+; high, line j has every dot that j*N/D to (j+1)*N/D touches (D/N and columns when
+; it is higher than wide), so a step's dot is in both lines unless the step falls
+; between two dots: no gaps at a slant but on those (THE LOST WORLD's scan paint
+; counts on the areas these lines leave). The same dots from either end. GDX, GDY:
+; N, D; GSX, GSY: the steps; GERR: (dot + 1) * D - (line + 1) * N, above 0: the next
+; dot is a line on, below 0: along the line, 0: both.
 drawln: ldx #GX1
-        bsr .d
+        bsr lndist
         leax 2,x
-        bsr .d
-        tfr x,y
-        leau -2,x
-        ldd GDX
-        cmpd GDY
-        bhs .m
-        exg u,y
-.m:     ldd 0Dh,u
-        lsra
-        rorb
-        coma
-        comb
+        bsr lndist
+        ldd GDY
+        subd GDX
         std GERR
-.l:     pshs u,y
-        jsr [PLOTV]
-        puls u,y
-        ldd ,u
-        cmpd 4,u
-        beq .r
-        addd 13h,u
-        std ,u
+        fcb 8Ch                 ; (cmpx #: past the bsr)
+.y:     bsr lnrow
+.l:     jsr [PLOTV]
         ldd GERR
-        addd 0Dh,y
-        bmi .n
-        subd 0Dh,u
-        pshs d
-        ldd ,y
-        addd 13h,y
-        std ,y
-        puls d
-.n:     std GERR
+        bgt .y
+        blt .x
+        ldx GX1
+        cmpx GX2
+        beq lnrow.r
+        bsr lnrow
+.x:     ldd GERR
+        addd GDY
+        std GERR
+        ldd GX1
+        addd GSX
+        std GX1
         bra .l
-; |end - start| and its sign (1, -1) for the coordinate at X
-.d:     ldu #1
+
+; drawln's next line
+lnrow:  ldd GERR
+        subd GDX
+        std GERR
+        ldd GY1
+        addd GSY
+        std GY1
+.r:     rts
+
+; |end - start| + 1 and its sign (1, -1) for the coordinate at X
+lndist: ldu #-1
+        ldd ,x
+        subd 4,x
+        bpl .p
+        ldu #1
         ldd 4,x
         subd ,x
-        bpl .p
-        coma
-        comb
-        addd #1
-        ldu #-1
-.p:     std 0Dh,x
+.p:     addd #1
+        std 0Dh,x
         stu 13h,x
-.r:     rts
+        rts
 
         org auto
 ; GX1 <= GX2, GY1 <= GY2
@@ -475,11 +475,6 @@ paint:  lda SH_DAT+5
         cmpx #PSTK
         beq .done
         lbsr ppop
-        lda GX1                 ; the way the seed was found
-        anda #0FCh
-        sta PCD
-        eora GX1
-        sta GX1
         lbsr inmask
         bcs .loop
         lbsr pcset              ; the run to the left
@@ -500,7 +495,6 @@ paint:  lda SH_DAT+5
         subd #1
         bmi .below
         std GY1
-        ldb #1                  ; above
         lbsr pscan
 .below: puls d
         pshs d
@@ -508,7 +502,6 @@ paint:  lda SH_DAT+5
         cmpd #199
         bhi .nx
         std GY1
-        ldb #-1                 ; below
         lbsr pscan
 .nx:    puls d
         bra .loop
@@ -661,114 +654,43 @@ pcend:  ldd PCX
         rts
 
         org auto
-; the cursor's dot (1: to be painted; pcw0: A) into GERR's low 3 bits
-pcwin:  lda PCM
-        anda PCB
-        beq pcw0
-        lda #1
-pcw0:   lsl GERR
-        ora GERR
-        anda #7
-        sta GERR
-        rts
-
-; a seed at the start of every run to paint on line GY1 between GX1 and GX2,
-; B: 1 on the line above, -1 below; the seed's x tagged with PCF (04h above,
-; 0FCh below, in its high byte). Through a gap of a dot at a slant, as F-BASIC's (DEMO1's ball park
-; on Fujitsu's machine: its 3rd base is painted, the outfield beyond it not;
-; DEMO21's rings, each painted from its right side, are filled): on the way on
-; (the line the run's own seed was found on, PCD), not from the dot past the
-; run's last one (unless the run is a dot); on the way back, and from the first
-; run, not on a dot whose neighbour to the left (above: to the right) is not to
-; be painted while the other one is. GERR: the dots left of, at and right of GDX
-; (bits 2-0); GDY: for each GERR, a seed run there (bit GERR).
-pscan:  ldx GX2
-        pshs x
-        aslb                    ; the tag: 04h above, 0FCh below
-        aslb
-        stb PCF
-        lda #8Ch                ; the slant rule above
-        tstb
-        bpl .u
-        lda #0C4h               ; below
-.u:     cmpb PCD
-        bne .b
-        lda #0CCh               ; on: every run
-        cmpx GX1                ; (X: GX2)
-        beq .b
-        leax -1,x
-        stx GX2
-.b:     sta GDY
-        ldd GX1
+; a seed at the start of every run to paint on line GY1 between GX1 and GX2: the
+; paint goes up, down, left and right, never at a slant, as F-BASIC's does. GERR:
+; in a run
+pscan:  ldd GX1
         pshs d
-        std GDX
         lbsr pcset
         clr GERR
-        clr GERR+1              ; (in a seed run)
-        ldb #-1
-        lbsr pcmov
-        bcs .a
-        bsr pcwin
-        ldb #1
-        lbsr pcmov
-.a:     bsr pcwin
-.l:     ldb #1
-        lbsr pcmov
-        bcs .e
-        lda PCM                 ; on a byte's first dot (GDX + 1) and GDX + 8
-        bpl .w                  ; still to go: its dots all the same, so are
-        ldd GX2                 ; the 8 from GDX
-        subd GDX
-        cmpd #8
-        blt .w
+.l:     lda PCM                 ; on a byte's first dot: all its dots none to
+        bpl .d                  ; paint, or all in the run: to its last
         lda PCB
         beq .z
         inca
-        bne .w
-        lda GERR                ; all to be painted, in a seed run with the 2
-        anda #3                 ; dots before to be painted: no seeds
-        cmpa #3
-        bne .w
-        tst GERR+1
+        bne .d
+        tst GERR
         bne .sk
-        bra .w
-.z:     lda GERR                ; none, nor GDX: no seeds either
-        bita #1
-        bne .w
-        clr GERR
-        clr GERR+1
-.sk:    lbsr pcend
-        ldd GDX
-        addd #8
-        std GDX
-        bra .l
-.w:     lbsr pcwin
-        bra .t
-.e:     clra
-        lbsr pcw0
-.t:     ldx #bit0
-        ldb GERR
-        lda b,x
-        anda GDY
+.d:     lda PCM
+        anda PCB
         beq .no
-        tst GERR+1
+        tst GERR
         bne .nx
-        inc GERR+1
-        ldd GDX
-        ora PCF
+        inc GERR
+        ldd PCX
         std GX1
         lbsr ppush
         bra .nx
-.no:    clr GERR+1
-.nx:    ldd GDX
+.z:     clr GERR
+.sk:    lbsr pcend
+        bra .nx
+.no:    clr GERR
+.nx:    ldd PCX
         cmpd GX2
-        beq .r
-        addd #1
-        std GDX
-        bra .l
-.r:     puls d,x
+        bhs .r
+        ldb #1
+        lbsr pcmov
+        bcc .l
+.r:     puls d
         std GX1
-        stx GX2
         rts
 
         org auto
