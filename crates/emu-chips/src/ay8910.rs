@@ -56,7 +56,7 @@ impl Ay8910 {
             noise_count: 0,
             lfsr: 1,
             env_count: 0,
-            env_step: 31,
+            env_step: 0,
             env_attack: 0,
             env_hold: true,
             env_alt: false,
@@ -191,6 +191,8 @@ impl Device for Ay8910 {
         for r in 0..16 {
             self.write(r, 0, ctx);
         }
+        // shape 0 at period 0 has fallen to silence at once, and stays there
+        self.env_step = 0;
         self.env_holding = true;
         self.addr = 0;
     }

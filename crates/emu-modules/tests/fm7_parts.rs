@@ -335,6 +335,38 @@ fn psg_through_the_bus_control_port() {
     assert_eq!(inp(&mut m, 0xFD0E), 0xA5);
 }
 
+/// After a reset the envelope is at its end, silent (shape 0 falls to 0 and stays):
+/// a channel on the envelope is heard only when a program writes the shape (UOOTOY
+/// gives C the noise and the envelope at its start: it hissed at full volume)
+#[test]
+fn psg_envelope_is_silent_until_its_shape_is_written() {
+    let mut m = machine();
+    m.set_audio_rate(48000.0);
+    let reg = |m: &mut Machine, r: u8, v: u8| {
+        for (port, v) in [(0xFD0E, r), (0xFD0D, 3), (0xFD0D, 0), (0xFD0E, v), (0xFD0D, 2), (0xFD0D, 0)] {
+            out(m, port, v);
+        }
+    };
+    let swing = |m: &mut Machine| {
+        m.run_for(50 * MS); // let the output settle
+        let _ = m.take_audio();
+        m.run_for(100 * MS);
+        let a = m.take_audio();
+        assert!(!a.is_empty());
+        a.iter().cloned().fold(f32::MIN, f32::max) - a.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    reg(&mut m, 7, 0xDC); // tones A and B, noise C
+    reg(&mut m, 9, 0x10);
+    reg(&mut m, 10, 0x10);
+    let quiet = swing(&mut m);
+    assert!(quiet < 0.001, "noise after the reset: {}", quiet);
+    reg(&mut m, 11, 0xFF);
+    reg(&mut m, 12, 0xFF); // a slow fall
+    reg(&mut m, 13, 0);
+    let loud = swing(&mut m);
+    assert!(loud > 0.1, "no noise with the envelope started: {}", loud);
+}
+
 #[test]
 fn fdc_glue_and_kanji_rom() {
     let mut m = machine();
