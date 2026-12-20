@@ -1304,7 +1304,7 @@ fout:   ldu #FBUF
         bpl .sg
         lda #'-'
 .sg:    sta ,u+
-        stu <STRP
+        stu STRP
         clr <FAC1+8
         tst <FAC1
         bne .nz
@@ -1451,7 +1451,7 @@ fmtdig: ldb <NDIG               ; K: the digits without the zeros at the end
         beq .k
 .kk:    incb
         stb <MI
-        ldu <STRP
+        ldu STRP
         ldd <XEXP
         cmpd #-1
         blt .exp

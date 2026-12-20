@@ -97,6 +97,7 @@ scrini: lda #7
         sta WIDTH
         lda #25
         sta LINES
+        deca
         sta SCRL2
         clr SCRL1
         clr FKEYDSP
@@ -122,7 +123,9 @@ scrin:  pshs a
         sta ,x+
         lda SCRL1
         sta ,x+
-        lda SCRL2
+        lda SCRL2               ; the area's lines
+        suba SCRL1
+        inca
         sta ,x+
         lda FKEYDSP
         sta ,x+
@@ -137,10 +140,8 @@ scrin:  pshs a
         sta COLCHG
         rts
 
-; Clear the screen (DA8Bh)
-scrcls: clrb
-; ... B = which part (0 all, 1 the scroll area, 2 / 3 the page mode screens)
-scrclb: lda #02h
+; Clear the screen (DA8Bh), B = which part (0 all, 1 the scroll area, 2 / 3 the page mode screens)
+scrcls: lda #02h
         sta SUBBUF+2
         stb SUBBUF+3
         lda BACKCOL
@@ -257,9 +258,58 @@ palset: pshs x
         sta b,x
         puls x,pc
 
-; Not in this ROM: the memory page (EB77h), the clock setting (E2E9h)
-mpage:
-clkset: rts
+; A statement called by machine code, TP at its parameters (a string ended by 0):
+; JSR romst, the statement's address. It ends as in direct mode, and dirend in
+; nxtstt goes back to the caller.
+romst:  puls x
+        ldd CURLIN
+        pshs d
+        sts RSTK
+        ldd #0FFFFh
+        std CURLIN
+        ldx ,x
+        pshs x
+        lbra chrgot             ; (its first character in A, with the flags)
+
+; Not in this ROM: the memory page (EB77h)
+mpage:  rts
+
+        org auto
+; The clock to the digits at 02F4h (hours, minutes, seconds: E34Dh)
+clkdig: lbsr clkget
+        ldu #02F4h
+        ldb #3
+.l:     pshs b
+        clrb
+        lda ,x+
+.t:     suba #10
+        bcs .u
+        incb
+        bra .t
+.u:     adda #10
+        exg a,b
+        std ,u++
+        puls b
+        decb
+        bne .l
+        rts
+
+        org auto
+; The clock set from them (E2E9h)
+clkset: ldx #02F4h
+        ldu #SUBBUF+5
+        ldb #3
+.l:     pshs b
+        lda ,x+
+        ldb #10
+        mul
+        addb ,x+
+        stb ,u+
+        puls b
+        decb
+        bne .l
+        lbsr settim
+        lbra rtcpt
 
         org auto
 ; SCREEN [active planes][, [shown planes][, [page][, page]]]: bit 2 G, 1 R, 0 B
@@ -323,7 +373,7 @@ s_cls:  beq .z
         lbhi fcerr
         bra .go
 .z:     clrb
-.go:    lbsr scrclb
+.go:    lbsr scrcls
         lbra nxtstt
 
 ; LOCATE x, y[, cursor]. y may be the number of lines: the last line (Fujitsu's
@@ -407,6 +457,13 @@ s_console:
         stb SCRL1
 .a1:    lbsr nxtarg
         bcs .a2
+        tstb
+        lbeq fcerr
+        cmpb LINES
+        bls .n
+        ldb LINES
+.n:     addb SCRL1
+        decb
         stb SCRL2
 .a2:    lbsr nxtarg
         bcs .a3
@@ -421,13 +478,13 @@ s_console:
         tst FKEYDSP
         beq .f
         suba #2
-.f:     suba SCRL1
-        lbls fcerr
+.f:     deca
         cmpa SCRL2
         bhs .ok
         sta SCRL2
-.ok:    tst SCRL2
-        lbeq fcerr
+.ok:    lda SCRL2
+        cmpa SCRL1
+        lblo fcerr
         lbsr scrset
         clra                    ; the cursor to the scroll area's first line
         ldb SCRL1
@@ -461,7 +518,8 @@ s_width:
         tst FKEYDSP
         beq .s
         suba #2
-.s:     sta SCRL2
+.s:     deca
+        sta SCRL2
         lda #1
         lbsr scrin
         lbra nxtstt
@@ -2007,13 +2065,17 @@ cputb:  pshs d,x
         puls d,x,pc
 
         org auto
-; A character to the open file (INPDEV FFh: only counted, for EDIT)
+; A character to the open file (INPDEV FFh: only counted, for EDIT; FEh: stored at
+; [EDCNT], for linexp)
 fputc:  pshs cc,d,x
         ldb INPDEV
-        cmpb #0FFh
-        bne .f
         ldx EDCNT
-        leax 1,x
+        incb
+        beq .n
+        incb
+        bne .f
+        sta ,x
+.n:     leax 1,x
         stx EDCNT
         puls cc,d,x,pc
 .f:     lbsr cputb
@@ -2243,7 +2305,23 @@ cwopen: tst FILEMOD
         beq .ok
         ldb #52                 ; File Already Open
         lbra error
-.ok:    ldx #FNAME
+.ok:    lbsr cwhdr
+        lbsr motron
+        clrb                    ; a leader of 256
+        lbsr cwlead
+        clra
+        ldb #20
+        ldx #CASHDR
+        lbsr cwblk
+        lbsr motrof
+        clr FILELEN
+        lda #2
+        sta FILEMOD
+        rts
+
+        org auto
+; The header block from FNAME, FTYPE and FASCII
+cwhdr:  ldx #FNAME
         ldu #CASHDR
         ldb #8
 .c:     lda ,x+
@@ -2258,17 +2336,6 @@ cwopen: tst FILEMOD
 .z:     clr ,u+
         decb
         bne .z
-        lbsr motron
-        clrb                    ; a leader of 256
-        lbsr cwlead
-        clra
-        ldb #20
-        ldx #CASHDR
-        lbsr cwblk
-        lbsr motrof
-        clr FILELEN
-        lda #2
-        sta FILEMOD
         rts
 
         org auto
@@ -3942,7 +4009,7 @@ rtcyr:  lda 02FAh
 ; The date and the sub system's clock from the clock (at the start)
 rtcget: bsr rtcdat
         bsr rtcchk
-        bcs .r
+        bcs stmr
         ldx #rtctr
         ldu #SUBBUF+5
         ldb #3
@@ -3959,12 +4026,12 @@ rtcget: bsr rtcdat
         puls b
         decb
         bne .t
-        clr ,u
+settim: clr ,u                  ; the sub system's clock from SUBBUF+5
         ldd #3D02h              ; SETIME: T1
         std SUBBUF+2
         ldb #9
         lbsr subcmd
-.r:     rts
+stmr:   rts
 
         org auto
 ; The time at SUBBUF+5 (h, m, s) to the clock

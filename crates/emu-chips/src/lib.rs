@@ -75,6 +75,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("pc6031", "NEC PC-6031 mini floppy disk unit (command level, ports D0h-D3h)", |bc| Ok(Box::new(pc6031::Pc6031::new(bc)?)));
     reg.add("p6_cartridge", "PC-6001 cartridge slot: plain ROM or soldier cartridge (bank-switched)", |bc| Ok(Box::new(p6cart::P6Cartridge::new(bc)?)));
     reg.add("rom_cartridge", "ROM cartridge slot (image copied into a region)", |bc| Ok(Box::new(cartridge::RomCartridge::new(bc)?)));
+    reg.add("port_rom", "ROM card read through a port with an address counter (FM-7 EXAS-FM)", |bc| Ok(Box::new(cartridge::PortRom::new(bc)?)));
     reg.add("upd7752", "NEC uPD7752 formant voice synthesizer", |bc| Ok(Box::new(upd7752::Upd7752::new(bc)?)));
     reg.add("joystick", "Host gamepad as a joystick port", |bc| Ok(Box::new(misc::Joystick::new(bc)?)));
     reg.add("kanji_rom", "Kanji ROM behind an address latch", |bc| Ok(Box::new(misc::KanjiRom::new(bc)?)));

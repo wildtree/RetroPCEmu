@@ -1618,6 +1618,7 @@ install:
         std DSKFNJ
         lda #80h                ; "0:"
         sta DEFDEV
+        sta DSKMOD
         ldx #DW
 .c:     clr ,x+
         cmpx #DSKTOP

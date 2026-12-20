@@ -500,6 +500,19 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
     (読んだデータは FIELD #0 の変数で見ます)。KILL の確認 (Are you sure) は直接モードのときだけです。
   * 起動セクタは F-BASIC ROM がこの互換 ROM (同じビルド) であることを確かめ、違えば ROM モードで起動します。
     ROM を作り直したときはシステムディスクも作り直してください。
+* ROM カード: I/O 誌 1984 年 4 月号の EXAS-FM (F-BASIC コンパイラ) のカードと同じ方式のスロット (`cart`) があります
+  (FM-7 も同じ)。FDFCh を読むとカードの今の番地の 1 バイト、FDFDh に書くと次の番地、FDFEh に書くと先頭に戻ります。
+  イメージ (.rom / .bin、64KB まで) はカードの中身そのままで、データ置き場の `SLOT` に置いてメニューから入れます。
+  イメージは付属しません。EXAS-FM V1.1 のイメージは、先頭番地・バイト数・実行番地 (各 2 バイト、9000h・5FFAh・9000h) と
+  本体の 24576 バイトです。
+  * 使い方: カードを入れ、`CLEAR 300,&H6FFF` のあと雑誌のブートローダを 7000h に置く。プログラムを打ち込み
+    (または LOAD し)、`EXEC &H7000`。オプションを聞かれたら RETURN だけでもよい。ソースは消えるので先に SAVE
+    しておく。できたオブジェクトは 1000h からで、`EXEC &H1000` で実行し、SAVEM で保存できる
+  * コンパイラとオブジェクトは F-BASIC ROM を切って裏 RAM で動き、F180h〜FBF4h の BIOS をそこへ写して使うので、
+    互換 ROM の BIOS はこの範囲だけで動くように置いてあります。ほかに D2h の CHRGET、A447h からのエラー
+    メッセージ、CIRCLE (E552h)・KILL (EB9Ah)・LOAD (CF31h)・SAVE (CD3Eh)・CLEAR (C77Bh) などの番地も
+    解析マニュアルのとおりに呼べます
+  * DISK モードでも使えます (コンパイラは 059Fh が 0 でなければ 7100h〜7FFFh をサブシステム側に退避して使う)
 * 時計: FM-7 には無いものですが、FM-7-COMPAT には RP5C01 (FD60h〜FD61h) を付けています。F-BASIC 互換 ROM は
   起動時にここから TIME$・DATE$ を取り (年は 2 桁)、TIME$= / DATE$= で書き戻します。時計が無ければ従来どおり
   00:00:00 から数えます。
@@ -830,7 +843,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
 
 コマンドライン:
 ```
---insert slot=file             メディアを挿入 (slot: fdd0, fdd1, tape, MSX2 は carta, cartb も)
+--insert slot=file             メディアを挿入 (slot: fdd0, fdd1, tape, MSX2 は carta, cartb、FM-7 は cart (ROM カード) も)
 --protect slot                 そのスロットに入れたメディアを書き込み禁止にする
 --set name=value               スイッチ (DIP スイッチやクロック) の初期値
 --scale smooth|sharp|integer   表示の引き伸ばし方

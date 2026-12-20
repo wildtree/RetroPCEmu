@@ -347,6 +347,7 @@ layers = [                      # 奥から手前へ
 | `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ。書き込み禁止はタイプ I のステータス bit 6 で見え、WRITE SECTOR / WRITE TRACK は WRITE PROTECT で終わる | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`, `sr` (1: PC-6031SR。高速転送 11h/12h、メモリ読み出し 0Bh、モード設定 17h (1D/1DD) を受け付ける。新規ディスクは 80 トラックの 1DD で、トラック 18 に 1D のディスク BASIC のディレクトリ); in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
+| `port_rom` | ポートから 1 バイトずつ読む ROM カード (FM-7 の EXAS-FM)。レジスタ 0: カウンタの指すバイト (読む)、1: カウンタを進める (書く)、2: カウンタを 0 に (書く)。空と終わりの先は FFh | `label`, `extensions`, `max_size` |
 | `p6_cartridge` | PC-6001 のカートリッジスロット (通常 ROM / 戦士のカートリッジ、大きさで判定)。`@名前` の規則で、オフセットの bit 16-19 が種類 (0/1: 外部 ROM の前半/後半、2: 外部 RAM、3: 6000h-7FFFh への書き込み)、bit 0-15 が CPU アドレス | `ram`, `exram`; in: `f2` (ポート F2h) |
 | `upd1990` | カレンダー時計 | `variant` ("1990"/"4990"), `time_source` ("host"/"emulated"), `utc_offset_hours` (既定: ホストのタイムゾーン); in: `cmd`, `din`, `stb`, `clk`; out: `dout` |
 | `sn76489` | SN76489 (矩形波 3ch + ノイズ)。1 つの部品に複数のチップを持てる: レジスタ 0 はすべてのチップ、1 から順に各チップへ書く | `chips`, `pan` (チップごとの左右 -1〜1); クロックは部品の `clock` |

@@ -44,7 +44,7 @@ cold:   orcc #50h
         sta MAXFN
         lda #3
         sta MAXDRV
-        lda #23h
+        lda #03h
         sta CONCTL
         ldd #12345
         std RNDSEED
@@ -57,6 +57,10 @@ cold:   orcc #50h
         tstb
         beq .rom
         jsr ,y                  ; the disk BASIC joins in
+        ldx #6F00h              ; its start code goes (the EXAS compiler looks at
+.z:     clr ,x+                 ; 6FFFh before it has written it)
+        cmpx MEMTOP
+        bls .z
 .rom:   ldd #STRDEF
         lbsr setstr
         lbsr newprg
@@ -116,16 +120,23 @@ msgcpr: fcc "Copyright (c) 2026 WILDTREE/CLAUDE"
 msgfre: fcc " Bytes Free"
         fcb 0Dh, 0Dh, 0
 
-; hot start: the program stays
+; hot start: the program stays. Carry set: the sub system was reset too
 hot:    orcc #50h
         lds #0FC7Fh
-        clra
-        tfr a,dp
+        pshs cc
         lbsr setvec
         clr OUTCNT
         clr AUTOF
+        puls cc
+        bcc .k
         lbsr scrini
-        lbsr vcclr              ; (the stack may have run into it)
+        bra .s
+.k:     lbsr scrset             ; the console as BASIC has it, its text kept
+        lda #1                  ; (the cursor may be anywhere: a new line first)
+        sta COLPOS
+        lda CONCTL
+        lbsr cnsctl
+.s:     lbsr vcclr              ; (the stack may have run into it)
         lbra ready
 
         org auto
@@ -158,6 +169,13 @@ setvec: ldx #0FFF2h             ; SWI3 SWI2 FIRQ IRQ SWI NMI
         std VFIRQ+1
         ldd #0F17Dh
         std BIOSJ+1
+        ldx #chrram             ; CHRGET, around TP
+        ldu #CHRGET
+        ldb #12
+.g:     lda ,x+
+        sta ,u+
+        decb
+        bne .g
         ldx #022Dh              ; the hooks: RTS
         lda #39h
 .h:     sta ,x+
@@ -180,10 +198,18 @@ setvec: ldx #0FFF2h             ; SWI3 SWI2 FIRQ IRQ SWI NMI
         clr CASOUT
         rts
 
+; F-BASIC's CHRGET: the next character (D8h: the one at TP), its class as chrget
+chrram: fcb 0Ch, 0DAh           ; INC <TP+1
+        fcb 26h, 02h            ; BNE
+        fcb 0Ch, 0D9h           ; INC <TP
+        fcb 0B6h, 0, 0          ; LDA TP's address
+        jmp chrgt1
+
 ; ---------------------------------------------------------------- command level
         org auto
 ; "Ready" and the command level
-ready:  ldx TOPSTK                ; (the program's frames stay for CONT)
+ready:  clr RSTK
+        ldx TOPSTK                ; (the program's frames stay for CONT)
         ldd OLDTXT
         beq .s
         ldx OLDSTK
@@ -931,7 +957,7 @@ nxtst2: tst OUTCNT
         lbne snerr
         ldd CURLIN              ; the end of a line
         cmpd #0FFFFh
-        lbeq ready
+        beq dirend
         ldx TP
         ldd 1,x
         lbeq endprg
@@ -949,6 +975,13 @@ golin:  ldd 2,x                 ; run line X from its start
         lda #']'
         lbsr scrout
         bra exec
+dirend: tst RSTK
+        lbeq ready
+        lds RSTK                ; machine code called the statement: back to it
+        clr RSTK
+        puls d
+        std CURLIN
+        rts
 nxtcol: ldx TP
         leax 1,x
         stx TP
@@ -1129,7 +1162,7 @@ chrget: inc TP+1
 ; A = the character at TP after the spaces (TP moves to it). Z set at the end of
 ; a statement (0, ":", ELSE, '), carry set for a digit or a number (FEh). X kept.
 chrgot: lda [TP]
-        cmpa #' '
+chrgt1: cmpa #' '
         beq .sp
 .cls:   cmpa #'0'
         blo .lo
@@ -1262,6 +1295,7 @@ datskp: ldx TP
 .e:     stx TP
         rts
 
+        org auto
 ; Skip to the end of the line
 remskp: ldx TP
 .l:     tst ,x+
@@ -1435,69 +1469,64 @@ errmsg: cmpb #26
         decb
 .f:     beq .p
 .s:     tst ,x+
-        bpl .s
+        bne .s
         decb
         bra .f
-.p:     lda ,x+
-        pshs a
-        anda #7Fh
-        lbsr outchr
-        puls a
-        tsta
-        bpl .p
-        rts
+.p:     leax -1,x
+        lbra strout1
 
-        org auto
-errtab: fcc "Next Without Fo","r"|80h
-        fcc "Syntax Erro","r"|80h
-        fcc "Return Without Gosu","b"|80h
-        fcc "Out of Dat","a"|80h
-        fcc "Illegal Function Cal","l"|80h
-        fcc "Overflo","w"|80h
-        fcc "Out of Memor","y"|80h
-        fcc "Undefined Line Numbe","r"|80h
-        fcc "Subscript Out of Rang","e"|80h
-        fcc "Duplicate Definitio","n"|80h
-        fcc "Division By Zer","o"|80h
-        fcc "Illegal Direc","t"|80h
-        fcc "Type Mismatc","h"|80h
-        fcc "Out of String Spac","e"|80h
-        fcc "String Too Lon","g"|80h
-        fcc "String Formula Too Comple","x"|80h
-        fcc "Can't Continu","e"|80h
-        fcc "Undefined User Functio","n"|80h
-        fcc "NO Resum","e"|80h
-        fcc "Resume Without Erro","r"|80h
-        fcc "Unprintable Erro","r"|80h
-        fcc "Missing Operan","d"|80h
-        fcc "For Without Nex","t"|80h
-        fcc "While Without Wen","d"|80h
-        fcc "Wend Without Whil","e"|80h
-        fcc "Bubble Ful","l"|80h
-        fcc "Bad File Numbe","r"|80h
-        fcc "Bad File Mod","e"|80h
-        fcc "File Already Ope","n"|80h
-        fcc "Device I/O Erro","r"|80h
-        fcc "Input Past En","d"|80h
-        fcc "Bad File Descripto","r"|80h
-        fcc "Direct Statement In Fil","e"|80h
-        fcc "File Not Ope","n"|80h
-        fcc "Bad Data In Fil","e"|80h
-        fcc "Device In Us","e"|80h
-        fcc "Device Unavailabl","e"|80h
-        fcc "Buffer Overflo","w"|80h
-        fcc "Protected Progra","m"|80h
-        fcc "File Not Foun","d"|80h
-        fcc "File Already Exist","s"|80h
-        fcc "Directory Ful","l"|80h
-        fcc "Too Many Open Disk File","s"|80h
-        fcc "Disk Ful","l"|80h
-        fcc "Field Overflo","w"|80h
-        fcc "String Not Fielde","d"|80h
-        fcc "Bad Record Numbe","r"|80h
-        fcc "Bad File Structur","e"|80h
-        fcc "Drive Not Read","y"|80h
-        fcc "Disk Write Protecte","d"|80h
+; The messages are at F-BASIC's own addresses (the EXAS compiler prints some of them)
+        org 0A447h
+errtab: fcc "Next Without For",0
+        fcc "Syntax Error",0
+        fcc "Return Without Gosub",0
+        fcc "Out of Data",0
+        fcc "Illegal Function Call",0
+        fcc "Overflow",0
+        fcc "Out of Memory",0
+        fcc "Undefined Line Number",0
+        fcc "Subscript Out of Range",0
+        fcc "Duplicate Definition",0
+        fcc "Division By Zero",0
+        fcc "Illegal Direct",0
+        fcc "Type Mismatch",0
+        fcc "Out of String Space",0
+        fcc "String Too Long",0
+        fcc "String Formula Too Complex",0
+        fcc "Can't Continue",0
+        fcc "Undefined User Function",0
+        fcc "NO Resume",0
+        fcc "Resume Without Error",0
+        fcc "Unprintable Error",0
+        fcc "Missing Operand",0
+        fcc "For Without Next",0
+        fcc "While Without Wend",0
+        fcc "Wend Without While",0
+        fcc "Bubble Full",0
+        fcc "Bad File Number",0
+        fcc "Bad File Mode",0
+        fcc "File Already Open",0
+        fcc "Device I/O Error",0
+        fcc "Input Past End",0
+        fcc "Bad File Descriptor",0
+        fcc "Direct Statement In File",0
+        fcc "File Not Open",0
+        fcc "Bad Data In File",0
+        fcc "Device In Use",0
+        fcc "Device Unavailable",0
+        fcc "Buffer Overflow",0
+        fcc "Protected Program",0
+        fcc "File Not Found",0
+        fcc "File Already Exists",0
+        fcc "Directory Full",0
+        fcc "Too Many Open Disk Files",0
+        fcc "Disk Full",0
+        fcc "Field Overflow",0
+        fcc "String Not Fielded",0
+        fcc "Bad Record Number",0
+        fcc "Bad File Structure",0
+        fcc "Drive Not Ready",0
+        fcc "Disk Write Protected",0
 
 ; ---------------------------------------------------------------- LIST
         org auto
@@ -1508,7 +1537,7 @@ listln: ldd 2,x
         lda #' '
         lbsr outchr
         puls x
-        leax 4,x
+listxt: leax 4,x                ; (the words alone)
         clr LISTQ               ; bit 0 quotes, bit 1 REM, bit 2 DATA
 .l:     lda ,x+
         lbeq .end
@@ -1639,6 +1668,19 @@ listln: ldd 2,x
         puls x
         abx
         lbra .l
+
+        org auto
+; The words of line X (C16Fh; the original takes its address from 00A2h, where
+; EXAS-FM's compiler puts it, and has it in X too) as text at LBUF, a 0 at the end.
+linexp: ldd #LBUF
+        std EDCNT
+        lda #0FEh
+        sta INPDEV
+        lbsr listxt
+        clr INPDEV
+        ldx EDCNT
+        clr -1,x                ; (over the line's 0Dh)
+        rts
 
         org auto
 ; Print the word for token A (80h-) from the table at Y

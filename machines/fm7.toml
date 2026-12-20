@@ -422,6 +422,15 @@ io = [{ space = "main_io", base = 0xFD20, reg = 1, dir = "w", count = 1 },
       { space = "main_io", base = 0xFD22, reg = 1, dir = "r", count = 1 },
       { space = "main_io", base = 0xFD23, reg = 0, dir = "r", count = 1 }]
 
+# A ROM card, as the EXAS-FM compiler's (I/O magazine, April 1984): FDFCh reads the byte
+# at its counter, a write to FDFDh steps the counter, one to FDFEh sets it to 0. Its
+# software is read into RAM by a short loader. Without a card: FFh, as without this.
+[[device]]
+name = "romcard"
+type = "port_rom"
+label = "ROM card"
+io = { space = "main_io", base = 0xFDFC, count = 3 }
+
 # ======================================================================= video
 
 [[device]]

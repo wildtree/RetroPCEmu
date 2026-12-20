@@ -24,8 +24,9 @@
 ;
 ; Files: fb_math.inc (arithmetic), fb_core.inc (command level, text, errors),
 ; fb_expr.inc (expressions, variables, strings), fb_stmt.inc (statements),
-; fb_io.inc (BIOS, sub system, keyboard, cassette bits), fb_mach.inc (screen,
-; graphics, sound, cassette files), fb_words.inc (reserved words).
+; fb_io.inc (screen output, line input, keyboard), fb_bios.inc (the BIOS, the sub
+; system, cassette bits, together for copies in RAM), fb_mach.inc (screen, graphics,
+; sound, cassette files), fb_words.inc (reserved words).
 
         cpu 6809
         setdp 0
@@ -119,7 +120,7 @@ RUNFLG  equ 02EEh           ; CF77h: 3 runs what is loaded
 LDMFLG  equ 02F0h           ; CF77h: 0 LOADM, else LOAD
 LDMOFS  equ 02F1h           ; CF77h: LOADM's offset
 LINES   equ 030Dh           ; screen lines
-SCRL1   equ 030Eh
+SCRL1   equ 030Eh           ; the scroll area: its first line and its last
 SCRL2   equ 030Fh
 FKEYDSP equ 0310h           ; function key display
 BRKFLG  equ 0313h           ; BREAK pressed
@@ -129,8 +130,11 @@ KBUF    equ 033Ah           ; the tokenized line (259 bytes)
 LBUF    equ 043Dh           ; the line typed (256 bytes)
 INTCNT  equ 059Ah
 USRTOP  equ 059Dh           ; last byte of user RAM - 1
+DSKMOD  equ 059Fh           ; nonzero in DISK mode (the EXAS compiler then keeps
+                            ; 7100h-7FFFh while it works)
 BRCB    equ 05A0h           ; RCB BASIC uses for the BIOS
-CONCTL  equ 05A8h           ; console control (bit 0: cursor shown)
+CONCTL  equ 05A8h           ; console control (bit 0: cursor shown, 1: orders, 5: a
+                            ; CR is a CR and an LF; BASIC sends both)
 PRTECHO equ 05ACh
 MONO    equ 05ADh
 PFJUMP  equ 05B1h
@@ -261,16 +265,12 @@ USINGP  equ 0C9h            ; PRINT USING: format string (len, address)
 USINGI  equ 0CCh            ; PRINT USING: position
 GX      equ 0CDh            ; graphics: 2 bytes each
 GY      equ 0CFh
-PSTAT   equ 0D2h            ; PRINT: flags
-PSAV    equ 0D3h            ; 2
-KANJ1   equ 0D5h            ; first byte of a kanji code (PRINT of kanji)
-STRP    equ 0D6h            ; 2
-FNDES   equ 0D8h            ; -
-RESTXT  equ 0DBh            ; RESUME: 2
+CHRGET  equ 0D2h            ; F-BASIC's CHRGET in RAM (D2h-DDh, around TP): programs
+                            ; borrowing the ROM's statements call it
+PSTAT   equ 0E0h            ; PRINT: flags
 NDIG    equ 0E1h            ; fout: digits
 XEXP    equ 0E2h            ; fout: decimal exponent (2)
 ATNF    equ 025h            ; ATN: what was done to the argument
-SPARE   equ 0E4h            ; E4h-EAh free
 GCTOP   equ 0EFh            ; garbage collection: top of the strings moved (2)
 GCLIM   equ 0F1h            ; strings from here up are done (2)
 GCBEST  equ 0F3h            ; descriptor of the highest string below GCLIM (2)
@@ -282,6 +282,10 @@ KEYCHR  equ 0FBh            ; key read ahead (0: none)
 SAVEPT  equ 0FCh            ; 2
 EDITF   equ 0FEh            ; 1: the program was changed (no CONT)
 
+EDCNT   equ 02E7h           ; 2: how many characters a line lists as
+RETAD   equ 02E7h           ; CLEAR: where it goes on (2)
+STRP    equ 02E9h           ; fout, PRINT USING: 2
+RSTK    equ 02EBh           ; a statement called by machine code: its S (0: none)
 FBUF    equ 0180h           ; number output (32 bytes)
 DIGBUF  equ 01A0h           ; digits (20)
 FNSAVE  equ 01B4h           ; DEF FN: the parameter's old value (12)
@@ -382,8 +386,12 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
 ; The documented entry points: each jumps to the routine (placed anywhere).
         org 848Bh
         jmp cold                ; cold start (A = 0: ROM mode)
-        org 8684h
-        jmp hot                 ; hot start
+        org 8684h               ; hot start: the carry for the screen's start too
+        clra
+        tfr a,dp
+        orcc #51h
+        jmp hot                 ; 8689h (no carry, DP = 0): where EXAS-FM comes back to
+                                ; BASIC, what it wrote still on the screen
         org 8656h
         jmp scrini              ; screen settings to the default
         org 86A6h
@@ -418,16 +426,27 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp crdo2               ; newline unless at column 0
         org 9B50h
         jmp crdo                ; newline
+        org 8FD0h
+        jmp nxtstt              ; the next statement
+        org 9012h               ; statements machine code calls with TP at their
+        jsr romst               ; parameters (the EXAS compiler's programs)
+        fdb s_run
         org 9BDBh
         jmp strout1             ; print from X+1 to a 0
         org 9C16h
         jmp strout2             ; print B characters from X
+        org 9CB8h               ; (the kanji's preparation and end: not needed here)
+        rts
+        org 9CC3h
+        rts
         org 0ABF4h
         jmp monitor
         org 0AC37h
         jmp hexd                ; D in hex
         org 0AC3Dh
         jmp hexa                ; A in hex
+        org 0ADDCh
+        jmp lpopen              ; HARDC
         org 0B1BAh
         jmp movf2               ; X -> FAC2
         org 0B301h
@@ -468,16 +487,23 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp fneg
         org 0BDC9h
         jmp fneg                ; (the analysis manual's address)
+        org 0C16Fh
+        jmp linexp              ; the line at X ([A2h]) as text to 043Dh
         org 0C495h
         jmp upcase
         org 0C63Dh
         jmp runprg              ; run the program
         org 0C730h
         jmp relink              ; the link pointers from [33h]
+        org 0C77Bh
+        jmp clrrom              ; CLEAR
         org 0C80Ah
         jmp palset
         org 0C8BCh
         jmp scrset
+        org 0CD3Eh
+        jsr romst
+        fdb s_save
         org 0CDD1h
         jmp savbas              ; save the BASIC program
         org 0CE1Bh
@@ -490,6 +516,9 @@ ROMSTAMP equ (error+chrget+chrgot+frestr+ptrget+frmbyt+getfn2+fopen+fclos1+cgetb
         jmp fopenr
         org 0CEDFh
         jmp fopenw
+        org 0CF31h
+        jsr romst
+        fdb s_load
         org 0CF77h
         jmp dload
         org 0D072h
@@ -527,7 +556,7 @@ hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
         org 0DA6Dh
         jmp locate
         org 0DA8Bh
-        jmp scrcls
+        jmp scrcls              ; the screen cleared (B as CLS's parameter)
         org 0DAEFh
         jmp cursof
         org 0DAF6h
@@ -546,12 +575,26 @@ hkrts:  rts                     ; 05DFh / 05E2h returns or jumps here
         jmp keyin               ; key, waiting
         org 0DB6Dh
         jmp keyget              ; key or carry set
+        org 0DB98h
+        jmp keyls1              ; KEY LIST
+        org 0E190h
+        jmp datday              ; DATE: the day of the year to FAC1
         org 0E2E9h
-        jmp clkset
+        jmp clkset              ; the six digits at 02F4h to the clock
+        org 0E34Dh
+        jmp clkdig              ; the clock to six digits at 02F4h
         org 0E350h
         jmp clkget
+        org 0E453h
+        rts                     ; (the ATTENTION of a new day: the clock has the date)
+        org 0E552h
+        jsr romst
+        fdb s_circle
         org 0EB77h
         jmp mpage
+        org 0EB9Ah
+        jsr romst
+        fdb s_kill
         org 0EBCFh
         jmp psgset
         org 0EBE5h
@@ -580,5 +623,6 @@ irqset: sta IRQMSK              ; the IRQ mask A (EC20h)
         include "fb_math.inc"
         include "fb_stmt.inc"
         include "fb_io.inc"
+        include "fb_bios.inc"
         include "fb_mach.inc"
         include "fb_words.inc"

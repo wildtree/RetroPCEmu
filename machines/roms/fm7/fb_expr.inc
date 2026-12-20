@@ -2050,8 +2050,8 @@ f_time: cmpa #'$'
 ; DATE$: "yy/mm/dd" (kept at 02FAh)
 f_date: lbsr rtcdat             ; (from the clock, if any)
         cmpa #'$'
-        beq .s
-        ldx #02FAh              ; DATE: the day of the year (1 January: 1)
+        beq datstr
+datday: ldx #02FAh              ; DATE: the day of the year (1 January: 1)
         lbsr .n
         pshs b                  ; the year
         lbsr .n
@@ -2090,7 +2090,7 @@ f_date: lbsr rtcdat             ; (from the clock, if any)
         addb ,x+
         rts
 .cum:   fdb 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
-.s:     lbsr chrget
+datstr: lbsr chrget
         ldx #02FAh
         ldu #FBUF
         ldb #3
@@ -2233,6 +2233,7 @@ usrfn:  clrb
         jsr [,s++]
         rts
 
+        org auto
 ; The number after USR as a number in the text: B (0-9), TP after it
 usrnum: ldx TP
         lbsr conint

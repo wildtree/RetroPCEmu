@@ -999,8 +999,9 @@ conset: pshs b
         cmpb #2
         beq .cx
         lbsr clsall
-        clr CX
-        clr CY
+        clr CX                  ; the scroll area's first line
+        lda NLIN+1
+        sta CY
         bra .pf
 .keep:  lbsr redraw
 .cx:    lda CX

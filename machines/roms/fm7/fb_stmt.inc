@@ -200,7 +200,13 @@ deftyp: stb TMP5
 
         org auto
 ; CLEAR [string space] [, top + 1] (no string space: the one there is)
+; CLEAR called by machine code (C77Bh), which then has its stack below the strings
+clrrom: puls x
+        bra clearx
 s_clear:
+        ldx #nxtstt
+clearx: stx RETAD
+        lbsr chrgot
         beq .def
         cmpa #','
         bne .n
@@ -229,9 +235,9 @@ s_clear:
 .s:     lbsr clrvar
         ldd TMP3
         lbsr setstr
-        lbra nxtstt
+        jmp [RETAD]
 .def:   lbsr clrvar
-        lbra nxtstt
+        jmp [RETAD]
 
 ; SWAP a, b (the same type)
 s_swap: ldd TP
@@ -2145,10 +2151,11 @@ s_list: cmpa #'"'
 ; DELETE range
 s_del:  lbsr lrange
         lbsr endchk
-        bsr dellin
+        lbsr dellin
         lbsr clrvar
         lbra ready
 
+        org auto
 ; The lines from WRK2 to WRK2+2 deleted (Illegal Function Call if there are none)
 dellin: bsr delrng
         lbeq fcerr
@@ -2204,7 +2211,6 @@ s_auto: ldd #10
         lbra mainlp
 
 ; EDIT [line]: the line listed and the cursor put at its start
-EDCNT   equ 0D3h            ; (PSAV) characters a line lists as
 s_edit: lbsr linget
         bcc .n
         ldd DOTLN
@@ -2886,7 +2892,10 @@ keytrp: ldb #10
         org auto
 keylst: lbsr chrget
         lbsr endchk
-        ldb #1
+        bsr keyls1
+        lbra nxtstt
+; The PF keys' strings on the screen, returning (DB98h)
+keyls1: ldb #1
 .k:     pshs b
         stb SUBBUF+3
         lda #2Bh                ; GETPF
@@ -2908,7 +2917,7 @@ keylst: lbsr chrget
         incb
         cmpb #10
         bls .k
-        lbra nxtstt
+        lbra outfl
 
 ; INTERVAL seconds / INTERVAL ON | OFF | STOP
 s_intv: cmpa #TK_ON

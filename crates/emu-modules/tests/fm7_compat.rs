@@ -3061,3 +3061,275 @@ fn break_entry_8fe1_looks_at_the_carry() {
     let t = run_basic(&mut m, "cont\n", 2);
     assert!(t.trim_end().ends_with("cont\nc\nReady"), "{}", t);
 }
+
+/// The code of `src` at its address, with F-BASIC's names for what it calls.
+fn load_asm(m: &mut Machine, org: u32, src: &str) {
+    let prog = emu_asm::assemble(&format!("        cpu 6809\n        org {}\n{}", org, src)).expect("the code assembles");
+    for (i, b) in prog.bytes.iter().enumerate() {
+        m.mem_write("main", org + i as u32, *b).unwrap();
+    }
+}
+
+/// A ROM card read a byte at a time at FDFCh (FDFDh: the next, FDFEh: from the
+/// start), as EXAS-FM's compiler: its image copied behind the BASIC ROM and run
+/// there, F176h-FBFFh of the ROM copied to the RAM too and the BIOS called in that
+/// copy, with nothing else of the ROM there. 8689h goes back to BASIC.
+#[test]
+fn a_rom_card_runs_behind_the_rom_with_a_copy_of_the_bios() {
+    let mut m = basic();
+    assert_eq!(m.io_read("main_io", 0xFDFC), Some(0xFF), "no card");
+    let card = emu_asm::assemble(
+        "        cpu 6809
+        org 9000h
+        ldx #rcb
+        jsr 0F17Dh
+        sts 6FFEh
+        jmp 6F00h
+rcb:    fcb 14h, 0
+        fdb msg
+        fdb 10
+        fcb 0, 80h
+msg:    fcc \"CARD\"
+        fcb 0Dh, 0Ah
+        fcc \"TWO\"
+        fcb 0Dh
+",
+    )
+    .expect("the card assembles")
+    .bytes;
+    m.insert_media("cart", card.clone(), "CARD.rom").unwrap();
+    load_asm(
+        &mut m,
+        0x6000,
+        &format!(
+            "        orcc #50h
+        sta 0FDFEh
+        ldx #9000h              ; the card behind the ROM
+.c:     lda 0FDFCh
+        sta 0FDFDh
+        sta ,x+
+        cmpx #9000h+{}
+        bne .c
+        lda #3Fh                ; nothing left of the rest
+.f:     sta ,x+
+        cmpx #0F176h
+        bne .f
+        ldx #8000h
+.g:     sta ,x+
+        cmpx #9000h
+        bne .g
+        ldx #0F176h             ; the BIOS
+        lda 0FD0Fh
+.b:     lda ,x
+        sta ,x+
+        cmpx #0FC00h
+        bne .b
+        sta 0FD0Fh              ; the ROM off
+        jmp 9000h
+",
+            card.len()
+        ),
+    );
+    load_asm(&mut m, 0x6F00, "        lda 0FD0Fh\n        clra\n        tfr a,dp\n        jmp 8689h\n");
+    let t = run_basic(&mut m, "cls:exec &h6000\n", 2);
+    assert!(t.trim_end().ends_with("CARD\nTWO\nReady"), "{}", t);
+    // again from the start of the card
+    let t = run_basic(&mut m, "cls:exec &h6000\n", 2);
+    assert!(t.trim_end().ends_with("CARD\nTWO\nReady"), "{}", t);
+    m.eject_media("cart");
+    assert_eq!(m.io_read("main_io", 0xFDFC), Some(0xFF), "no card");
+}
+
+/// What the EXAS compiler's programs take from the ROM: CHRGET in the RAM (D2h, D8h)
+/// and the statements' routines at F-BASIC's addresses, returning to the caller.
+#[test]
+fn machine_code_calls_the_statements_at_f_basics_addresses() {
+    let mut m = basic();
+    load_asm(
+        &mut m,
+        0x6000,
+        "        ldd <0D9h               ; (EXEC's own place in the program)
+        std 6820h
+        ldu #list
+.l:     ldd ,u++                ; the parameters (- 1), the statement
+        beq .e
+        std <0D9h
+        pshs u
+        jsr <0D2h
+        jsr [,u]
+        puls u
+        leau 2,u
+        bra .l
+.e:     ldx #0A447h+17          ; the second error message
+        ldu #6800h
+.m:     lda ,x+
+        sta ,u+
+        bne .m
+        ldx #02F4h              ; 12:34:56
+        ldd #0102h
+        std ,x++
+        ldd #0304h
+        std ,x++
+        ldd #0506h
+        std ,x
+        jsr 0E2E9h
+        ldd #0
+        std 02F4h
+        std 02F6h
+        jsr 0E34Dh
+        ldd 02F4h
+        std 6810h
+        ldd 02F6h
+        std 6812h
+        ldx #02FAh              ; 84/04/01
+        ldd #0804h
+        std ,x++
+        ldd #0004h
+        std ,x++
+        ldd #0001h
+        std ,x
+        jsr 0E190h
+        ldd 76h
+        std 6814h
+        ldd #p3-1               ; CHRGET's classes: a number, a letter, the end
+        std <0D9h
+        ldu #6816h
+        ldb #3
+.g:     pshs b
+        jsr <0D2h
+        pshs cc
+        sta ,u+
+        puls a
+        anda #05h
+        sta ,u+
+        puls b
+        decb
+        bne .g
+        jsr 0DB98h              ; KEY LIST
+        ldd 6820h
+        std <0D9h
+        rts
+list:   fdb p1-1, 0E552h, p2-1, 0EB9Ah, 0
+p1:     fcc \"(\"
+        fcb 0FEh, 2, 0, 100
+        fcc \",\"
+        fcb 0FEh, 2, 0, 50
+        fcc \"),\"
+        fcb 0FEh, 2, 0, 20
+        fcc \",\"
+        fcb 0FEh, 2, 0, 4, 0
+p2:     fcc \"X\"
+        fcb 0
+p3:     fcc \"1  A\"
+        fcb 0
+",
+    );
+    // without a disk BASIC, KILL is an error: it ends the machine code, the stack too
+    let t = run_basic(&mut m, "cls:exec &h6000\n", 2);
+    assert!(t.contains("Device Unavailable\nReady"), "{}", t);
+    assert_eq!(dot(&mut m, 120, 50), 4, "CIRCLE");
+    // without it, everything returns, to a program too
+    for a in 0..0x200 {
+        if m.mem_read("main", 0x6000 + a) == Some(0xEB) && m.mem_read("main", 0x6001 + a) == Some(0x9A) {
+            m.mem_write("main", 0x5FFE + a, 0).unwrap();
+            m.mem_write("main", 0x5FFF + a, 0).unwrap();
+        }
+    }
+    let t = run_basic(&mut m, "cls:new\n10 exec &h6000\n20 print \"back\":error 5\nrun\n", 2);
+    assert!(t.contains("\nSCREEN 7,7\nHARDC\nback\nIllegal Function Call in 20\nReady"), "{}", t);
+    let at = |m: &mut Machine, a: u32, n: u32| (a..a + n).map(|x| m.mem_read("main", x).unwrap()).collect::<Vec<u8>>();
+    assert_eq!(at(&mut m, 0x6800, 13), b"Syntax Error\0");
+    assert_eq!(at(&mut m, 0x6810, 4), [1, 2, 3, 4], "the clock");
+    assert_eq!(at(&mut m, 0x6814, 2), [0, 92], "1 April of a leap year");
+    assert_eq!(at(&mut m, 0x6816, 6), [b'1', 1, b'A', 0, 0, 4], "CHRGET");
+}
+
+/// CLEAR (C77Bh) moves the stack and still goes back to the machine code; LOAD and
+/// SAVE (CF31h, CD3Eh) are called with the M of LOADM and SAVEM; 8FD0h goes on with
+/// the program.
+#[test]
+fn machine_code_clears_and_saves_through_the_rom() {
+    let mut m = disk_basic_with("1", "1");
+    assert_ne!(m.mem_read("main", 0x059F), Some(0), "DISK mode's mark");
+    load_asm(
+        &mut m,
+        0x6800,
+        "        ldd <0D9h
+        pshs d
+        ldd #clr-1
+        std <0D9h
+        jsr <0D2h
+        puls d                  ; (the stack goes)
+        std 6900h
+        jsr 0C77Bh
+        sts 6902h
+        ldd #sav-1
+        std <0D9h
+        jsr <0D2h
+        jsr 0CD3Eh
+        clr 5000h
+        ldd #lod-1
+        std <0D9h
+        jsr <0D2h
+        jsr 0CF31h
+        ldd 6900h
+        std <0D9h
+        jmp 8FD0h
+clr:    fcb 0FEh, 2
+        fdb 200
+        fcc \",\"
+        fcb 0FEh, 2
+        fdb 5000h
+        fcb 0
+sav:    fcc \"M\"
+        fcb 22h
+        fcc \"ABC\"
+        fcb 22h, 2Ch
+        fcb 0FEh, 2
+        fdb 5000h
+        fcc \",\"
+        fcb 0FEh, 2
+        fdb 500Fh
+        fcc \",\"
+        fcb 0FEh, 2
+        fdb 5000h
+        fcb 0
+lod:    fcc \"M\"
+        fcb 22h
+        fcc \"ABC\"
+        fcb 22h
+        fcb 0
+",
+    );
+    m.mem_write("main", 0x5000, 0x77).unwrap();
+    let t = run_basic(&mut m, "cls:new\n10 a=1:exec &h6800\n20 print a;peek(&h5000)\nrun\n", 12);
+    assert!(t.trim_end().ends_with("\nrun\n 0  119\nReady"), "{}", t);
+    let s = u16::from_be_bytes([m.mem_read("main", 0x6902).unwrap(), m.mem_read("main", 0x6903).unwrap()]);
+    assert!(s <= 0x5000 - 200, "{:04X}", s);
+}
+
+/// C16Fh: a line as its words at 043Dh, ended by a 0.
+#[test]
+fn c16f_writes_a_line_out() {
+    let mut m = basic();
+    load_asm(&mut m, 0x6000, "        ldx <33h\n        stx <0A2h\n        jsr 0C16Fh\n        ldx #043Dh\n        ldu #6800h\n.c:     lda ,x+\n        sta ,u+\n        bne .c\n        clr <0A2h\n        clr <0A3h\n        rts\n");
+    run_basic(&mut m, "new\n10 for i=1 to &h1f:print \"a\";i:next 'x\n", 1);
+    run_basic(&mut m, "exec &h6000\n", 1);
+    let s: Vec<u8> = (0x6800..0x6900u32).map(|a| m.mem_read("main", a).unwrap()).take_while(|&b| b != 0).collect();
+    assert_eq!(String::from_utf8_lossy(&s), "FOR I=1 TO &H1F:PRINT \"a\";I:NEXT 'x");
+}
+
+/// The scroll area's last line is at 030Fh, and a BIOS output ends its lines with a
+/// CR and an LF (05A8h has no "LF after a CR").
+#[test]
+fn the_console_work_area_is_f_basics() {
+    let mut m = basic();
+    let at = |m: &mut Machine, a: u32| m.mem_read("main", a).unwrap();
+    assert_eq!((at(&mut m, 0x30E), at(&mut m, 0x30F), at(&mut m, 0x5A8) & 0x20), (0, 24, 0));
+    run_basic(&mut m, "cls:console 5,10\n", 1);
+    assert_eq!((at(&mut m, 0x30E), at(&mut m, 0x30F)), (5, 14));
+    run_basic(&mut m, "cls:console 0\n", 1);
+    assert_eq!((at(&mut m, 0x30E), at(&mut m, 0x30F)), (0, 14));
+    let t = run_basic(&mut m, "cls:console 20\n", 1);
+    assert!(t.contains("Illegal Function Call"), "{}", t);
+}
