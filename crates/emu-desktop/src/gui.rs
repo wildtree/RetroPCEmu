@@ -2038,7 +2038,10 @@ impl Gui {
                         }
                     }
                 }
-                ui.separator();
+                let rom = kind == MediaKind::Other;
+                if !rom {
+                    ui.separator();
+                }
                 match kind {
                     MediaKind::Tape => {
                         let tp = st.tape.clone().unwrap_or_default();
@@ -2053,6 +2056,8 @@ impl Gui {
                             acts.push(Action::NewMedia(s.clone(), MediaCmd::Record));
                         }
                     }
+                    // a ROM cartridge or card: nothing to make, protect or save
+                    MediaKind::Other => {}
                     _ => {
                         if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             acts.push(Action::NewMedia(s.clone(), MediaCmd::NewBlank));
@@ -2071,15 +2076,17 @@ impl Gui {
                 }
                 ui.separator();
                 ui.add_enabled_ui(st.loaded, |ui| {
-                    ui.columns(2, |c| {
-                        if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("上書き保存", "Save"))).inner.clicked() {
-                            acts.push(Action::Save(s.clone()));
-                        }
-                        if item(&mut c[1], "📥", t("別名で保存…", "Save as…")).clicked() {
-                            acts.push(Action::SaveAsDialog(s.clone()));
-                            *nav = Some(None);
-                        }
-                    });
+                    if !rom {
+                        ui.columns(2, |c| {
+                            if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("上書き保存", "Save"))).inner.clicked() {
+                                acts.push(Action::Save(s.clone()));
+                            }
+                            if item(&mut c[1], "📥", t("別名で保存…", "Save as…")).clicked() {
+                                acts.push(Action::SaveAsDialog(s.clone()));
+                                *nav = Some(None);
+                            }
+                        });
+                    }
                     if item(ui, "⏏", t("取り出し", "Eject")).clicked() {
                         acts.push(Action::Eject(s.clone()));
                     }
@@ -2703,6 +2710,27 @@ mod panel_tests {
         assert_eq!(g.panel, Some(Panel::System));
         tap(&mut g, &ctx, "Machine");
         assert_eq!(g.panel, Some(Panel::Machines));
+    }
+
+    /// A ROM slot's page opens and ejects: a blank disk, the write protect tab and
+    /// saving are a disk's.
+    #[test]
+    fn a_rom_slot_offers_no_blank_disk() {
+        let _ = gui(); // (the settings folder)
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../machines/fm7_compat.toml");
+        let mut g = Gui::new(crate::load_machine(&path).unwrap(), path, vec![], None);
+        let ctx = egui::Context::default();
+        g.m.insert_media("cart", vec![1, 2, 3], "CARD.rom").unwrap();
+        for (slot, disk) in [("cart", false), ("fdd0", true)] {
+            g.panel = Some(Panel::Slot(slot.into()));
+            frame(&mut g, &ctx, vec![]); // the page's first frame only measures it
+            let out = frame(&mut g, &ctx, vec![]);
+            for s in ["New blank disk", "Save as"] {
+                assert_eq!(find(&out, s).is_some(), disk, "{}: {}", slot, s);
+            }
+            assert!(find(&out, "Write protect").is_none(), "{}", slot);
+            assert!(find(&out, "Open").is_some() && find(&out, "Eject").is_some(), "{}", slot);
+        }
     }
 
     /// The slot page's Save writes the file and takes "(modified)" away, and

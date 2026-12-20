@@ -2406,7 +2406,10 @@ impl WebApp {
                 if served > 0 && sub(ui, "🌐", &format!("{} ({})", t("サーバー", "On the site"), served)).clicked() {
                     *nav = Some(Some(Panel::Server(s.clone())));
                 }
-                ui.separator();
+                let rom = sl.info.kind == MediaKind::Other;
+                if !rom {
+                    ui.separator();
+                }
                 match sl.info.kind {
                     MediaKind::Tape => {
                         let tp = st.tape.clone().unwrap_or_default();
@@ -2424,6 +2427,8 @@ impl WebApp {
                             acts.push(Action::Media(s.clone(), MediaCmd::Record));
                         }
                     }
+                    // a ROM cartridge or card: nothing to make, protect or save
+                    MediaKind::Other => {}
                     _ => {
                         if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             if st.loaded {
@@ -2445,14 +2450,16 @@ impl WebApp {
                 }
                 ui.separator();
                 ui.add_enabled_ui(st.loaded, |ui| {
-                    ui.columns(2, |c| {
-                        if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("ブラウザ内に保存", "Save in browser"))).inner.clicked() {
-                            acts.push(Action::Save(s.clone()));
-                        }
-                        if c[1].add_enabled_ui(!self.download_locked(), |ui| item(ui, "📥", t("ダウンロード", "Download"))).inner.clicked() {
-                            acts.push(Action::Download(s.clone()));
-                        }
-                    });
+                    if !rom {
+                        ui.columns(2, |c| {
+                            if c[0].add_enabled_ui(st.modified, |ui| item(ui, "💾", t("ブラウザ内に保存", "Save in browser"))).inner.clicked() {
+                                acts.push(Action::Save(s.clone()));
+                            }
+                            if c[1].add_enabled_ui(!self.download_locked(), |ui| item(ui, "📥", t("ダウンロード", "Download"))).inner.clicked() {
+                                acts.push(Action::Download(s.clone()));
+                            }
+                        });
+                    }
                     if item(ui, "⏏", t("取り出し", "Eject")).clicked() {
                         acts.push(Action::Eject(s.clone()));
                     }
