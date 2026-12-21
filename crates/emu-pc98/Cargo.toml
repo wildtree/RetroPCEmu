@@ -6,4 +6,5 @@ rust-version.workspace = true
 
 [dependencies]
 emu-core = { path = "../emu-core" }
+emu-chips = { path = "../emu-chips" }
 toml = "0.8"

@@ -6,12 +6,15 @@
 #   - 2MB of RAM as it comes (up to 12MB, a switch)
 #   - E8E00Bh reads FEh at 16MHz (FFh at 10MHz)
 #   - the XVI's IPL ROM (IPLROMXV.DAT)
-# Not emulated: the built-in SCSI (MB89352 at E96020h and its ROM at FC0000h:
-# the IPL finds no SCSI and boots from the floppy drives), the coprocessor
-# socket.
+#   - the SCSI inside: an MB89352 at E96021h-E9603Fh (odd addresses), its ROM
+#     at FC0000h; hard disks at SCSI IDs 0-6 (slots scsi0-scsi6; the SPC is ID
+#     7), images of 512-byte blocks (HDS) or HDI / NHD; no SASI port
+# Not emulated: the coprocessor socket.
 #
 # ROM files (in <data dir>/X68000/ROM): IPLROMXV.DAT (128KB, the XVI's IPL ROM
-# SHARP released), CGROM.DAT (768KB, optional: as on x68000.toml).
+# SHARP released), CGROM.DAT (768KB, optional: as on x68000.toml), SCSIINROM.DAT
+# (8KB, optional: without it the IPL finds no SCSI and the hard disks are not
+# used; tools/make_x68k_scsirom.py makes one from a Human68k 3.02 system disk).
 
 include = ["parts/x68000_hw.toml"]
 
@@ -62,3 +65,57 @@ choices = [
 [[signal]]
 name = "mpu_id"
 expr = "clock16 ? 0xFE : 0xFF"
+
+# ======================================================================= hard disks
+
+[[region]]
+name = "scsirom"
+size = 0x2000
+fill = 0xFF
+optional = true
+files = [{ file = "SCSIINROM.DAT", offset = 0 }]
+
+[[map]]
+space = "main"
+range = [0xFC0000, 0xFC1FFF]
+read = "scsirom"
+write = "none"
+
+# the SCSI inside: the SPC's 16 registers at E96021h, E96023h, ... (SCSI ID 7;
+# the IOCS polls it, its interrupt is not used)
+[[device]]
+name = "spc"
+type = "mb89352"
+slot_prefix = "scsi"
+ids = 7
+io = { space = "io", base = 0x16021, stride = 2 }
+outputs = { int = "spc_int", drq = "spc_drq" }
+
+# no SASI port: E96001h-E96007h read 0 (never busy)
+[[io]]
+space = "io"
+port = 0x16001
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16003
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16005
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16007
+read = "0"
+
+[[signal]]
+name = "hdd_int"
+expr = "0"
+
+[[signal]]
+name = "hdd_drq"
+expr = "0"

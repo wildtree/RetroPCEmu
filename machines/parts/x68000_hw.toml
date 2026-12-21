@@ -4,6 +4,8 @@
 #   ram_mb   switch: the megabytes of RAM fitted (1, 2, 4, ..., 12)
 #   mpu_id   signal: what E8E00Bh reads (the MPU type and clock: FFh 68000 at
 #            10MHz, FEh 68000 at 16MHz)
+#   hdd_int, hdd_drq  signals: the hard disk port's (E96000h) interrupt to the
+#            IOC and request to DMA channel 1 (the SASI port, or the SCSI inside)
 # and [clock.cpu] to change the CPU's clock from 10MHz.
 # The memory map is described in x68000.toml.
 
@@ -294,7 +296,7 @@ space = "main"
 dack_space = "dack"
 cpu = "cpu"
 io = { space = "io", base = 0x4000 }
-inputs = { req0 = "fdc_drq", req3 = "adpcm_req" }
+inputs = { req0 = "fdc_drq", req1 = "hdd_drq", req3 = "adpcm_req" }
 outputs = { int = "dmac_int", done0 = "fdc_tc" }
 
 [[device]]
@@ -318,29 +320,8 @@ fdc = "fdc"
 drives = 2
 io = [{ space = "io", base = 0x1C001, reg = 0, count = 1 }, { space = "io", base = 0x1C003, reg = 1, count = 1 },
       { space = "io", base = 0x14005, reg = 2, count = 1 }, { space = "io", base = 0x14007, reg = 3, count = 1 }]
-inputs = { fdc = "fdc_int" }
+inputs = { fdc = "fdc_int", hdd = "hdd_int" }
 outputs = { int = "ioc_int", ready = "fdd_ready" }
-
-# SASI: no hard disk, the status reads 0 (never busy)
-[[io]]
-space = "io"
-port = 0x16001
-read = "0"
-
-[[io]]
-space = "io"
-port = 0x16003
-read = "0"
-
-[[io]]
-space = "io"
-port = 0x16005
-read = "0"
-
-[[io]]
-space = "io"
-port = 0x16007
-read = "0"
 
 # ======================================================================= sound
 

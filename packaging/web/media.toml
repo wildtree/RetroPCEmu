@@ -1,5 +1,5 @@
 # media.toml: put it in data/<machine>/ (e.g. data/PC-8801FH-IPL/media.toml) of the
-# browser version's site. Images go in data/<machine>/DISK, TAPE and SLOT.
+# browser version's site. Images go in data/<machine>/DISK, TAPE, SLOT and HDD.
 #
 # Order: the plain settings (name = value) first, the tables ([insert], [on_update])
 # last. In TOML everything below a [table] line belongs to that table. (The page

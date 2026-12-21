@@ -153,8 +153,9 @@ enum Action {
     TapeTurbo(bool),
     UiScale(f32),
     SoftKeyboard(bool),
-    /// a new tape (MediaCmd::Record) or blank disk (NewBlank) in place of what is
-    /// in the slot, named in the machine's TAPE / DISK folder
+    /// a new tape (MediaCmd::Record), blank disk (NewBlank) or hard disk
+    /// (NewHardDisk) in place of what is in the slot, named in the machine's
+    /// TAPE / DISK / HDD folder
     NewMedia(String, MediaCmd),
     /// show or hide the debug window (which switches the debugger on and off)
     Debugger(bool),
@@ -543,6 +544,7 @@ fn kind_key(k: MediaKind) -> &'static str {
         MediaKind::Floppy => "floppy",
         MediaKind::Tape => "tape",
         MediaKind::QuickDisk => "quickdisk",
+        MediaKind::HardDisk => "harddisk",
         MediaKind::Other => "other",
     }
 }
@@ -572,6 +574,7 @@ fn slot_label(slots: &[emu_modules::emu_core::machine::MediaSlot], slot: &str) -
         MediaKind::Tape => format!("{} {}", t("テープ", "Tape"), n),
         MediaKind::QuickDisk if !many => t("クイックディスク", "Quick Disk").to_string(),
         MediaKind::QuickDisk => format!("{} {}", t("クイックディスク", "Quick Disk"), n),
+        MediaKind::HardDisk => format!("{} {}", t("ハードディスク", "Hard disk"), n),
         MediaKind::Other => s.info.label.clone(),
     }
 }
@@ -912,8 +915,8 @@ impl Gui {
         let info = self.m.media_slots().into_iter().find(|s| s.name == slot)?.info;
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match info.kind {
-            // the drive saves in the image's own format (D88 or raw)
-            MediaKind::Floppy | MediaKind::QuickDisk => Some(p.clone()),
+            // the drive saves in the image's own format (D88 or raw, HDI / NHD ...)
+            MediaKind::Floppy | MediaKind::QuickDisk | MediaKind::HardDisk => Some(p.clone()),
             _ => (info.extensions.first() == Some(&ext)).then(|| p.clone()),
         }
     }
@@ -2058,6 +2061,16 @@ impl Gui {
                     }
                     // a ROM cartridge or card: nothing to make, protect or save
                     MediaKind::Other => {}
+                    MediaKind::HardDisk => {
+                        for mb in self.m.media_blank_sizes(&s) {
+                            if item(ui, "🆕", &format!("{} ({}MB)", t("新しいハードディスク", "New hard disk"), mb)).clicked() {
+                                acts.push(Action::NewMedia(s.clone(), MediaCmd::NewHardDisk(mb)));
+                            }
+                        }
+                        if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
+                            acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
+                        }
+                    }
                     _ => {
                         if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             acts.push(Action::NewMedia(s.clone(), MediaCmd::NewBlank));

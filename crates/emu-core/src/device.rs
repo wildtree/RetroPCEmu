@@ -133,6 +133,10 @@ pub trait Device {
     fn media_command(&mut self, _slot: usize, _cmd: MediaCmd, _ctx: &mut Ctx) -> Result<(), String> {
         Err("not supported by this device".into())
     }
+    /// The sizes (MB) of the new hard disks `MediaCmd::NewHardDisk` makes in this slot.
+    fn media_blank_sizes(&self, _slot: usize) -> Vec<u32> {
+        vec![]
+    }
 
     /// Loosely-coupled introspection between devices (e.g. "ch2.addr" on a DMA controller).
     fn query(&self, _key: &str) -> Option<i64> {

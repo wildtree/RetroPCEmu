@@ -82,6 +82,17 @@ choices = [
 ]
 
 [[switch]]
+name = "hdd_board"
+label = "SASI hard disk interface (PC-9801-27)"
+label_ja = "SASI ハードディスクインターフェイス (PC-9801-27)"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
 name = "ems_banks"
 label = "I/O bank memory (EMS)"
 label_ja = "I/Oバンクメモリ (EMS)"
@@ -198,7 +209,7 @@ name = "pic2"
 type = "i8259"
 io = [{ space = "io", base = 0x08, reg = 0, count = 1 },
       { space = "io", base = 0x0A, reg = 1, count = 1 }]
-inputs = { ir2 = "int41", ir3 = "int42", ir4 = "int5", ir5 = "int6" }
+inputs = { ir1 = "int3", ir2 = "int41", ir3 = "int42", ir4 = "int5", ir5 = "int6" }
 outputs = { int = "pic2_int" }
 
 # the expansion bus's interrupt lines
@@ -213,6 +224,10 @@ expr = "mouse_int == 1 && mouse_irq"
 [[signal]]
 name = "int2"
 expr = "mouse_int == 2 && mouse_irq"
+
+[[signal]]
+name = "int3"
+expr = "hdd_board && sasi_irq"
 
 [[signal]]
 name = "int41"
@@ -250,7 +265,7 @@ io = [
   { space = "io", base = 0x21, reg = 17, count = 1 }, { space = "io", base = 0x23, reg = 18, count = 1 },
   { space = "io", base = 0x25, reg = 19, count = 1 }, { space = "io", base = 0x27, reg = 16, count = 1 },
 ]
-inputs = { dreq2 = "fdc_drq && fdmode[1]", dreq3 = "fdc_drq && !fdmode[1]" }
+inputs = { dreq0 = "sasi_drq", dreq2 = "fdc_drq && fdmode[1]", dreq3 = "fdc_drq && !fdmode[1]" }
 outputs = { tc = "dma_tc" }
 
 # ======================================================================= system ports
@@ -373,6 +388,22 @@ io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 
       { space = "dack", base = 2, reg = 4, count = 1 }, { space = "dack", base = 3, reg = 4, count = 1 }]
 inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc", reset = "fdctl[7]" }
 outputs = { int = "fdc_int", drq = "fdc_drq" }
+
+# ======================================================================= hard disks
+
+# The PC-9801-27 SASI interface: 80h data, 82h control / status, DMA channel 0,
+# INT3 (IR9). Drives #1 and #2 are the slots hdd0 / hdd1. The board's own ROM
+# (the hard disk BIOS at D7000h) is not here: the compatible BIOS (bios.asm) has
+# the hard disk calls itself; with NEC's BIOS the board is there for software
+# that drives it directly.
+[[device]]
+name = "sasi"
+type = "pc98_sasi"
+slot_prefix = "hdd"
+io = [{ space = "io", base = 0x80, reg = 0, count = 1 }, { space = "io", base = 0x82, reg = 1, count = 1 },
+      { space = "dack", base = 0, reg = 2, count = 1 }]
+inputs = { tc = "dma_tc", connected = "hdd_board" }
+outputs = { irq = "sasi_irq", drq = "sasi_drq" }
 
 # ======================================================================= video
 

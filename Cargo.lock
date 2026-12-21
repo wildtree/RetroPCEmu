@@ -793,6 +793,7 @@ dependencies = [
 name = "emu-pc98"
 version = "0.9.28"
 dependencies = [
+ "emu-chips",
  "emu-core",
  "toml 0.8.23",
 ]
@@ -826,6 +827,7 @@ dependencies = [
 name = "emu-x68k"
 version = "0.9.28"
 dependencies = [
+ "emu-chips",
  "emu-core",
  "toml 0.8.23",
 ]

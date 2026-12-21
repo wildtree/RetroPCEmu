@@ -10,6 +10,9 @@ pub enum MediaKind {
     Tape,
     /// Sharp Quick Disk (saved back to the file it came from, like a floppy)
     QuickDisk,
+    /// A hard disk drive (saved back to its file in the image's own format; a new
+    /// one is made in one of the sizes the device lists, `Device::media_blank_sizes`)
+    HardDisk,
     Other,
 }
 
@@ -83,4 +86,7 @@ pub enum MediaCmd {
     WriteProtect(bool),
     /// Insert a blank (unformatted) medium.
     NewBlank,
+    /// Insert a new, empty hard disk of this many megabytes (one of the device's
+    /// `media_blank_sizes`).
+    NewHardDisk(u32),
 }

@@ -413,6 +413,12 @@ impl Machine {
         self.media_command(slot, MediaCmd::SelectImage(st.current_image))
     }
 
+    /// The sizes (MB) of the new hard disks the slot can make (`MediaCmd::NewHardDisk`).
+    pub fn media_blank_sizes(&self, slot: &str) -> Vec<u32> {
+        let Ok(s) = self.slot(slot) else { return vec![] };
+        self.devs[s.dev as usize].borrow().media_blank_sizes(s.index)
+    }
+
     pub fn media_name(&self, slot: &str) -> Option<String> {
         self.media_status(slot).filter(|m| m.loaded).map(|m| m.name)
     }

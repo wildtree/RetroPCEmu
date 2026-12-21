@@ -250,6 +250,7 @@ fn server_folder(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Floppy | MediaKind::QuickDisk => "DISK",
         MediaKind::Tape => "TAPE",
+        MediaKind::HardDisk => "HDD",
         MediaKind::Other => "SLOT",
     }
 }
@@ -277,6 +278,7 @@ fn slot_label(slots: &[emu_modules::emu_core::machine::MediaSlot], slot: &str) -
         MediaKind::Tape => format!("{} {}", t("テープ", "Tape"), n),
         MediaKind::QuickDisk if !many => t("クイックディスク", "Quick Disk").to_string(),
         MediaKind::QuickDisk => format!("{} {}", t("クイックディスク", "Quick Disk"), n),
+        MediaKind::HardDisk => format!("{} {}", t("ハードディスク", "Hard disk"), n),
         MediaKind::Other => s.info.label.clone(),
     }
 }
@@ -1118,7 +1120,7 @@ impl WebApp {
                 }
             }
             Action::Media(slot, cmd) => {
-                let blank = cmd == MediaCmd::NewBlank;
+                let blank = matches!(cmd, MediaCmd::NewBlank | MediaCmd::NewHardDisk(_));
                 if let Some(m) = &mut self.m {
                     if let Err(e) = m.media_command(&slot, cmd) {
                         self.notify(e);
@@ -2462,6 +2464,19 @@ impl WebApp {
                     }
                     // a ROM cartridge or card: nothing to make, protect or save
                     MediaKind::Other => {}
+                    MediaKind::HardDisk => {
+                        for mb in self.m.as_ref().map(|m| m.media_blank_sizes(&s)).unwrap_or_default() {
+                            if item(ui, "🆕", &format!("{} ({}MB)", t("新しいハードディスク", "New hard disk"), mb)).clicked() {
+                                if st.loaded {
+                                    acts.push(Action::Eject(s.clone()));
+                                }
+                                acts.push(Action::Media(s.clone(), MediaCmd::NewHardDisk(mb)));
+                            }
+                        }
+                        if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
+                            acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
+                        }
+                    }
                     _ => {
                         if item(ui, "🆕", t("新しいブランクディスク", "New blank disk")).clicked() {
                             if st.loaded {

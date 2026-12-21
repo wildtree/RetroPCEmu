@@ -172,6 +172,7 @@ pub fn media_icon(kind: emu_core::MediaKind) -> &'static str {
         emu_core::MediaKind::Floppy => "💾",
         emu_core::MediaKind::Tape => "📼",
         emu_core::MediaKind::QuickDisk => "💿",
+        emu_core::MediaKind::HardDisk => "🖴",
         emu_core::MediaKind::Other => "🔌",
     }
 }

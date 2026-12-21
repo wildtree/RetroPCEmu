@@ -401,7 +401,7 @@ impl OnUpdate {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServerMedia {
-    /// (folder: "DISK" / "TAPE" / "SLOT", file name)
+    /// (folder: "DISK" / "TAPE" / "SLOT" / "HDD", file name)
     pub files: Vec<(String, String)>,
     /// (slot, "FOLDER/file")
     pub insert: Vec<(String, String)>,
@@ -416,12 +416,12 @@ pub struct ServerMedia {
 }
 
 /// The folders of `ServerMedia`.
-pub const MEDIA_FOLDERS: [&str; 3] = ["DISK", "TAPE", "SLOT"];
+pub const MEDIA_FOLDERS: [&str; 4] = ["DISK", "TAPE", "SLOT", "HDD"];
 
 /// `[on_update]` as read (beside a plain `on_update`).
 const ON_UPDATE_TABLE: &str = "__on_update_table";
 /// media.toml's plain settings.
-const TOP_LEVEL: [&str; 7] = ["disk", "tape", "slot", "lock_media", "lock_roms", "lock_download", "on_update"];
+const TOP_LEVEL: [&str; 8] = ["disk", "tape", "slot", "hdd", "lock_media", "lock_roms", "lock_download", "on_update"];
 
 impl ServerMedia {
     /// `media.toml`.
@@ -464,7 +464,7 @@ impl ServerMedia {
         for k in keys {
             let v = &t[k];
             match k.as_str() {
-                "disk" | "tape" | "slot" => {
+                "disk" | "tape" | "slot" | "hdd" => {
                     let a = v.as_array().ok_or_else(|| format!("media.toml: {} must be a list of file names", k))?;
                     for x in a {
                         let n = x.as_str().ok_or_else(|| format!("media.toml: {} must be a list of file names", k))?;

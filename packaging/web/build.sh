@@ -8,7 +8,7 @@
 #           Without one the menus are in English.
 #   --data  folder laid out like the desktop data folder (<machine>/ROM/...),
 #           copied to data/ so the page finds ROMs on the server; disk, tape and
-#           cartridge images in <machine>/DISK, TAPE, SLOT are offered in the media
+#           cartridge images in <machine>/DISK, TAPE, SLOT (hard disks: HDD) are offered in the media
 #           panels (see packaging/web/media.toml). ROM images are
 #           copyrighted: only put them on a server that you alone can reach.
 #   --site  site.toml for the page: which machines it offers and whether visitors
@@ -91,7 +91,7 @@ mkdir -p "$out/data"
 if [ -n "$data" ]; then
     cp -R "$data"/. "$out/data/"
 fi
-# the images in data/<machine>/DISK, TAPE and SLOT, for the media panels
+# the images in data/<machine>/DISK, TAPE, SLOT and HDD, for the media panels
 sh "$root/packaging/web/list_media.sh" "$out/data" >/dev/null
 cat > "$out/data/README.txt" <<'EOF'
 ROM images for the browser version, one folder per machine as on the desktop:

@@ -61,6 +61,7 @@ impl DataLayout {
         self.machine_dir(machine).join(match kind {
             crate::MediaKind::Floppy | crate::MediaKind::QuickDisk => "DISK",
             crate::MediaKind::Tape => "TAPE",
+            crate::MediaKind::HardDisk => "HDD",
             crate::MediaKind::Other => "SLOT",
         })
     }

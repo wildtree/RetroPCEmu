@@ -4,12 +4,15 @@
 //! FF0000h's reset vectors): the memory map (RAM sizes, bus errors, SRAM write
 //! protection, the character generator), the MFP's timers and interrupts taken
 //! by the CPU, the DMAC reading a floppy sector from the FDC, the text and
-//! graphic screens and the keyboard.
+//! graphic screens and the keyboard, the SASI port and the XVI's SCSI controller
+//! (a block read and written, as the IOCS drives them).
 //!
 //! With SHARP's IPL ROMs (ROM/X68000/IPLROM.DAT, IPLROMXV.DAT) and a Human68k
 //! system disk (X68K_SYSTEM_DISK, or ROM/X68000/HUMAN302.XDF): the disk boots to
-//! the command prompt. Skipped when either is missing; neither is part of the
-//! repository.
+//! the command prompt; FORMAT.X makes a new SASI disk (and, on the XVI, a SCSI
+//! disk, with the SCSI ROM made as tools/make_x68k_scsirom.py makes it) that the
+//! machine then boots from. Skipped when either is missing; neither is part of
+//! the repository.
 
 use emu_modules::emu_core::{self, key_code, FileSystem, Machine, StdFs, MS, SEC};
 use std::collections::HashMap;
@@ -425,4 +428,326 @@ fn boots_to_the_prompt(file: &str, rom: &str) {
         }
     }
     assert!(prompt.is_some(), "no A> on the screen after {} s", secs);
+}
+
+// ------------------------------------------------------------------ hard disks
+
+/// A 10MB SASI disk (the blocks alone): block n holds n's low byte.
+fn sasi_image() -> Vec<u8> {
+    (0..40788 * 256).map(|i| (i / 256) as u8).collect()
+}
+
+/// The SASI port: select ID 0, a command, its data, the status and message
+/// phases as E96003h shows them; the IOC's HDD request in the status phase; a
+/// block written back to the image; nobody at an ID without a disk.
+#[test]
+fn sasi_reads_and_writes_blocks() {
+    let mut m = machine(IDLE, &[]);
+    m.insert_media("hdd0", sasi_image(), "a.hdf").unwrap();
+    assert_eq!(rd(&mut m, 0xE96003), 0x00, "the bus is free");
+    wr(&mut m, 0xE96007, 0x01);
+    assert_eq!(rd(&mut m, 0xE96003), 0x0B, "command phase: C/D BSY REQ");
+    for b in [0x08, 0, 0, 5, 1, 0] {
+        wr(&mut m, 0xE96001, b);
+    }
+    assert_eq!(rd(&mut m, 0xE96003), 0x07, "data in: I/O BSY REQ");
+    for _ in 0..256 {
+        assert_eq!(rd(&mut m, 0xE96001), 5);
+    }
+    assert_eq!(rd(&mut m, 0xE96003), 0x0F, "status");
+    wr(&mut m, 0xE9C001, 0x08);
+    assert_eq!(rd(&mut m, 0xE9C001) & 0x10, 0x10, "the HDD interrupt request");
+    assert_eq!(rd(&mut m, 0xE96001), 0x00);
+    assert_eq!(rd(&mut m, 0xE96003), 0x1F, "message");
+    assert_eq!(rd(&mut m, 0xE96001), 0x00);
+    assert_eq!(rd(&mut m, 0xE96003), 0x00);
+    assert_eq!(rd(&mut m, 0xE9C001) & 0x10, 0);
+    // a block written
+    wr(&mut m, 0xE96007, 0x01);
+    for b in [0x0A, 0, 0, 7, 1, 0] {
+        wr(&mut m, 0xE96001, b);
+    }
+    assert_eq!(rd(&mut m, 0xE96003), 0x03, "data out: BSY REQ");
+    for _ in 0..256 {
+        wr(&mut m, 0xE96001, 0xA5);
+    }
+    assert_eq!(rd(&mut m, 0xE96001), 0x00, "status: good");
+    rd(&mut m, 0xE96001);
+    let img = m.save_media("hdd0").unwrap();
+    assert!(img[7 * 256..8 * 256].iter().all(|&b| b == 0xA5));
+    assert_eq!(img[8 * 256], 8);
+    // ID 1 has no disk
+    wr(&mut m, 0xE96007, 0x02);
+    assert_eq!(rd(&mut m, 0xE96003), 0x00);
+}
+
+/// The XVI's SPC (MB89352 at E96021h), driven as SHARP's SCSI IOCS drives it.
+const SPC: u32 = 0xE96021;
+const BDID: u32 = 0;
+const SCTL: u32 = 1;
+const SCMD: u32 = 2;
+const INTS: u32 = 4;
+const PSNS: u32 = 5;
+const SSTS: u32 = 6;
+const PCTL: u32 = 8;
+const DREG: u32 = 10;
+const TEMP: u32 = 11;
+
+fn spc_rd(m: &mut Machine, r: u32) -> u8 {
+    rd(m, SPC + 2 * r)
+}
+
+fn spc_wr(m: &mut Machine, r: u32, v: u8) {
+    wr(m, SPC + 2 * r, v)
+}
+
+/// Select `id` (true: it answered) and send `cdb` with the CPU's own handshake.
+fn spc_command(m: &mut Machine, id: u8, cdb: &[u8]) -> bool {
+    assert_eq!(spc_rd(m, SSTS) & 0xF8, 0, "the SPC is free");
+    spc_wr(m, TEMP, 1 << id | 0x80);
+    for (r, v) in [(12, 0x09), (13, 0xC4), (14, 0x03)] {
+        spc_wr(m, r, v);
+    }
+    spc_wr(m, INTS, 0xFF);
+    spc_wr(m, SCMD, 0x20);
+    let ints = spc_rd(m, INTS);
+    spc_wr(m, INTS, ints);
+    if ints != 0x10 {
+        assert_eq!(ints, 0x04, "time out");
+        assert_eq!(spc_rd(m, SSTS) & 0x80, 0x80, "still selecting");
+        spc_wr(m, TEMP, 0);
+        spc_wr(m, INTS, 0x04);
+        assert_eq!(spc_rd(m, INTS), 0x04, "given up");
+        spc_wr(m, INTS, 0x04);
+        assert_eq!(spc_rd(m, SSTS) & 0xA0, 0, "free again");
+        return false;
+    }
+    for &b in cdb {
+        assert_eq!(spc_rd(m, PSNS), 0x8A, "REQ BSY C/D");
+        spc_wr(m, PCTL, 2);
+        spc_wr(m, TEMP, b);
+        spc_wr(m, SCMD, 0xE0);
+        assert_eq!(spc_rd(m, PSNS) & 0xC0, 0x40, "ACK, REQ down");
+        spc_wr(m, SCMD, 0xC0);
+    }
+    true
+}
+
+/// The status and message bytes, then the target lets go.
+fn spc_status(m: &mut Machine) -> u8 {
+    let mut v = [0; 2];
+    for (i, phase) in [3, 7].into_iter().enumerate() {
+        assert_eq!(spc_rd(m, PSNS) & 0x87, 0x80 | phase);
+        spc_wr(m, PCTL, phase);
+        spc_wr(m, SCMD, 0xE0);
+        v[i] = spc_rd(m, TEMP);
+        spc_wr(m, SCMD, 0xC0);
+    }
+    assert_eq!(v[1], 0, "COMMAND COMPLETE");
+    assert_eq!(spc_rd(m, INTS) & 0x20, 0x20, "disconnected");
+    spc_wr(m, INTS, 0xFF);
+    v[0]
+}
+
+/// `n` bytes in through DREG by a transfer command.
+fn spc_data_in(m: &mut Machine, n: u32) -> Vec<u8> {
+    spc_wr(m, PCTL, 1);
+    for (r, v) in [(12, (n >> 16) as u8), (13, (n >> 8) as u8), (14, n as u8)] {
+        spc_wr(m, r, v);
+    }
+    spc_wr(m, SCMD, 0x80);
+    assert_eq!(spc_rd(m, SSTS) & 0xF0, 0xB0, "transferring");
+    let v: Vec<u8> = (0..n)
+        .map(|_| {
+            assert_eq!(spc_rd(m, SSTS) & 1, 0, "DREG holds a byte");
+            spc_rd(m, DREG)
+        })
+        .collect();
+    assert_eq!(spc_rd(m, INTS) & 0x10, 0x10, "the transfer completed");
+    spc_wr(m, INTS, 0x10);
+    v
+}
+
+#[test]
+fn the_xvi_spc_selects_and_reads_a_scsi_disk() {
+    let mut roms = HashMap::new();
+    roms.insert("IPLROMXV.DAT".to_string(), ipl(IDLE));
+    let mut m = build_file("x68000xvi.toml", roms, false);
+    m.reset();
+    m.insert_media("scsi0", (0..2048 * 512).map(|i| (i / 512) as u8).collect(), "a.hds").unwrap();
+    spc_wr(&mut m, SCTL, 0x90);
+    spc_wr(&mut m, BDID, 7);
+    spc_wr(&mut m, SCTL, 0x10);
+    assert_eq!(spc_rd(&mut m, BDID), 0x80);
+    // nobody at ID 2
+    assert!(!spc_command(&mut m, 2, &[]));
+    // a new disk: UNIT ATTENTION first
+    assert!(spc_command(&mut m, 0, &[0x00, 0, 0, 0, 0, 0]));
+    assert_eq!(spc_status(&mut m), 0x02);
+    assert!(spc_command(&mut m, 0, &[0x03, 0, 0, 0, 14, 0]));
+    assert_eq!(spc_data_in(&mut m, 14)[2], 0x06);
+    assert_eq!(spc_status(&mut m), 0x00);
+    assert!(spc_command(&mut m, 0, &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(spc_data_in(&mut m, 8), vec![0, 0, 0x07, 0xFF, 0, 0, 2, 0]);
+    assert_eq!(spc_status(&mut m), 0x00);
+    assert!(spc_command(&mut m, 0, &[0x08, 0, 0, 9, 2, 0]));
+    let v = spc_data_in(&mut m, 1024);
+    assert!(v[..512].iter().all(|&b| b == 9) && v[512..].iter().all(|&b| b == 10));
+    assert_eq!(spc_status(&mut m), 0x00);
+}
+
+// ------------------------------------------------------------------ FORMAT.X
+
+fn press(m: &mut Machine, name: &str, shift: bool) {
+    let sh = key_code("ShiftLeft").unwrap();
+    if shift {
+        m.key_event(sh, true);
+        m.run_for(30 * MS);
+    }
+    let k = key_code(name).unwrap_or_else(|| panic!("no key {}", name));
+    m.key_event(k, true);
+    m.run_for(50 * MS);
+    m.key_event(k, false);
+    m.run_for(50 * MS);
+    if shift {
+        m.key_event(sh, false);
+        m.run_for(30 * MS);
+    }
+}
+
+/// Steps, ';' between them: `t:text` typed, `k:KeyName` pressed, `wait:s`,
+/// `prompt` (up to 60 s for the last line to start with "A>").
+fn run_script(m: &mut Machine, script: &str) {
+    for step in script.split(';') {
+        let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
+        match cmd {
+            "t" => {
+                for c in arg.chars() {
+                    match c {
+                        'a'..='z' => press(m, &format!("Key{}", c.to_ascii_uppercase()), false),
+                        '0'..='9' => press(m, &format!("Digit{}", c), false),
+                        _ => panic!("can't type {:?}", c),
+                    }
+                }
+            }
+            "k" => press(m, arg, false),
+            "wait" => m.run_for(arg.parse::<u64>().unwrap() * SEC),
+            "prompt" => {
+                let ok = (0..600).any(|_| {
+                    m.run_for(100 * MS);
+                    row_starts_with(m, "A>").is_some()
+                });
+                assert!(ok, "no A> after 60 s:\n{}", text_rows(m, 32));
+            }
+            _ => panic!("step {}", step),
+        }
+    }
+}
+
+/// The real IPL ROM, a Human68k system disk and a new hard disk: FORMAT.X
+/// initialises it and makes a partition that boots, with the system on it; then,
+/// without the floppy, the machine boots from the hard disk to A>.
+fn formatted_disk_boots(file: &str, rom: &str, slot: &str, init: &str, part: &str, roms: HashMap<String, Vec<u8>>) {
+    if !root().join(ROM_DIR.trim_start_matches("../")).join(rom).exists() {
+        eprintln!("skipped: no {}", rom);
+        return;
+    }
+    let Some(disk) = system_disk() else {
+        eprintln!("skipped: no system disk (X68K_SYSTEM_DISK)");
+        return;
+    };
+    let mut m = build_file(file, roms, true);
+    m.reset();
+    m.insert_media("fdd0", disk.clone(), "system.xdf").unwrap();
+    m.media_command(slot, emu_core::MediaCmd::NewHardDisk(20)).unwrap();
+    run_script(&mut m, &format!("prompt;t:format;k:Enter;wait:6;k:ArrowDown;k:Enter;wait:4;{}", init));
+    m.reset();
+    run_script(&mut m, &format!("prompt;t:format;k:Enter;wait:6;k:ArrowDown;k:Enter;wait:4;{}", part));
+    m.eject_media("fdd0");
+    m.reset();
+    run_script(&mut m, "prompt");
+    assert!(m.media_status("fdd0").is_some_and(|s| !s.loaded));
+}
+
+#[test]
+fn a_sasi_disk_formatted_by_format_x_boots() {
+    formatted_disk_boots(
+        "x68000.toml",
+        "IPLROM.DAT",
+        "hdd0",
+        // 装置初期化, 20MB, Y
+        "k:Enter;wait:4;k:ArrowDown;k:Enter;wait:4;k:KeyY;wait:10",
+        // 領域確保: 容量 20, 実行, Y
+        "k:Enter;wait:4;k:Enter;wait:2;t:20;k:Enter;wait:2;k:ArrowDown;k:ArrowDown;k:ArrowDown;k:Enter;wait:3;k:KeyY;wait:40",
+        HashMap::new(),
+    );
+}
+
+/// A file from a Human68k 2HD disk image (1024-byte sectors, the root at 5-10).
+fn xdf_file(img: &[u8], path: &[&str]) -> Option<Vec<u8>> {
+    const SS: usize = 1024;
+    let fat = &img[SS..SS * 3];
+    let read = |mut c: usize, size: usize| {
+        let mut v = vec![];
+        while (2..0xFF8).contains(&c) && v.len() < size {
+            v.extend_from_slice(img.get((9 + c) * SS..(10 + c) * SS)?);
+            let o = c * 3 / 2;
+            let x = fat[o] as usize | (fat[o + 1] as usize) << 8;
+            c = if c & 1 != 0 { x >> 4 } else { x & 0xFFF };
+        }
+        v.truncate(size);
+        Some(v)
+    };
+    let mut dir = img[5 * SS..11 * SS].to_vec();
+    for (k, want) in path.iter().enumerate() {
+        let e = dir.chunks(32).take_while(|e| e[0] != 0).find(|e| {
+            let name = String::from_utf8_lossy(&e[..8]).trim_end().to_string();
+            let ext = String::from_utf8_lossy(&e[8..11]).trim_end().to_string();
+            let full = if ext.is_empty() { name } else { format!("{}.{}", name, ext) };
+            e[0] != 0xE5 && full.eq_ignore_ascii_case(want)
+        })?;
+        let cl = u16::from_le_bytes([e[26], e[27]]) as usize;
+        let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize;
+        dir = read(cl, if k + 1 == path.len() { size } else { 1 << 20 })?;
+    }
+    Some(dir)
+}
+
+/// SCSIINROM.DAT as tools/make_x68k_scsirom.py makes it: the boot part from
+/// that script, the IOCS from the system disk's FORMAT.X.
+fn scsi_rom(disk: &[u8]) -> Vec<u8> {
+    let py = std::fs::read_to_string(root().join("tools/make_x68k_scsirom.py")).unwrap();
+    let hex: String = py.split("BOOT = bytes.fromhex(").nth(1).unwrap().split(')').next().unwrap().chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    let mut rom: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
+    rom.resize(0x400, 0);
+    for r in [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x70, 0x74] {
+        let v = u32::from_be_bytes(rom[r..r + 4].try_into().unwrap()) + 0xFC0000;
+        rom[r..r + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    let format = xdf_file(disk, &["BIN", "FORMAT.X"]).expect("FORMAT.X on the system disk");
+    let head = [0x48, 0xE7, 0x08, 0x00, 0x70, 0xF5, 0x72, 0x0A, 0x4E, 0x4F, 0x0C, 0x80, 0, 0, 0, 4];
+    let at = format.windows(16).position(|w| w == head).expect("the SCSI IOCS in FORMAT.X");
+    rom.extend_from_slice(&format[at..at + 5944]);
+    rom[0x534..0x538].copy_from_slice(&0xE96020u32.to_be_bytes());
+    rom.resize(0x2000, 0xFF);
+    rom
+}
+
+#[test]
+fn a_scsi_disk_formatted_by_format_x_boots_the_xvi() {
+    let Some(disk) = system_disk() else {
+        eprintln!("skipped: no system disk (X68K_SYSTEM_DISK)");
+        return;
+    };
+    let roms = HashMap::from([("SCSIINROM.DAT".to_string(), scsi_rom(&disk))]);
+    formatted_disk_boots(
+        "x68000xvi.toml",
+        "IPLROMXV.DAT",
+        "scsi0",
+        // ID 0, 装置初期化, Y
+        "k:Enter;wait:4;k:Enter;wait:3;k:KeyY;wait:10",
+        // ID 0, 領域確保: 容量 19, 実行, Y
+        "k:Enter;wait:4;k:Enter;wait:3;k:Enter;wait:2;t:19;k:Enter;wait:2;k:ArrowDown;k:ArrowDown;k:ArrowDown;k:Enter;wait:3;k:KeyY;wait:40",
+        roms,
+    );
 }

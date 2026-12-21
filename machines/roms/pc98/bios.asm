@@ -2,7 +2,7 @@
 ;
 ; Written for this emulator from the interfaces documented for the PC-9801 (the BIOS
 ; work area at 0000:0400h-05FFh, the INT 18h / 1Bh / 1Ch calls, the boot from a
-; floppy disk); no code from NEC's ROMs. It occupies F8000h-FFFFFh (segment F800h);
+; floppy or hard disk, the PC-9801-27 SASI interface); no code from NEC's ROMs. It occupies F8000h-FFFFFh (segment F800h);
 ; E8000h-F7FFFh (N88-BASIC(86) in a real machine) is empty but for basic.asm, and
 ; INT 1Eh, which would start ROM BASIC, says so; so does ROM BASIC's own entry at
 ; E800:0000h / 0002h, where the IPL of an N88-BASIC(86) disk jumps (basic.asm).
@@ -19,8 +19,11 @@
 ;   INT 1Bh  floppy disks on the 1MB (DA 90h, 30h / B0h for 1.44MB disks, 10h) and
 ;            640KB (70h, 50h, F0h) interfaces through the uPD765A and DMA:
 ;            seek, verify, read, write, read ID, format, sense, recalibrate,
-;            initialize; hard disks (00h, 80h): not ready; other commands end
-;            normally
+;            initialize; other commands end normally. Hard disks (DA 80h / 81h
+;            by cylinder, head, sector; 00h / 01h by relative sector) on the
+;            SASI interface (80h, 82h, DMA channel 0): read, write, verify,
+;            sense, initialize, recalibrate, format (track / drive); see
+;            "hard disks" below
 ;   INT 1Ch  the calendar clock (00h, 01h), the interval timer (02h, 03h)
 ;   INT 08h  the interval timer's count, calling the user's routine through INT 07h
 ;   INT 19h / 1Ah  RS-232C and printer: present, do nothing
@@ -30,9 +33,11 @@
 ;     jumps there) and INT 1Eh: "ROM BASIC is not available."
 ;   boot: the first drive with a readable disk: 1024 bytes of track 0 to 1FC0:0000h
 ;     (1MB / 640KB disks), or 512 bytes to 1FE0:0000h (1.44MB disks: 512-byte
-;     sectors), DISK_BOOT (0584h) = its DA/UA, then a jump there
+;     sectors), DISK_BOOT (0584h) = its DA/UA, then a jump there; then hard disks
+;     #1 and #2 (1024 bytes of sector 0 to 1FC0:0000h, if formatted). The boot
+;     code gets SS:SP = 0030:00E6h, as from NEC's BIOS.
 ; Not done: the graphics drawing calls (INT 18h 45h-4Ah, LIO), the CRT's 20-line row
-; raster table for 200-line monitors, the hard disk, the RS-232C, the printer.
+; raster table for 200-line monitors, the RS-232C, the printer.
 
         cpu     v30
 
@@ -172,6 +177,7 @@ start:
         call    kb_init
         call    crt_init
         call    fdd_init
+        call    hd_equip
         call    start_beep
         ; interrupts: keyboard, the slave; on the slave the floppy disks
         mov     al, 7Dh
@@ -1197,6 +1203,7 @@ pal_out:
 ; frame (BP after the pushes): saved ES DS BP DI SI DX CX BX, then IP CS FLAGS
 F_DX            equ 10
 F_CX            equ 12
+F_BX            equ 14
 F_FLAGS         equ 20
 ; locals (below BP)
 L_AX            equ -2              ; AH command, AL DA/UA
@@ -1269,12 +1276,13 @@ int1b:
         je      .if
         cmp     bl, 0F0h
         je      .if
-        mov     ah, 60h             ; hard disks and the rest: not ready
-        cmp     bl, 00h
-        je      .ret
+        cmp     bl, 00h             ; hard disks (SASI)
+        je      .hd
         cmp     bl, 80h
-        je      .ret
+        je      .hd
         mov     ah, 40h
+        jmp     .ret
+.hd:    call    hd_op
         jmp     .ret
 .if:    mov     al, ah
         out     0BEh, al
@@ -1593,9 +1601,13 @@ dma_setup:
         out     dx, al
         mov     al, ch
         out     dx, al
-        mov     dl, bh              ; bank: ch 2 23h, ch 3 25h
+        mov     dl, bh              ; bank: ch 2 23h, ch 3 25h, ch 0 27h
         shl     dl, 1
         add     dl, 1Fh
+        or      bh, bh
+        jnz     .bank
+        mov     dl, 27h
+.bank:
         pop     ax
         out     dx, al
         mov     al, bh              ; unmask
@@ -2005,6 +2017,10 @@ boot:
         pop     cx
         inc     bx
         loop    .drive
+        mov     al, 80h             ; then the hard disks
+        call    try_hd
+        mov     al, 81h
+        call    try_hd
         mov     si, msg_insert
         mov     di, 160 * 2
         call    puts
@@ -2050,15 +2066,49 @@ try_boot:
         int     1Bh
         pop     ax
         jc      .x
+        jmp     boot_jump
+.x:     ret
+
+; start the boot sector at ES:0000h from DA/UA AL (DISK_BOOT), on the stack the
+; NEC BIOS gives it: 0030:00E6h (the boot code may load more just below itself)
+boot_jump:
         xor     bx, bx
         mov     ds, bx
         mov     [DISK_BOOT], al
         mov     dx, 0E100h          ; a blank text screen for what starts
         call    c16
-        push    es
+        mov     cx, es
+        cli
+        mov     bx, 0030h
+        mov     ss, bx
+        mov     sp, 00E6h
+        sti
+        xor     bx, bx
+        push    cx
         push    bx
         mov     es, bx
         retf
+
+; try to boot hard disk DA/UA AL: 1024 bytes of sector 0 to 1FC0:0000h; returns
+; if there is no drive, or the sector is blank (00h or E5h: not formatted)
+try_hd:
+        mov     bx, 1FC0h
+        mov     es, bx
+        mov     bx, 1024
+        xor     bp, bp
+        xor     cx, cx
+        xor     dx, dx
+        mov     ah, 06h
+        push    ax
+        int     1Bh
+        pop     ax
+        jc      .x
+        mov     bl, [es:0]
+        cmp     bl, 00h
+        je      .x
+        cmp     bl, 0E5h
+        je      .x
+        jmp     boot_jump
 .x:     ret
 
 msg_title:  db  "PC-9801 compatible BIOS (emu)", 0
@@ -2139,11 +2189,435 @@ lio_ae:  mov     ah, 0
 lio_af:  mov     ah, 0
         iret
 
+; ================================================================== hard disks
+; INT 1Bh for DA 80h / 81h (cylinder CX, head DH, sector DL) and 00h / 01h (the
+; relative sector DL:CX, 21 bits): drives #1 / #2 of the PC-9801-27 SASI interface
+; (80h data, 82h control / status, DMA channel 0), LUN 0 / 1 of the controller at
+; ID 0. 256-byte sectors, 33 a track; the heads and cylinders come from the drive's
+; type switch (82h with NRDSW = 0): 5MB 4 x 153, 10MB 4 x 310, 20MB 8 x 310 (the
+; "thick" layout), 40MB 8 x 615.
+; Commands (AH low 4 bits): 06h read, 05h write, 01h verify, 04h sense (84h: also
+; BX = 256, CX cylinders, DH heads, DL sectors), 03h initialize (DISK_EQUIP), 07h
+; recalibrate, 0Dh format (AH bit 7: the whole drive, else the track at CX / DH),
+; 0Fh retract and the rest: done when the drive is there.
+H_GEOM          equ L_SPT           ; the drive's entry in hd_drives
+H_LBA           equ L_C             ; the sector address, low word
+H_LBAHI         equ L_H             ; and high word
+H_UNIT          equ L_N             ; 0 / 1
+H_OCR           equ L_HU            ; OCR during the command (C0h, or C2h with DMA)
+H_TC            equ L_MF            ; the DMA reached its count
+H_CDB           equ L_ST            ; the command (6 bytes); then the sense bytes
+
+; by the type switch (3 bits): the sense code (FFh: no drive), heads, cylinders
+hd_drives:
+        db      00h, 4
+        dw      153                 ; 000 5MB
+        db      01h, 4
+        dw      310                 ; 001 10MB
+        db      0FFh, 0
+        dw      0
+        db      0FFh, 0
+        dw      0
+        db      03h, 8
+        dw      310                 ; 100 20MB
+        db      0FFh, 0
+        dw      0
+        db      04h, 8
+        dw      615                 ; 110 40MB
+        db      0FFh, 0
+        dw      0                   ; 111 not connected
+
+; AL = unit: SI = its entry in hd_drives; CF if there is no drive
+hd_drive:
+        push    ax
+        push    cx
+        mov     cl, al
+        mov     al, 80h             ; NRDSW = 0: the type switches
+        out     82h, al
+        in      al, 82h
+        mov     ch, al
+        mov     al, 0C0h
+        out     82h, al
+        mov     al, ch
+        or      cl, cl
+        jnz     .u1
+        shr     al, 1               ; drive #1: bits 5-3
+        shr     al, 1
+        shr     al, 1
+.u1:    and     ax, 7
+        shl     ax, 1
+        shl     ax, 1
+        add     ax, hd_drives
+        mov     si, ax
+        cmp     byte [cs:si], 0FFh
+        pop     cx
+        pop     ax
+        jne     .ok
+        stc
+        ret
+.ok:    clc
+        ret
+
+; DISK_EQUIP bits 8 / 9: the drives there (DS = 0)
+hd_equip:
+        push    ax
+        push    si
+        and     byte [DISK_EQUIP+1], 0FCh
+        mov     al, 0
+        call    hd_drive
+        jc      .u1
+        or      byte [DISK_EQUIP+1], 01h
+.u1:    mov     al, 1
+        call    hd_drive
+        jc      .x
+        or      byte [DISK_EQUIP+1], 02h
+.x:     pop     si
+        pop     ax
+        ret
+
+; the command, in INT 1Bh's frame: AH = the result
+hd_op:
+        mov     al, [bp+L_AX]
+        and     al, 0Fh
+        cmp     al, 2
+        jae     .nr
+        xor     ah, ah
+        mov     [bp+H_UNIT], ax
+        call    hd_drive
+        jc      .nr
+        mov     [bp+H_GEOM], si
+        mov     word [bp+L_CH], 0   ; DMA channel 0
+        mov     byte [bp+H_TC], 0
+        mov     al, [bp+L_AX+1]
+        and     al, 0Fh
+        cmp     al, 06h
+        je      .rw
+        cmp     al, 05h
+        je      .rw
+        cmp     al, 01h
+        je      .rw
+        cmp     al, 04h
+        je      .sense
+        cmp     al, 03h
+        je      .init
+        cmp     al, 07h
+        je      .recal
+        cmp     al, 0Dh
+        je      .format
+        mov     al, 00h             ; the rest (retract ...): TEST DRIVE READY
+        jmp     .simple
+.recal: mov     al, 01h             ; RECALIBRATE
+.simple:
+        call    hd_cdb
+        jmp     hd_run
+.nr:    mov     ah, 60h
+        ret
+.rw:    jmp     hd_rw
+.init:  push    ds
+        xor     ax, ax
+        mov     ds, ax
+        call    hd_equip
+        pop     ds
+        call    hd_reset
+        xor     ah, ah
+        ret
+.sense: mov     ah, [cs:si]         ; the drive's size
+        cmp     byte [bp+L_AX+1], 84h
+        jne     .s
+        mov     word [bp+F_BX], 256
+        mov     ax, [cs:si+2]
+        mov     [bp+F_CX], ax
+        mov     ah, [cs:si+1]
+        mov     al, 33
+        mov     [bp+F_DX], ax
+        mov     ah, [cs:si]
+.s:     ret
+.format:
+        test    byte [bp+L_AX+1], 80h
+        jz      .track
+        mov     al, 04h             ; FORMAT DRIVE
+        xor     dx, dx
+        mov     [bp+H_LBA], dx
+        mov     [bp+H_LBAHI], dx
+        call    hd_cdb
+        jmp     hd_run
+.track: mov     byte [bp+F_DX], 0   ; sector 0 of the track
+        call    hd_addr
+        or      ah, ah
+        jnz     .s
+        mov     al, 06h             ; FORMAT TRACK
+        call    hd_cdb
+        jmp     hd_run
+
+; H_LBA / H_LBAHI from CX / DH / DL (DA 8xh) or DL:CX (DA 0xh): AH = 0, or 40h for
+; an address the drive does not have
+hd_addr:
+        mov     si, [bp+H_GEOM]
+        test    byte [bp+L_AX], 80h
+        jz      .rel
+        mov     al, [bp+F_DX]       ; DL: the sector
+        cmp     al, 33
+        jae     .bad
+        mov     al, [bp+F_DX+1]     ; DH: the head
+        cmp     al, [cs:si+1]
+        jae     .bad
+        mov     ax, [bp+F_CX]       ; CX: the cylinder
+        cmp     ax, [cs:si+2]
+        jae     .bad
+        xor     bh, bh
+        mov     bl, [cs:si+1]
+        mul     bx                  ; cylinder x heads + head
+        mov     bl, [bp+F_DX+1]
+        add     ax, bx
+        mov     bx, 33              ; x 33 + sector
+        mul     bx
+        mov     bl, [bp+F_DX]
+        add     ax, bx
+        adc     dx, 0
+        jmp     .set
+.rel:   mov     ax, [bp+F_CX]
+        mov     dl, [bp+F_DX]
+        and     dx, 1Fh
+.set:   mov     [bp+H_LBA], ax
+        mov     [bp+H_LBAHI], dx
+        xor     ah, ah
+        ret
+.bad:   mov     ah, 40h
+        ret
+
+; the command block: AL = the command, the unit and H_LBA, count 0; OCR C0h
+hd_cdb:
+        mov     [bp+H_CDB], al
+        mov     al, [bp+H_UNIT]
+        ror     al, 1               ; the unit to bits 7-5
+        ror     al, 1
+        ror     al, 1
+        mov     ah, [bp+H_LBAHI]
+        and     ah, 1Fh
+        or      al, ah
+        mov     [bp+H_CDB+1], al
+        mov     al, [bp+H_LBA+1]
+        mov     [bp+H_CDB+2], al
+        mov     al, [bp+H_LBA]
+        mov     [bp+H_CDB+3], al
+        mov     word [bp+H_CDB+4], 0
+        mov     byte [bp+H_OCR], 0C0h
+        ret
+
+; read (06h), write (05h), verify (01h) L_BYTES bytes at ES:DI
+hd_rw:
+        call    hd_addr
+        or      ah, ah
+        jnz     .x
+        mov     cx, [bp+L_BYTES]
+        jcxz    .x                  ; nothing to move (AH = 0)
+        mov     ax, cx              ; sectors: bytes / 256, rounded up
+        add     ax, 255
+        mov     al, ah
+        jnc     .n
+        xor     al, al              ; 65281 bytes and up: 256 sectors (0)
+.n:     push    ax
+        mov     ah, [bp+L_AX+1]
+        and     ah, 0Fh
+        mov     al, 08h             ; READ
+        cmp     ah, 05h
+        jne     .cdb
+        mov     al, 0Ah             ; WRITE
+.cdb:   call    hd_cdb
+        pop     ax
+        mov     [bp+H_CDB+4], al
+        mov     ah, [bp+L_AX+1]
+        and     ah, 0Fh
+        cmp     ah, 01h
+        je      .vf
+        mov     al, 04h             ; DMA: write memory (read)
+        cmp     ah, 05h
+        jne     .dma
+        mov     al, 08h             ; read memory (write)
+.dma:   call    dma_setup           ; CX bytes at ES:DI, channel 0
+        jc      .x                  ; 20h: across a 64KB boundary
+        in      al, 11h             ; a TC left from before: gone
+        mov     byte [bp+H_OCR], 0C2h   ; DMAE
+        jmp     hd_run
+.x:     ret
+; verify: the sectors are there (a SEEK to the last one; no data moves)
+.vf:    mov     al, [bp+H_CDB+4]    ; sectors (0: 256)
+        xor     ah, ah
+        or      al, al
+        jnz     .v1
+        inc     ah
+.v1:    dec     ax
+        add     [bp+H_LBA], ax
+        adc     word [bp+H_LBAHI], 0
+        mov     al, 0Bh             ; SEEK
+        call    hd_cdb
+        jmp     hd_run
+
+; RST: the bus free again
+hd_reset:
+        mov     al, 0C8h
+        out     82h, al
+        mov     al, 0C0h
+        out     82h, al
+        ret
+
+; AL = ISR when REQ is up; CF on time-out
+hd_req: push    cx
+        push    dx
+        mov     dx, 20
+.o:     xor     cx, cx
+.i:     in      al, 82h
+        test    al, 80h
+        jnz     .ok
+        loop    .i
+        dec     dx
+        jnz     .o
+        stc
+        jmp     .x
+.ok:    clc
+.x:     pop     dx
+        pop     cx
+        ret
+
+; select the controller and send H_CDB: CF and AH = 60h if no drive answers
+hd_select:
+        mov     al, 0C0h            ; CHEN, NRDSW: the bus's status
+        out     82h, al
+        mov     al, 01h             ; the controller's ID
+        out     80h, al
+        mov     al, 0E0h            ; SEL
+        out     82h, al
+        mov     cx, 4000h
+.b:     in      al, 82h
+        test    al, 20h             ; BSY
+        jnz     .sel
+        loop    .b
+        mov     al, 0C0h
+        out     82h, al
+        jmp     .nr
+.sel:   mov     al, [bp+H_OCR]      ; SEL off (DMAE on for a DMA command)
+        out     82h, al
+        xor     si, si
+.c:     call    hd_req
+        jc      .bad
+        and     al, 1Ch             ; MSG, C/D, I/O: the command phase
+        cmp     al, 08h
+        jne     .bad
+        mov     al, [bp+si+H_CDB]
+        out     80h, al
+        inc     si
+        cmp     si, 6
+        jb      .c
+        clc
+        ret
+.bad:   call    hd_reset
+.nr:    mov     ah, 60h
+        stc
+        ret
+
+; true (ZF = 0) while the DMA still has bytes to move for this command
+hd_dma_busy:
+        test    byte [bp+H_OCR], 02h
+        jz      .x                  ; no DMA: ZF = 1
+        cmp     byte [bp+H_TC], 0
+        jne     .free
+        in      al, 11h             ; the 8237's status: channel 0's count ran out
+        test    al, 01h
+        jz      .busy
+        mov     byte [bp+H_TC], 1
+.free:  cmp     al, al
+.x:     ret
+.busy:  or      al, 1
+        ret
+
+; run H_CDB: select, the data phase (DMA, or bytes dropped / zeros sent: verify,
+; and what is left past the DMA's count), the status and the message. AH = the
+; result (REQUEST SENSE's after a check condition).
+hd_run:
+        call    hd_select
+        jc      .x
+        call    hd_end
+        jc      .x
+        test    bl, 02h             ; check condition
+        jz      .x
+        mov     al, 03h             ; REQUEST SENSE: 4 bytes into H_CDB
+        call    hd_cdb
+        mov     byte [bp+H_CDB+4], 4
+        call    hd_select
+        jc      .x
+        call    hd_end
+        jc      .x
+        mov     al, [bp+H_CDB]
+        and     al, 7Fh
+        mov     ah, 60h             ; 04h: not ready
+        cmp     al, 04h
+        je      .x
+        mov     ah, 70h             ; 03h: write fault (write protected)
+        cmp     al, 03h
+        je      .x
+        mov     ah, 40h             ; the rest (21h: no such sector)
+.x:     ret
+
+; after the command bytes: BL = the status byte, AH = 0; CF and AH = 60h if the
+; drive stops answering. Data-in bytes the DMA does not take go to H_CDB (4 at
+; most, REQUEST SENSE's) or are dropped.
+hd_end:
+        xor     si, si
+        mov     dx, 40
+.l:     xor     cx, cx
+.w:     in      al, 82h
+        test    al, 80h             ; REQ
+        jz      .next
+        and     al, 1Ch
+        cmp     al, 0Ch             ; status: C/D, I/O
+        je      .status
+        cmp     al, 04h             ; data in
+        je      .din
+        or      al, al              ; data out
+        jz      .dout
+        jmp     .next
+.din:   call    hd_dma_busy
+        jnz     .next
+        in      al, 80h
+        cmp     si, 4
+        jae     .w
+        mov     [bp+si+H_CDB], al
+        inc     si
+        jmp     .w
+.dout:  call    hd_dma_busy
+        jnz     .next
+        xor     al, al
+        out     80h, al
+        jmp     .w
+.next:  loop    .w
+        dec     dx
+        jnz     .l
+        call    hd_reset
+        mov     ah, 60h
+        stc
+        ret
+.status:
+        in      al, 80h
+        mov     bl, al
+        call    hd_req              ; the message
+        jc      .to
+        in      al, 80h
+        mov     al, 0C0h            ; DMAE off
+        out     82h, al
+        xor     ah, ah
+        clc
+        ret
+.to:    call    hd_reset
+        mov     ah, 60h
+        stc
+        ret
+
 ; ================================================================== key tables
 ; FD80:0E00h: 8 tables of 60h bytes (the shift states: normal, SHIFT, CAPS,
 ; SHIFT + CAPS, kana, SHIFT + kana, GRPH, CTRL), by key code: AL for the key;
 ; FFh = no character. For 35h (XFER), 3Eh (HOME CLR), 51h (NFER) and 52h-56h
 ; (f.11-f.15) the entry is AH instead (AL = 0); 36h-3Dh and 3Fh give AL = 0.
+        assert  $ <= KEYTBL_AT
         org     KEYTBL_AT
         assert  $ < 8000h
 

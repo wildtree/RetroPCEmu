@@ -14,7 +14,7 @@
 #   E90001h/E90003h  OPM YM2151 (4MHz)
 #   E92001h/E92003h  ADPCM MSM6258
 #   E94001h/E94003h  FDC uPD72065 (status / data), E94005h / E94007h drive control
-#   E96001h-E96007h  SASI (no hard disk: never busy)
+#   E96001h-E96007h  SASI (hdd0-hdd3: ID 0 LUN 0 / 1, ID 1 LUN 0 / 1)
 #   E98001h-E98007h  SCC Z8530 (B: the mouse, A: RS-232C)
 #   E9A001h-E9A007h  8255 (joysticks; port C: the ADPCM's rate and outputs)
 #   E9C001h/E9C003h  I/O controller (level 1 interrupts and their vector)
@@ -31,8 +31,9 @@
 # from free fonts is used, see roms/x68000/FONTS.txt).
 #
 # Floppy images: XDF (raw 77 x 2 x 8 x 1024), DIM and D88, two 2HD drives. The
-# keyboard sends to the MFP's USART; the mouse is on the SCC. Not emulated: the
-# SASI hard disk, the printer, the RS-232C, the expansion slots, the SRAM kept
+# keyboard sends to the MFP's USART; the mouse is on the SCC. SASI hard disks:
+# HDF (the 256-byte blocks alone: 10MB, 20MB or 40MB), HDI, NHD. Not emulated:
+# the printer, the RS-232C, the expansion slots, the SRAM kept
 # between sessions (it starts empty and the IPL fills it in).
 
 include = ["parts/x68000_hw.toml"]
@@ -71,3 +72,16 @@ choices = [
 [[signal]]
 name = "mpu_id"
 expr = "0xFF"
+
+# ======================================================================= hard disks
+
+# SASI: E96001h data, E96003h status / SEL off, E96005h reset, E96007h select;
+# DMA channel 1, the IOC's HDD interrupt. hdd0 / hdd1 are ID 0 LUN 0 / 1, hdd2 /
+# hdd3 ID 1.
+[[device]]
+name = "sasi"
+type = "x68k_sasi"
+slot_prefix = "hdd"
+drives = 4
+io = { space = "io", base = 0x16001, stride = 2 }
+outputs = { int = "hdd_int", drq = "hdd_drq" }

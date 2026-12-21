@@ -561,7 +561,9 @@ impl Server {
                         for sl in m.media_slots() {
                             let st = m.media_status(&sl.name).unwrap_or_default();
                             let what = if st.loaded { format!("{}{}", st.name, media_flags(&st)) } else { "empty".into() };
-                            s += &format!("{} ({}): {}\n", sl.name, sl.info.label, what);
+                            let sizes = m.media_blank_sizes(&sl.name);
+                            let sizes = if sizes.is_empty() { String::new() } else { format!(" [new: {} MB]", sizes.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" / ")) };
+                            s += &format!("{} ({}): {}{}\n", sl.name, sl.info.label, what, sizes);
                         }
                         s
                     }
@@ -599,7 +601,10 @@ impl Server {
                             "stop" => MediaCmd::Stop,
                             "rewind" => MediaCmd::Rewind,
                             "record" => MediaCmd::Record,
-                            _ => MediaCmd::NewBlank,
+                            _ => match arg_u64(a, "size") {
+                                Some(mb) => MediaCmd::NewHardDisk(mb as u32),
+                                None => MediaCmd::NewBlank,
+                            },
                         };
                         m.media_command(slot()?, cmd)?;
                         format!("{} on {}", action, slot()?)
@@ -1156,8 +1161,8 @@ fn tools() -> Value {
                   "action": { "type": "string", "enum": ["tap", "down", "up"] }, "hold_ms": { "type": "integer", "description": "tap: held this long (default 80)" }, "screenshot": shot }), &["keys"]),
         t("pad", "Set a gamepad's buttons (up, down, left, right, a, b, b0-b7); with hold_ms they are released after that time.",
           json!({ "pad": { "type": "integer" }, "buttons": { "type": "array", "items": { "type": "string" } }, "hold_ms": { "type": "integer" }, "screenshot": shot }), &["buttons"]),
-        t("media", "Media slots: list, status, insert (path; a read-only file goes in write-protected unless protect = false), eject (path: save there), save (path), play / stop / rewind / record (tapes), blank (a blank medium), select (image number in a multi-image file), protect / unprotect (the current image's write-protect tab: the controller reports it and refuses writes; list and status show [protected]).",
-          json!({ "action": { "type": "string" }, "slot": { "type": "string" }, "path": { "type": "string" }, "image": { "type": "integer" }, "protect": { "type": "boolean", "description": "insert: write-protect it (default: when the file is read-only)" } }), &["action"]),
+        t("media", "Media slots: list, status, insert (path; a read-only file goes in write-protected unless protect = false), eject (path: save there), save (path), play / stop / rewind / record (tapes), blank (a blank medium; a hard disk: size in MB, see the sizes in list), select (image number in a multi-image file), protect / unprotect (the current image's write-protect tab: the controller reports it and refuses writes; list and status show [protected]).",
+          json!({ "action": { "type": "string" }, "slot": { "type": "string" }, "path": { "type": "string" }, "image": { "type": "integer" }, "size": { "type": "integer", "description": "blank: a new hard disk of this many MB" }, "protect": { "type": "boolean", "description": "insert: write-protect it (default: when the file is read-only)" } }), &["action"]),
         t("set_switch", "Change a switch (info lists them); switches that are read at power on reset the machine unless reset = false.",
           json!({ "name": { "type": "string" }, "value": { "type": "integer" }, "reset": { "type": "boolean" } }), &["name", "value"]),
         t("read_memory", "Hex dump of a memory space (default: the first). Without side_effects it peeks (no device reacts).",
