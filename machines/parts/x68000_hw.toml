@@ -1,6 +1,10 @@
 # SHARP X68000 hardware, shared by the X68000 definitions. The including file
-# gives [machine] and the IPL ROM region:
-#   ipl   20000h bytes, FE0000h-FFFFFFh
+# gives [machine], the IPL ROM region, the main memory switch and the MPU's id:
+#   ipl      region, 20000h bytes, FE0000h-FFFFFFh
+#   ram_mb   switch: the megabytes of RAM fitted (1, 2, 4, ..., 12)
+#   mpu_id   signal: what E8E00Bh reads (the MPU type and clock: FFh 68000 at
+#            10MHz, FEh 68000 at 16MHz)
+# and [clock.cpu] to change the CPU's clock from 10MHz.
 # The memory map is described in x68000.toml.
 
 [scheduler]
@@ -13,24 +17,6 @@ hz = 10000000
 
 [clock.opm]
 hz = 4000000
-
-# ======================================================================= switches
-
-[[switch]]
-name = "ram_mb"
-label = "Main memory"
-label_ja = "メインメモリ"
-default = 1
-reset = true
-choices = [
-  { label = "1MB", label_ja = "1MB", value = 1 },
-  { label = "2MB", label_ja = "2MB", value = 2 },
-  { label = "4MB", label_ja = "4MB", value = 4 },
-  { label = "6MB", label_ja = "6MB", value = 6 },
-  { label = "8MB", label_ja = "8MB", value = 8 },
-  { label = "10MB", label_ja = "10MB", value = 10 },
-  { label = "12MB", label_ja = "12MB", value = 12 },
-]
 
 # ======================================================================= memory
 
@@ -255,11 +241,11 @@ port = 0xE009
 write = "romwait"
 read = "0xFF"
 
-# the MPU type and clock: FFh on the 68000 models
+# the MPU type and clock
 [[io]]
 space = "io"
 port = 0xE00B
-read = "0xFF"
+read = "mpu_id"
 
 [[io]]
 space = "io"

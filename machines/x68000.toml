@@ -48,3 +48,26 @@ name = "ipl"
 size = 0x20000
 fill = 0xFF
 files = [{ file = "IPLROM.DAT", offset = 0 }]
+
+# ======================================================================= switches
+
+[[switch]]
+name = "ram_mb"
+label = "Main memory"
+label_ja = "メインメモリ"
+default = 1
+reset = true
+choices = [
+  { label = "1MB", label_ja = "1MB", value = 1 },
+  { label = "2MB", label_ja = "2MB", value = 2 },
+  { label = "4MB", label_ja = "4MB", value = 4 },
+  { label = "6MB", label_ja = "6MB", value = 6 },
+  { label = "8MB", label_ja = "8MB", value = 8 },
+  { label = "10MB", label_ja = "10MB", value = 10 },
+  { label = "12MB", label_ja = "12MB", value = 12 },
+]
+
+# E8E00Bh: a 68000 at 10MHz
+[[signal]]
+name = "mpu_id"
+expr = "0xFF"

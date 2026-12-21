@@ -1,4 +1,4 @@
-//! X68000 through machines/x68000.toml.
+//! X68000 through machines/x68000.toml (and the XVI through x68000xvi.toml).
 //!
 //! With a stand-in IPL ROM of the test's own (a few 68000 instructions at
 //! FF0000h's reset vectors): the memory map (RAM sizes, bus errors, SRAM write
@@ -6,9 +6,10 @@
 //! by the CPU, the DMAC reading a floppy sector from the FDC, the text and
 //! graphic screens and the keyboard.
 //!
-//! With SHARP's IPL ROM (ROM/X68000/IPLROM.DAT) and a Human68k system disk
-//! (X68K_SYSTEM_DISK, or ROM/X68000/HUMAN302.XDF): the disk boots to the command
-//! prompt. Skipped when either is missing; neither is part of the repository.
+//! With SHARP's IPL ROMs (ROM/X68000/IPLROM.DAT, IPLROMXV.DAT) and a Human68k
+//! system disk (X68K_SYSTEM_DISK, or ROM/X68000/HUMAN302.XDF): the disk boots to
+//! the command prompt. Skipped when either is missing; neither is part of the
+//! repository.
 
 use emu_modules::emu_core::{self, key_code, FileSystem, Machine, StdFs, MS, SEC};
 use std::collections::HashMap;
@@ -46,8 +47,12 @@ fn root() -> PathBuf {
 }
 
 fn build(roms: HashMap<String, Vec<u8>>, real: bool) -> Machine {
+    build_file("x68000.toml", roms, real)
+}
+
+fn build_file(file: &str, roms: HashMap<String, Vec<u8>>, real: bool) -> Machine {
     let fs = Fs { std: StdFs::new(root().join("machines")), roms, real };
-    emu_core::build("x68000.toml", &fs, &emu_modules::registry()).expect("machine builds")
+    emu_core::build(file, &fs, &emu_modules::registry()).expect("machine builds")
 }
 
 // ------------------------------------------------------------------ a stand-in IPL
@@ -345,15 +350,43 @@ fn row_starts_with(m: &mut Machine, text: &str) -> Option<u32> {
 /// the I/O of second n, X68K_PPM=<file> saves the screen.
 #[test]
 fn human68k_boots_to_the_prompt() {
-    if !root().join(ROM_DIR.trim_start_matches("../")).join("IPLROM.DAT").exists() {
-        eprintln!("skipped: no IPLROM.DAT");
+    boots_to_the_prompt("x68000.toml", "IPLROM.DAT");
+}
+
+/// The same on the XVI, with its own IPL ROM and 2MB.
+#[test]
+fn xvi_boots_human68k_to_the_prompt() {
+    boots_to_the_prompt("x68000xvi.toml", "IPLROMXV.DAT");
+}
+
+/// E8E00Bh tells the IPL the MPU and its clock: the XVI's 16MHz or 10MHz.
+#[test]
+fn the_xvi_reports_its_clock() {
+    let mut roms = HashMap::new();
+    roms.insert("IPLROMXV.DAT".to_string(), ipl(IDLE));
+    let mut m = build_file("x68000xvi.toml", roms, false);
+    m.reset();
+    assert_eq!(rd(&mut m, 0xE8E00B), 0xFE);
+    assert_eq!(m.switch_value("ram_mb"), Some(2));
+    wr(&mut m, 0x1FFFFF, 0x5A);
+    assert_eq!(rd(&mut m, 0x1FFFFF), 0x5A, "2MB of RAM");
+    m.set_switch("clock16", 0).unwrap();
+    assert_eq!(rd(&mut m, 0xE8E00B), 0xFF);
+    let mut m = build(HashMap::from([("IPLROM.DAT".to_string(), ipl(IDLE))]), false);
+    m.reset();
+    assert_eq!(rd(&mut m, 0xE8E00B), 0xFF);
+}
+
+fn boots_to_the_prompt(file: &str, rom: &str) {
+    if !root().join(ROM_DIR.trim_start_matches("../")).join(rom).exists() {
+        eprintln!("skipped: no {}", rom);
         return;
     }
     let Some(disk) = system_disk() else {
         eprintln!("skipped: no system disk (X68K_SYSTEM_DISK)");
         return;
     };
-    let mut m = build(HashMap::new(), true);
+    let mut m = build_file(file, HashMap::new(), true);
     if let Some(mb) = std::env::var("X68K_RAM_MB").ok().and_then(|v| v.parse().ok()) {
         m.set_switch("ram_mb", mb).unwrap();
     }

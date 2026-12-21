@@ -1,0 +1,64 @@
+# SHARP X68000 XVI (CZ-634C / CZ-644C)
+#
+# The first model's hardware (see x68000.toml for the memory map) with the
+# XVI's differences:
+#   - the MC68000 at 16.7MHz, or 10MHz (a switch)
+#   - 2MB of RAM as it comes (up to 12MB, a switch)
+#   - E8E00Bh reads FEh at 16MHz (FFh at 10MHz)
+#   - the XVI's IPL ROM (IPLROMXV.DAT)
+# Not emulated: the built-in SCSI (MB89352 at E96020h and its ROM at FC0000h:
+# the IPL finds no SCSI and boots from the floppy drives), the coprocessor
+# socket.
+#
+# ROM files (in <data dir>/X68000/ROM): IPLROMXV.DAT (128KB, the XVI's IPL ROM
+# SHARP released), CGROM.DAT (768KB, optional: as on x68000.toml).
+
+include = ["parts/x68000_hw.toml"]
+
+[machine]
+name = "X68000 XVI"
+description = "SHARP X68000 XVI: MC68000 16.7MHz / 10MHz, 2MB (up to 12MB), 768x512 text / graphics / sprites, OPM, ADPCM, 2HD floppy"
+rom_dir = "../ROM/X68000"
+keyboard = "generic_keyboard.toml"
+
+[[region]]
+name = "ipl"
+size = 0x20000
+fill = 0xFF
+files = [{ file = "IPLROMXV.DAT", offset = 0 }]
+
+[clock.cpu]
+hz = "clock16 ? 16666667 : 10000000"
+
+# ======================================================================= switches
+
+[[switch]]
+name = "ram_mb"
+label = "Main memory"
+label_ja = "メインメモリ"
+default = 2
+reset = true
+choices = [
+  { label = "1MB", label_ja = "1MB", value = 1 },
+  { label = "2MB", label_ja = "2MB", value = 2 },
+  { label = "4MB", label_ja = "4MB", value = 4 },
+  { label = "6MB", label_ja = "6MB", value = 6 },
+  { label = "8MB", label_ja = "8MB", value = 8 },
+  { label = "10MB", label_ja = "10MB", value = 10 },
+  { label = "12MB", label_ja = "12MB", value = 12 },
+]
+
+[[switch]]
+name = "clock16"
+label = "CPU clock"
+label_ja = "CPU クロック"
+default = 1
+choices = [
+  { label = "16MHz", label_ja = "16MHz", value = 1 },
+  { label = "10MHz", label_ja = "10MHz", value = 0 },
+]
+
+# E8E00Bh: a 68000 at 16MHz (FEh) or 10MHz (FFh)
+[[signal]]
+name = "mpu_id"
+expr = "clock16 ? 0xFE : 0xFF"

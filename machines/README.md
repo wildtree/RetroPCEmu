@@ -24,7 +24,8 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `fm7_compat.toml` | Fujitsu FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・漢字 ROM、`roms/fm7/`) を載せたもの。ハードウェアは `fm7.toml` を include。ディスク BASIC (`roms/fm7/fbdisk.asm`) はシステムディスク (`cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77` で作る) から読み込まれる。内蔵の ROM は `cargo run -p emu-modules --bin fm7_roms -- FOLDER` で FM-7 と同じ名前の ROM ファイルとして書き出せる |
 | `x68000.toml` | Sharp X68000 (初代 CZ-600C。MC68000 10MHz、RAM 1〜12MB をスイッチで、2HD x2、OPM + ADPCM、マウス。SHARP が公開した IPLROM.DAT で Human68k 3.02 のシステムディスクがコマンドラインまで起動する。CGROM.DAT が無ければ同梱のフォント `roms/x68000/cgrom.rom` を使う。SASI・SCSI・FPU・拡張ボードは無し) |
-| `parts/x68000_hw.toml` | X68000 のハードウェア一式 (サブアセンブリ。後の機種で共用する予定) |
+| `x68000xvi.toml` | Sharp X68000 XVI (CZ-634C。MC68000 16.7MHz / 10MHz をスイッチで、RAM 2MB (12MB まで)、XVI の IPL ROM `IPLROMXV.DAT`。内蔵 SCSI は無く、フロッピーから起動する) |
+| `parts/x68000_hw.toml` | X68000 のハードウェア一式 (サブアセンブリ。`x68000.toml`・`x68000xvi.toml` で共用。IPL ROM・メモリのスイッチ `ram_mb`・E8E00Bh の値 `mpu_id` は読み込む側が決める) |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
