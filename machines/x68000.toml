@@ -1,0 +1,50 @@
+# SHARP X68000 (the first model, CZ-600C)
+#
+# MC68000 at 10MHz, 1MB of RAM (up to 12MB, a switch), and:
+#   000000h-BFFFFFh  RAM (what is not fitted is a bus error)
+#   C00000h-DFFFFFh  graphic VRAM (512KB, laid out as CRTC R20 says)
+#   E00000h-E7FFFFh  text VRAM (4 planes of 128KB)
+#   E80000h          CRTC (R00-R23; E80481h its operation port)
+#   E82000h          video controller (palettes, R0 E82400h, R1 E82500h, R2 E82600h)
+#   E84000h          DMAC HD63450 (ch 0 the FDC, ch 1 the SASI, ch 3 the ADPCM)
+#   E86001h          area set (the supervisor-only RAM: not enforced)
+#   E88001h          MFP MC68901 (odd addresses; vector base set by the IPL)
+#   E8A001h          RTC RP5C15 (odd addresses)
+#   E8E001h-E8E00Fh  system ports (E8E00Dh = 31h: the SRAM may be written)
+#   E90001h/E90003h  OPM YM2151 (4MHz)
+#   E92001h/E92003h  ADPCM MSM6258
+#   E94001h/E94003h  FDC uPD72065 (status / data), E94005h / E94007h drive control
+#   E96001h-E96007h  SASI (no hard disk: never busy)
+#   E98001h-E98007h  SCC Z8530 (B: the mouse, A: RS-232C)
+#   E9A001h-E9A007h  8255 (joysticks; port C: the ADPCM's rate and outputs)
+#   E9C001h/E9C003h  I/O controller (level 1 interrupts and their vector)
+#   E9E000h, EA0000h FPU / SCSI board: absent, a bus error
+#   EB0000h          sprite / BG controller (PCG at EB8000h, BG text EBC000h / EBE000h)
+#   ED0000h-ED3FFFh  SRAM (16KB)
+#   F00000h-FBFFFFh  character generator ROM
+#   FE0000h-FFFFFFh  IPL ROM (the reset vectors at FF0000h)
+# Interrupts: level 1 the I/O controller, 3 the DMAC, 5 the SCC, 6 the MFP, all
+# vectored.
+#
+# ROM files (in <data dir>/X68000/ROM): IPLROM.DAT (128KB, the IPL ROM SHARP
+# released), CGROM.DAT (768KB, optional: without it, a character generator made
+# from free fonts is used, see roms/x68000/FONTS.txt).
+#
+# Floppy images: XDF (raw 77 x 2 x 8 x 1024), DIM and D88, two 2HD drives. The
+# keyboard sends to the MFP's USART; the mouse is on the SCC. Not emulated: the
+# SASI hard disk, the printer, the RS-232C, the expansion slots, the SRAM kept
+# between sessions (it starts empty and the IPL fills it in).
+
+include = ["parts/x68000_hw.toml"]
+
+[machine]
+name = "X68000"
+description = "SHARP X68000: MC68000 10MHz, 1MB (up to 12MB), 768x512 text / graphics / sprites, OPM, ADPCM, 2HD floppy"
+rom_dir = "../ROM/X68000"
+keyboard = "generic_keyboard.toml"
+
+[[region]]
+name = "ipl"
+size = 0x20000
+fill = 0xFF
+files = [{ file = "IPLROM.DAT", offset = 0 }]

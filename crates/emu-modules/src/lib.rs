@@ -14,6 +14,8 @@ pub fn registry() -> emu_core::Registry {
     emu_chips::register(&mut r);
     emu_pc88::register(&mut r);
     emu_pc98::register(&mut r);
+    emu_m68k::register(&mut r);
+    emu_x68k::register(&mut r);
     r
 }
 

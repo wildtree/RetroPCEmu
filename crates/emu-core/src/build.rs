@@ -621,11 +621,18 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             // `step`: ports per register (mirrors), `cycle`: registers before they repeat
             let step = io.get("step").and_then(|v| v.as_integer()).unwrap_or(1).max(1);
             let cycle = io.get("cycle").and_then(|v| v.as_integer()).unwrap_or(i64::MAX).max(1);
-            let count = io.get("count").and_then(|v| v.as_integer()).unwrap_or((regs as i64 - reg0) * step);
+            // `stride`: ports from one register to the next, the ports between them
+            // left alone (a 16-bit bus's chip on the odd bytes); `count` then counts
+            // registers
+            let stride = io.get("stride").and_then(|v| v.as_integer()).unwrap_or(0).max(0);
+            let count = io.get("count").and_then(|v| v.as_integer()).unwrap_or(if stride > 0 { regs as i64 - reg0 } else { (regs as i64 - reg0) * step });
             let dir = io.get("dir").and_then(|v| v.as_str()).unwrap_or("rw");
             for k in 0..count {
-                let h = (i as u32, (reg0 + (k / step) % cycle) as u32);
-                let port = (base + k) as u32;
+                let (h, port) = if stride > 0 {
+                    ((i as u32, (reg0 + k % cycle) as u32), (base + k * stride) as u32)
+                } else {
+                    ((i as u32, (reg0 + (k / step) % cycle) as u32), (base + k) as u32)
+                };
                 if dir.contains('r') {
                     w.iospaces[sp].bind_read(port, IoRead::Dev { dev: h.0, reg: h.1 }).map_err(|e| format!("device '{}': {}", name, e))?;
                 }

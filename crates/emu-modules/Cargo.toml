@@ -12,6 +12,8 @@ emu-chips = { path = "../emu-chips" }
 emu-pc88 = { path = "../emu-pc88" }
 emu-pc98 = { path = "../emu-pc98" }
 emu-x86 = { path = "../emu-x86" }
+emu-m68k = { path = "../emu-m68k" }
+emu-x68k = { path = "../emu-x68k" }
 toml = "0.8"
 
 [build-dependencies]

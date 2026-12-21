@@ -33,7 +33,7 @@ pub struct Disk {
     pub media: u8,
     pub tracks: Vec<Track>,
     pub dirty: bool,
-    /// a raw image's header (FDI), written back in front of it by `to_raw`
+    /// a raw image's header (FDI, DIM), written back in front of it by `to_raw`
     pub header: Vec<u8>,
 }
 
@@ -161,6 +161,50 @@ impl Disk {
         Some(d)
     }
 
+    /// A DIM image: byte 0 the media (0 2HD 77x2x8x1024, 1 2HS 80x2x9x1024, 2 2HC
+    /// 80x2x15x512, 3 2HDE 80x2x9x1024, 9 2HQ 80x2x18x512), bytes 1-AAh 1 for each
+    /// track whose sectors follow the header, "DIFC HEADER" at ABh. A track that is
+    /// not in the image stays without sectors (and is not written back).
+    pub fn parse_dim(data: &[u8]) -> Option<Disk> {
+        if data.len() < 0x100 || &data[0xAB..0xB6] != b"DIFC HEADER" {
+            return None;
+        }
+        let (cyl, secs, size, first) = match data[0] {
+            0 => (77, 8, 1024, 1),
+            1 | 3 => (80, 9, 1024, 1),
+            2 => (80, 15, 512, 1),
+            9 => (80, 18, 512, 1),
+            _ => return None,
+        };
+        let n = if size == 1024 { 3 } else { 2 };
+        let mut disk = Disk::blank(0x20);
+        let mut off = 0x100;
+        for t in 0..cyl * 2 {
+            if data[1 + t] == 0 {
+                continue;
+            }
+            if off + secs * size > data.len() {
+                return None;
+            }
+            let track = &mut disk.tracks[t];
+            for r in 0..secs {
+                track.sectors.push(Sector {
+                    c: (t / 2) as u8,
+                    h: (t % 2) as u8,
+                    r: (first + r) as u8,
+                    n,
+                    density: 0,
+                    deleted: false,
+                    status: 0,
+                    data: data[off..off + size].to_vec(),
+                });
+                off += size;
+            }
+        }
+        disk.header = data[..0x100].to_vec();
+        Some(disk)
+    }
+
     fn raw_geometry(data: &[u8], cyl: usize, heads: usize, secs: usize, size: usize, media: u8) -> Option<Disk> {
         let n = match size {
             128 => 0,
@@ -194,7 +238,7 @@ impl Disk {
     pub fn load(data: &[u8]) -> Result<Vec<Disk>, String> {
         match Disk::parse_d88(data) {
             Ok(d) => Ok(d),
-            Err(e) => Disk::parse_fdi(data).or_else(|| Disk::parse_raw(data)).map(|d| vec![d]).ok_or(e),
+            Err(e) => Disk::parse_fdi(data).or_else(|| Disk::parse_dim(data)).or_else(|| Disk::parse_raw(data)).map(|d| vec![d]).ok_or(e),
         }
     }
 

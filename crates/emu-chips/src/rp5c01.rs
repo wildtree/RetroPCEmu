@@ -1,8 +1,9 @@
 //! Ricoh RP5C01 real-time clock with 26 nibbles of battery-backed RAM.
 //!
 //! regs:    0 = register number (w), 1 = data (r/w; 4 bits, reads with the upper
-//!          bits set)
-//! params:  utc_offset_hours (default: the host's time zone)
+//!          bits set); with `direct = true` (the RP5C15, as the X68000 has it)
+//!          regs 0-15 are the chip's registers themselves
+//! params:  utc_offset_hours (default: the host's time zone), direct (false)
 //!
 //! Register 0Dh selects one of four blocks: 0 = time (seconds to years), 1 = alarm,
 //! 12/24-hour select and leap-year counter, 2 and 3 = RAM. The time runs from the
@@ -12,6 +13,7 @@ use crate::upd1990::{civil, days_from_civil, host_unix_time, host_utc_offset};
 use emu_core::{BuildCtx, Ctx, Device, StateIo};
 
 pub struct Rp5c01 {
+    direct: bool,
     addr: u8,
     mode: u8,
     blocks: [[u8; 13]; 4],
@@ -49,7 +51,7 @@ impl Rp5c01 {
         };
         let mut blocks = [[0u8; 13]; 4];
         blocks[1][0x0A] = 1; // 24-hour clock
-        Ok(Rp5c01 { addr: 0, mode: 0, blocks, utc_offset, adjust: 0 })
+        Ok(Rp5c01 { direct: bc.bool("direct", false), addr: 0, mode: 0, blocks, utc_offset, adjust: 0 })
     }
 
     fn now(&self) -> i64 {
@@ -111,9 +113,13 @@ impl Rp5c01 {
 
 impl Device for Rp5c01 {
     fn io_regs(&self) -> u32 {
-        2
+        if self.direct { 16 } else { 2 }
     }
-    fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        if self.direct && reg & 0x100 == 0 {
+            self.addr = reg as u8 & 15;
+            return self.io_read(1 | 0x100, ctx);
+        }
         if reg == 0 {
             return 0xFF;
         }
@@ -128,7 +134,11 @@ impl Device for Rp5c01 {
         };
         0xF0 | (v & 15)
     }
-    fn io_write(&mut self, reg: u32, v: u8, _ctx: &mut Ctx) {
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if self.direct && reg & 0x100 == 0 {
+            self.addr = reg as u8 & 15;
+            return self.io_write(1 | 0x100, v, ctx);
+        }
         if reg == 0 {
             self.addr = v & 15;
             return;

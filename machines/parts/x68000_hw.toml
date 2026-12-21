@@ -1,0 +1,417 @@
+# SHARP X68000 hardware, shared by the X68000 definitions. The including file
+# gives [machine] and the IPL ROM region:
+#   ipl   20000h bytes, FE0000h-FFFFFFh
+# The memory map is described in x68000.toml.
+
+[scheduler]
+quantum_us = 20
+
+# ======================================================================= clocks
+
+[clock.cpu]
+hz = 10000000
+
+[clock.opm]
+hz = 4000000
+
+# ======================================================================= switches
+
+[[switch]]
+name = "ram_mb"
+label = "Main memory"
+label_ja = "メインメモリ"
+default = 1
+reset = true
+choices = [
+  { label = "1MB", label_ja = "1MB", value = 1 },
+  { label = "2MB", label_ja = "2MB", value = 2 },
+  { label = "4MB", label_ja = "4MB", value = 4 },
+  { label = "6MB", label_ja = "6MB", value = 6 },
+  { label = "8MB", label_ja = "8MB", value = 8 },
+  { label = "10MB", label_ja = "10MB", value = 10 },
+  { label = "12MB", label_ja = "12MB", value = 12 },
+]
+
+# ======================================================================= memory
+
+[[region]]
+name = "ram"
+size = 0xC00000
+
+[[region]]
+name = "tvram"
+size = 0x80000
+
+[[region]]
+name = "sram"
+size = 0x4000
+
+[[region]]
+name = "cgrom"
+size = 0xC0000
+files = [{ file = "CGROM.DAT", offset = 0, alt = "roms/x68000/cgrom.rom" }]
+
+# FC0000h-FDFFFFh: no SCSI ROM on this model
+[[region]]
+name = "no_rom"
+size = 0x100
+fill = 0xFF
+
+[[space]]
+name = "main"
+addr_bits = 24
+page_bits = 8
+unmapped = 0xFF
+
+# E80000h-E9DFFFh: the I/O devices, port = address - E80000h
+[[iospace]]
+name = "io"
+mask = 0x1FFFF
+unmapped = 0xFF
+
+# the DMAC's side of the bus: channel n's acknowledge is port n
+[[iospace]]
+name = "dack"
+mask = 0x3
+
+[[map]]
+space = "main"
+range = [0x000000, 0x0FFFFF]
+rw = "ram"
+
+[[map]]
+space = "main"
+range = [0x100000, 0x1FFFFF]
+rw = "ram"
+offset = 0x100000
+when = "ram_mb >= 2"
+
+[[map]]
+space = "main"
+range = [0x200000, 0x3FFFFF]
+rw = "ram"
+offset = 0x200000
+when = "ram_mb >= 4"
+
+[[map]]
+space = "main"
+range = [0x400000, 0x5FFFFF]
+rw = "ram"
+offset = 0x400000
+when = "ram_mb >= 6"
+
+[[map]]
+space = "main"
+range = [0x600000, 0x7FFFFF]
+rw = "ram"
+offset = 0x600000
+when = "ram_mb >= 8"
+
+[[map]]
+space = "main"
+range = [0x800000, 0x9FFFFF]
+rw = "ram"
+offset = 0x800000
+when = "ram_mb >= 10"
+
+[[map]]
+space = "main"
+range = [0xA00000, 0xBFFFFF]
+rw = "ram"
+offset = 0xA00000
+when = "ram_mb >= 12"
+
+[[map]]
+space = "main"
+range = [0xC00000, 0xDFFFFF]
+rw = "@video"
+
+[[map]]
+space = "main"
+range = [0xE00000, 0xE7FFFF]
+rw = "tvram"
+
+# text VRAM's simultaneous access and write mask (CRTC R21)
+[[map]]
+space = "main"
+range = [0xE00000, 0xE7FFFF]
+rw = "@video"
+offset = 0x200000
+when = "tx_access"
+
+[[map]]
+space = "main"
+range = [0xE80000, 0xE9DFFF]
+rw = "io:io"
+
+[[map]]
+space = "main"
+range = [0xEB0000, 0xEBFFFF]
+rw = "@video"
+offset = 0x300000
+
+[[map]]
+space = "main"
+range = [0xED0000, 0xED3FFF]
+read = "sram"
+write = "none"
+
+[[map]]
+space = "main"
+range = [0xED0000, 0xED3FFF]
+rw = "sram"
+when = "sram_we == 0x31"
+
+[[map]]
+space = "main"
+range = [0xF00000, 0xFBFFFF]
+read = "cgrom"
+write = "none"
+
+[[map]]
+space = "main"
+range = [0xFC0000, 0xFDFFFF]
+read = "no_rom"
+write = "none"
+
+[[map]]
+space = "main"
+range = [0xFE0000, 0xFFFFFF]
+read = "ipl"
+write = "none"
+
+# ======================================================================= CPU
+
+[[device]]
+name = "cpu"
+type = "mc68000"
+clock = "cpu"
+space = "main"
+reset_base = 0xFF0000
+bus_error = true
+int_ack = { "1" = "ioc", "3" = "dmac", "5" = "scc", "6" = "mfp" }
+inputs = { irq1 = "ioc_int", irq3 = "dmac_int", irq5 = "scc_int", irq6 = "mfp_int" }
+
+# ======================================================================= system ports
+
+# E86001h: the area set register (the RAM only the supervisor may write)
+[[latch]]
+name = "area"
+
+[[io]]
+space = "io"
+port = 0x6001
+write = "area"
+
+[[latch]]
+name = "contrast"
+reset = 0x0F
+
+[[latch]]
+name = "tvctl"
+
+[[latch]]
+name = "imgunit"
+
+[[latch]]
+name = "keyctl"
+
+[[latch]]
+name = "romwait"
+
+[[latch]]
+name = "sram_we"
+
+[[latch]]
+name = "powoff"
+
+[[io]]
+space = "io"
+port = 0xE001
+write = "contrast"
+read = "contrast | 0xF0"
+
+[[io]]
+space = "io"
+port = 0xE003
+write = "tvctl"
+read = "tvctl"
+
+[[io]]
+space = "io"
+port = 0xE005
+write = "imgunit"
+read = "0xFF"
+
+[[io]]
+space = "io"
+port = 0xE007
+write = "keyctl"
+read = "keyctl | 0xF0"
+
+[[io]]
+space = "io"
+port = 0xE009
+write = "romwait"
+read = "0xFF"
+
+# the MPU type and clock: FFh on the 68000 models
+[[io]]
+space = "io"
+port = 0xE00B
+read = "0xFF"
+
+[[io]]
+space = "io"
+port = 0xE00D
+write = "sram_we"
+read = "0xFF"
+
+[[io]]
+space = "io"
+port = 0xE00F
+write = "powoff"
+read = "0xFF"
+
+# ======================================================================= MFP
+
+# GPIP: 0 the RTC's alarm (1: none), 1 EXPON (1), 2 the power switch (0: on),
+# 3 the OPM's interrupt (low), 4 V-DISP, 5 unused (1), 6 the CRTC's raster
+# interrupt (low), 7 H-SYNC. Timer A counts V-DISP.
+[[device]]
+name = "mfp"
+type = "mc68901"
+clock_hz = 4000000
+io = { space = "io", base = 0x8001, stride = 2 }
+inputs = { gpip0 = 1, gpip1 = 1, gpip2 = 0, gpip3 = "!opm_irq", gpip4 = "vdisp", gpip5 = 1, gpip6 = "!cirq", gpip7 = "hsync", tai = "vdisp", rx = "kb_tx" }
+outputs = { int = "mfp_int", tx = "mfp_tx", rx_ready = "kb_ready" }
+
+[[device]]
+name = "keyboard"
+type = "x68k_keyboard"
+keymap = "x68000_keymap.toml"
+inputs = { ready = "kb_ready", cmd = "mfp_tx" }
+outputs = { tx = "kb_tx" }
+
+[[device]]
+name = "rtc"
+type = "rp5c01"
+direct = true
+io = { space = "io", base = 0xA001, stride = 2 }
+
+# ======================================================================= DMA, floppy disks
+
+[[device]]
+name = "dmac"
+type = "hd63450"
+space = "main"
+dack_space = "dack"
+cpu = "cpu"
+io = { space = "io", base = 0x4000 }
+inputs = { req0 = "fdc_drq", req3 = "adpcm_req" }
+outputs = { int = "dmac_int", done0 = "fdc_tc" }
+
+[[device]]
+name = "fdc"
+type = "upd765"
+drives = 2
+slot_prefix = "fdd"
+dma = true
+byte_us = 16
+io = [{ space = "io", base = 0x14001, reg = 0, count = 1 }, { space = "io", base = 0x14003, reg = 1, count = 1 },
+      { space = "dack", base = 0, reg = 4, count = 1 }]
+# READY: the access drive holds a disk and its motor (E94007h bit 7) has spun up
+# (one line, seen on all four unit numbers), or the OPM's CT2 forces it
+inputs = { tc = "fdc_tc", ready = "opm_ct[0] ? 0x0F : fdd_ready" }
+outputs = { int = "fdc_int", drq = "fdc_drq" }
+
+[[device]]
+name = "ioc"
+type = "x68k_ioc"
+fdc = "fdc"
+drives = 2
+io = [{ space = "io", base = 0x1C001, reg = 0, count = 1 }, { space = "io", base = 0x1C003, reg = 1, count = 1 },
+      { space = "io", base = 0x14005, reg = 2, count = 1 }, { space = "io", base = 0x14007, reg = 3, count = 1 }]
+inputs = { fdc = "fdc_int" }
+outputs = { int = "ioc_int", ready = "fdd_ready" }
+
+# SASI: no hard disk, the status reads 0 (never busy)
+[[io]]
+space = "io"
+port = 0x16001
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16003
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16005
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16007
+read = "0"
+
+# ======================================================================= sound
+
+# OPM: CT1 (register 1Bh bit 7) the ADPCM's clock (0: 8MHz, 1: 4MHz), CT2
+# (bit 6) the floppy drives' forced ready
+[[device]]
+name = "opm"
+type = "ym2151"
+clock = "opm"
+io = { space = "io", base = 0x10001, stride = 2 }
+outputs = { irq = "opm_irq", ct = "opm_ct" }
+
+# port C: bits 1-0 the ADPCM's left / right output off, bits 3-2 its divider
+# (1024, 768, 512)
+[[device]]
+name = "ppi"
+type = "i8255"
+sync = "none"
+io = { space = "io", base = 0x1A001, stride = 2 }
+inputs = { pa = 0xFF, pb = 0xFF }
+outputs = { pc = "ppi_pc" }
+
+[[device]]
+name = "adpcm"
+type = "msm6258"
+io = { space = "io", base = 0x12001, stride = 2 }
+inputs = { rate = "(opm_ct[1] ? 4000000 : 8000000) / (ppi_pc[3] ? 512 : (ppi_pc[2] ? 768 : 1024))", left = "!ppi_pc[0]", right = "!ppi_pc[1]" }
+outputs = { req = "adpcm_req" }
+
+# ======================================================================= SCC, mouse
+
+[[device]]
+name = "scc"
+type = "z8530"
+mouse = true
+io = { space = "io", base = 0x18001, stride = 2 }
+outputs = { int = "scc_int" }
+
+# ======================================================================= video
+
+[[device]]
+name = "video"
+type = "x68k_video"
+tvram = "tvram"
+io = [{ space = "io", base = 0x0000, reg = 0, count = 0x30 },
+      { space = "io", base = 0x0481, reg = 0x80, count = 1 },
+      { space = "io", base = 0x2000, reg = 0x2000, count = 0x400 },
+      { space = "io", base = 0x2400, reg = 0x2400, count = 0x100, cycle = 2 },
+      { space = "io", base = 0x2500, reg = 0x2500, count = 0x100, cycle = 2 },
+      { space = "io", base = 0x2600, reg = 0x2600, count = 0x100, cycle = 2 }]
+outputs = { vdisp = "vdisp", cirq = "cirq", hsync = "hsync", vsync = "vsync", tx_access = "tx_access" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 768
+height = 512
+aspect = 1.3333
+inputs = { vsync = "vsync" }
+layers = [{ device = "video" }]

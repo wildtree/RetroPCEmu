@@ -749,6 +749,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu-m68k"
+version = "0.9.28"
+dependencies = [
+ "emu-core",
+]
+
+[[package]]
 name = "emu-mcp"
 version = "0.9.28"
 dependencies = [
@@ -766,8 +773,10 @@ dependencies = [
  "emu-chips",
  "emu-core",
  "emu-m6809",
+ "emu-m68k",
  "emu-pc88",
  "emu-pc98",
+ "emu-x68k",
  "emu-x86",
  "emu-z80",
  "toml 0.8.23",
@@ -811,6 +820,14 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "emu-x68k"
+version = "0.9.28"
+dependencies = [
+ "emu-core",
+ "toml 0.8.23",
 ]
 
 [[package]]

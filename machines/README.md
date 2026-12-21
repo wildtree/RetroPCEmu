@@ -23,6 +23,8 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
 | `fm7_compat.toml` | Fujitsu FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・漢字 ROM、`roms/fm7/`) を載せたもの。ハードウェアは `fm7.toml` を include。ディスク BASIC (`roms/fm7/fbdisk.asm`) はシステムディスク (`cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77` で作る) から読み込まれる。内蔵の ROM は `cargo run -p emu-modules --bin fm7_roms -- FOLDER` で FM-7 と同じ名前の ROM ファイルとして書き出せる |
+| `x68000.toml` | Sharp X68000 (初代 CZ-600C。MC68000 10MHz、RAM 1〜12MB をスイッチで、2HD x2、OPM + ADPCM、マウス。SHARP が公開した IPLROM.DAT で Human68k 3.02 のシステムディスクがコマンドラインまで起動する。CGROM.DAT が無ければ同梱のフォント `roms/x68000/cgrom.rom` を使う。SASI・SCSI・FPU・拡張ボードは無し) |
+| `parts/x68000_hw.toml` | X68000 のハードウェア一式 (サブアセンブリ。後の機種で共用する予定) |
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
@@ -31,7 +33,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/pc98_iobank.toml` | PC-9801 の I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、80000h〜9FFFFh に 128KB バンク。サブアセンブリ) |
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
-| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml`, `pc98_keymap.toml` | キー配列 |
+| `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml`, `pc98_keymap.toml`, `x68000_keymap.toml` | キー配列 |
 | `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml`, `x1_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
@@ -299,7 +301,7 @@ latch = "port32"                        # write=port32, read=port32 の省略形
 |---|---|
 | `name`, `type` | インスタンス名と部品の種類 |
 | `clock` | クロックドメイン |
-| `io` | `{ space, base, count?, reg?, dir?, step?, cycle? }` またはその配列。`step`: 1 つのレジスタに割り当てるポートの数 (ミラー)、`cycle`: この数のレジスタで繰り返す (例: `{ base = 0x1A00, count = 0x100, cycle = 4 }` で 1A00h〜1AFFh がレジスタ 0〜3 の繰り返し) |
+| `io` | `{ space, base, count?, reg?, dir?, step?, cycle?, stride? }` またはその配列。`step`: 1 つのレジスタに割り当てるポートの数 (ミラー)、`cycle`: この数のレジスタで繰り返す (例: `{ base = 0x1A00, count = 0x100, cycle = 4 }` で 1A00h〜1AFFh がレジスタ 0〜3 の繰り返し)、`stride`: 次のレジスタまでのポート数で、間のポートには割り当てない (16 ビットバスの奇数番地だけにあるチップ。`count` はレジスタの数) |
 | `inputs` | 入力ピン → シグナル名 / 式 / 定数 |
 | `outputs` | 出力ピン → シグナル名 |
 | `volume` | 音を出す部品の音量 |
@@ -334,6 +336,7 @@ layers = [                      # 奥から手前へ
 | type | 内容 | 主なパラメータ / ピン |
 |---|---|---|
 | `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi`, `m1_wait` (式で M1 ウェイト。指定すると `m1_wait` 値より優先), `busreq` (0 以外の間は命令の切れ目で止まり、状態はそのまま。FM-7 の Z80 カード) |
+| `mc68000` | MC68000 CPU (24 ビットアドレス。アドレスエラー、バスエラー (`bus_error`: マップの無いアドレス)、トレース、STOP、RESET 命令) | `space`, `reset_base` (リセットベクタを読むアドレス), `bus_error`, `int_ack` (レベル → ベクタを返す部品。他のレベルはオートベクタ); in: `irq1`〜`irq7` (7 は立ち上がりで受け付ける); out: `reset` |
 | `m6809` | MC6809 CPU (I/O 空間は無く、周辺はメモリマップに置く) | `space`, 調査用 `trace`/`trace_len`; in: `irq`, `firq` (レベル), `nmi` (立ち上がりで受け付ける。プログラムが S を設定するまでは無視), `halt` (0 でない間、命令の切れ目で止まる) |
 | `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync`, `idle` (入力に設定されている間の出力の値。既定 0xFF、0 ならプルダウン) |
 | `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
@@ -343,7 +346,7 @@ layers = [                      # 奥から手前へ
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
 | `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
 | `p66_disk` | PC-6601 の内蔵ドライブ: uPD765A と 1KB の DMA バッファ。レジスタ 0-3 バッファ (D0h〜D3h。位置はポートの上位アドレス)、4 D4h、5 D6h、6 D8h、7 DAh (転送量 (0Fh - n) x 256)、8 DCh (FDC ステータス)、9 DDh (FDC データ)、10 DEh、11 B1h (bit 2: 外付け)、12 B2h (FDC 割り込み中 FFh)、13 B3h。`dd = 1` で PC-6601SR の 80 トラック (1DD) ドライブ: 1DD のディスク (D88 のメディア種別 10h) はシリンダ n がトラック 2n、1D のディスクは PC6001VX と同じくシリンダ n がイメージのトラック n (1D のトラック t は 2t にあるので、プログラムがダブルステップする)。新規ディスクは 1DD (トラック 18 に 1D のディスク BASIC のディレクトリ) | `drives`, `slot_prefix`, `sector_gap_us`, `dd` |
-| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も)。SENSE INTERRUPT STATUS はシークの終了を、ディスクの出し入れによるレディ変化より先に返す。書き込み禁止 (D88 ヘッダの 1Ah = 10h か読み取り専用のファイルで入り、メニューで切り替え) は ST3 の bit 6 で見え、WRITE DATA / WRITE DELETED DATA / FORMAT TRACK は異常終了 + ST1 NW | `drives`, `slot_prefix`, `byte_us`, `gap3`, `seek_without_disk` (1: ディスクのないドライブでも SEEK / RECALIBRATE が正常終了。既定 0 はノットレディで異常終了。どちらでも `drives` を超えるつながっていないドライブの RECALIBRATE は異常終了 + EC。PC-80S31 の ROM は正常終了したドライブを数える), `check_density` (1: セクタの記録密度 (FM/MFM) がコマンドの MF と合わないと読めない); in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる); out: `int` |
+| `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も、X68000 の XDF・DIM も)。SENSE DRIVE STATUS は INT を出さない。SENSE INTERRUPT STATUS はシークの終了を、ディスクの出し入れによるレディ変化より先に返す。書き込み禁止 (D88 ヘッダの 1Ah = 10h か読み取り専用のファイルで入り、メニューで切り替え) は ST3 の bit 6 で見え、WRITE DATA / WRITE DELETED DATA / FORMAT TRACK は異常終了 + ST1 NW | `drives`, `slot_prefix`, `byte_us`, `gap3`, `seek_without_disk` (1: ディスクのないドライブでも SEEK / RECALIBRATE が正常終了。既定 0 はノットレディで異常終了。どちらでも `drives` を超えるつながっていないドライブの RECALIBRATE は異常終了 + EC。PC-80S31 の ROM は正常終了したドライブを数える), `check_density` (1: セクタの記録密度 (FM/MFM) がコマンドの MF と合わないと読めない); in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる), `ready` (つないだとき: bit n がユニット n の READY。ディスクの有無は見ない。コマンドの合間に見て、変わると INT を出し、SENSE INTERRUPT STATUS が C0h + ユニット (ノットレディになったときは C8h + ユニット) を 1 つずつ返す。X68000 は 4 ユニットに同じ 1 本をつなぐ); out: `int`, `drq` (`dma = true`) |
 | `mb8877` | MB8877 / MB8876 (WD1793 系) FDC + D88 ドライブ。レジスタ 0 コマンド/ステータス, 1 トラック, 2 セクタ, 3 データ。書き込み禁止はタイプ I のステータス bit 6 で見え、WRITE SECTOR / WRITE TRACK は WRITE PROTECT で終わる | `drives`, `slot_prefix`, `invert` (MB8876 の反転バス), `motor_on_ms`, `motor_off_ms`; in: `drive`, `side`, `motor`, `connected`; out: `drq`, `intrq` |
 | `pc6031` | PC-6001 用ミニフロッピーディスクユニット (コマンドレベル、8255 ハンドシェイク 4 ポート) | `drives`, `slot_prefix`, `sr` (1: PC-6031SR。高速転送 11h/12h、メモリ読み出し 0Bh、モード設定 17h (1D/1DD) を受け付ける。新規ディスクは 80 トラックの 1DD で、トラック 18 に 1D のディスク BASIC のディレクトリ); in: `connected` (見えるドライブ数、0 = 未接続) |
 | `rom_cartridge` | ROM カートリッジのスロット (挿した内容をリージョンへ複写、空は FFh) | `region`, `label`, `extensions` |
@@ -365,7 +368,14 @@ layers = [                      # 奥から手前へ
 | `ay8910` | AY-3-8910 / YM2149 (矩形波 3ch + ノイズ + エンベロープ、I/O ポート 2 つ)。レジスタ 0 アドレス, 1 データ書き込み, 2 データ読み出し。`bus_control = true` では BDIR/BC1 をレジスタで動かす (FM-7 の FD0Dh/FD0Eh): レジスタ 0 が機能 (bit 1-0: 0 何もしない、1 レジスタをデータラッチへ読む、2 ラッチをレジスタへ書く、3 ラッチをアドレスに)、1 がデータラッチ | `bus_control`; in: `porta`, `portb` (入力に設定したポートで読める値); out: `porta_out`, `portb_out`; クロックは部品の `clock` |
 | `ym2413` | YM2413 OPLL (FM 9ch / 6ch + リズム 5 音、内蔵音色 15 + ユーザー音色)。レジスタ 0 アドレス, 1 データ | クロックは部品の `clock` (3.58MHz) |
 | `tms9918a`, `v9938`, `v9958` | VDP (MSX / MSX2 / MSX2+)。レジスタ 0 VRAM データ, 1 ステータス / 制御, 2 パレット, 3 間接レジスタ (V99x8)。全画面モード、スプライト (モード 1・2)、V99x8 のコマンド、V9958 の YJK と横スクロール。レイヤーは 544x240 | `vram_kb`; out: `int`, `vsync` (screen の `vsync` へ); クロックはマスタークロック (21.477MHz) |
-| `rp5c01` | RP5C01 時計 + RAM (4 ビット x 13 x 2 ブロック)。レジスタ 0 番号, 1 データ | `utc_offset_hours` |
+| `rp5c01` | RP5C01 時計 + RAM (4 ビット x 13 x 2 ブロック)。レジスタ 0 番号, 1 データ (`direct = true` ではレジスタ 0〜15 がチップのレジスタそのもの: X68000 の RP5C15) | `utc_offset_hours`, `direct` |
+| `mc68901` | MC68901 MFP (GPIP 8 本、タイマー 4 個、USART (バイト単位)、優先順位つきベクタ割り込み 16 チャンネル)。レジスタ 0〜23 (GPDR〜UDR) | `clock_hz`; in: `gpip0`〜`gpip7`, `tai`, `tbi`, `rx` (値が変わるたびに下位 8 ビットを受信); out: `int`, `tx`, `rx_ready`, `tao`〜`tdo` |
+| `hd63450` | HD63450 DMAC (4 チャンネル、バイト / ワード / ロングワード、アレイチェイン・リンクアレイチェイン・コンティニュー)。レジスタはチップの 256 バイト | `space`, `dack_space`, `cpu`, `cycles`; in: `req0`〜`req3`; out: `int`, `done0`〜`done3` (最後の転送でパルス: FDC のターミナルカウント) |
+| `z8530` | Z8530 SCC (レジスタレベル。B チャンネルにシリアルマウス)。レジスタ 0 B 制御, 1 B データ, 2 A 制御, 3 A データ | `mouse`; out: `int` |
+| `msm6258` | MSM6258 ADPCM (再生)。レジスタ 0 コマンド / ステータス, 1 データ | `volume`; in: `rate` (Hz の式), `left`, `right`; out: `req` (DMA の要求) |
+| `x68k_video` | X68000 の画面 (CRTC、ビデオコントローラ、グラフィック VRAM、テキスト VRAM の同時アクセスとマスク、ラスタコピー、スプライト / BG)。画面はフレームの表示期間の終わりにまとめて描く (ラスタ単位の効果は出ない) | `tvram`; out: `vdisp`, `cirq`, `hsync`, `vsync`, `tx_access` |
+| `x68k_ioc` | X68000 の I/O コントローラ (FDC・FDD・HDD・プリンタの割り込みをレベル 1 で) と FDD のポート E94005h / E94007h | `fdc`, `drives`, `spin_up_ms` (500); in: `fdc`, `hdd`, `prn`; out: `int`, `ready` (アクセスドライブにディスクがありモーターが回りきると 0Fh) |
+| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
 | `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源。32KB を超える ROM はファイル名に `ASCII16` / `ASCII8` とあればそれに従う) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
 | `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |
 | `msx_kanji` | MSX の漢字 ROM (D8h〜DBh: 第 1 水準・第 2 水準) | `region` |

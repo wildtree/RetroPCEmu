@@ -1,0 +1,41 @@
+cgrom.rom in this folder
+========================
+
+A stand-in for the X68000's character generator ROM (CGROM, 768KB at
+F00000h-FBFFFFh), made from free fonts by tools/make_x68k_cgrom.py. It contains
+no data from Sharp's ROMs. The X68000 definitions use it when the ROM folder has
+no CGROM.DAT.
+
+  000000h  16x16 full-width characters: JIS rows 21h-28h and 30h-74h (level-1
+           and level-2 kanji), glyph (j1 - 21h) * 94 + (j2 - 21h) for rows up to
+           28h and (j1 - 28h) * 94 + (j2 - 21h) from 30h, 32 bytes each
+  03A000h  8x8 half-width characters (256 x 8 bytes)
+  03A800h  8x16 half-width characters (256 x 16 bytes)
+  03B800h  6x12 half-width characters (256 x 12 bytes)
+  03D000h  12x24 half-width characters (256 x 48 bytes)
+  040000h  24x24 full-width characters, numbered as the 16x16 ones, 72 bytes each
+
+Half-width codes: ASCII with the yen sign at 5Ch and the overline at 7Eh; 80h
+backslash, 81h tilde, 82h broken bar; katakana at A1h-DFh; hiragana at 86h-9Fh
+and E0h-FDh (narrowed from the full-width ones).
+
+Glyphs:
+  * KH Dot Font (KHドットフォント) 1.00.20150527 by 自家製フォント工房, glyphs
+    designed by 平木敬太郎 (Keitaro Hiraki): KH-Dot-Kodenmachou-16 and -12 for
+    the 16- and 12-dot characters (the other 16- and 12-dot faces for the few
+    it lacks), KH-Dot-Hibiya-24 for the 24-dot ones.
+    http://jikasei.me/font/kh-dotfont/
+    License: SIL Open Font License 1.1 (OFL.txt in this folder). cgrom.rom is a
+    Modified Version of that Font Software and is under the same license.
+  * Misaki Gothic (美咲ゴシック) by Num Kadoma, through ../pc98/FONT.ROM: the
+    8x8 characters. https://littlelimit.net/misaki.htm
+    License: "These fonts are free software. Unlimited permission is granted to
+    use, copy, and distribute them, with or without modification, either
+    commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
+    WARRANTY."
+  * tools/make_x68k_cgrom.py: the box-drawing characters (JIS row 28h), which
+    the KH fonts lack, and the backslash and broken bar of the half-width set.
+
+To make it again (khdotfont-20150527.zip unpacked into <dir>):
+  python tools/make_x68k_cgrom.py --kh <dir> --pc98 machines/roms/pc98/FONT.ROM \
+      --out machines/roms/x68000

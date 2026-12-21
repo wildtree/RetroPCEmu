@@ -6,7 +6,12 @@
 //!          through a register bit), reset (the RESET pin: its rising edge resets the
 //!          controller, when connected), hd_mode (when connected: bit n = 1 puts drive n
 //!          in 2HD mode, 0 in 2D/2DD mode; a disk of the other density is not read
-//!          (no address mark), and FORMAT records the density in the image)
+//!          (no address mark), and FORMAT records the density in the image),
+//!          ready (when connected: bit n = 1 is unit n's READY, whatever the
+//!          drive holds: the X68000 feeds one line to all four; the chip polls it
+//!          between commands, a change raises INT, and SENSE INTERRUPT STATUS
+//!          answers C0h + the unit (C8h + the unit when it went not ready), one
+//!          unit at a time, after any seek that ended)
 //! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
 //!          byte to move raises DRQ instead of INT, and register 4 is the DMA
 //!          acknowledge: the data register for the DMA controller)
@@ -111,6 +116,14 @@ pub struct Upd765 {
     gap3: usize,
     int: bool,
     hd_mode: Option<SigId>,
+    ready_in: Option<SigId>,
+    /// the drives READY was last seen on (with `ready_in`)
+    ready_seen: u8,
+    /// the unit numbers whose READY changed, not yet sensed
+    ready_pend: u8,
+    /// the drives the `ready` input lets report READY (all without it)
+    ready_mask: u8,
+
     /// sectors must match the command's MF bit (FM / MFM)
     pub(crate) check_density: bool,
     /// what MediaCmd::NewBlank inserts
@@ -183,6 +196,7 @@ impl Upd765 {
             bc.input_listen("reset", 0, 1);
         }
         let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
+        let ready_in = if bc.has_input("ready") { Some(bc.input_listen("ready", 0, 2)) } else { None };
         let mut drives = vec![];
         for _ in 0..n {
             drives.push(Drive::default());
@@ -220,6 +234,10 @@ impl Upd765 {
             gap3: bc.int("gap3", 32) as usize,
             int: false,
             hd_mode,
+            ready_in,
+            ready_seen: 0,
+            ready_pend: 0,
+            ready_mask: 0xFF,
             check_density: bc.int("check_density", 1) != 0,
             blank_disk: || Disk::blank(0x00),
             dd: false,
@@ -278,7 +296,29 @@ impl Upd765 {
     }
 
     fn ready(&self, us: usize) -> bool {
+        if self.ready_in.is_some() {
+            return self.ready_mask >> us & 1 != 0;
+        }
         self.drives.get(us).is_some_and(|d| d.disk().is_some())
+    }
+
+    /// With a `ready` input: note the drives whose READY changed and raise INT.
+    /// The chip polls the drives only between commands, so a change in a
+    /// command shows once it ends; a change not yet sensed keeps INT up.
+    fn check_ready(&mut self, ctx: &mut Ctx) {
+        let Some(sig) = self.ready_in else { return };
+        self.ready_mask = ctx.signal(sig) as u8;
+        if self.phase != Phase::Idle {
+            return;
+        }
+        let now = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
+        let changed = now ^ self.ready_seen;
+        self.ready_seen = now;
+        if changed == 0 {
+            return;
+        }
+        self.ready_pend |= changed;
+        self.set_int(true, ctx);
     }
 
     /// The drive's mode (2HD or not) when the machine sets one.
@@ -313,6 +353,12 @@ impl Upd765 {
     }
 
     fn finish(&mut self, res: Vec<u8>, ctx: &mut Ctx) {
+        self.finish_int(res, true, ctx)
+    }
+
+    /// The command ends; `int`: the end raises INT (SENSE DRIVE STATUS, with no
+    /// execution phase, does not).
+    fn finish_int(&mut self, res: Vec<u8>, int: bool, ctx: &mut Ctx) {
         ctx.cancel(self.id, EV_BYTE);
         ctx.cancel(self.id, EV_NEXT_SECTOR);
         self.result = res;
@@ -323,7 +369,9 @@ impl Upd765 {
             self.phase = Phase::Idle;
         } else {
             self.phase = Phase::Result;
-            self.set_int(true, ctx);
+            if int {
+                self.set_int(true, ctx);
+            }
         }
     }
 
@@ -567,9 +615,14 @@ impl Upd765 {
                 // SENSE DRIVE STATUS
                 let hd = (self.cmd[1] >> 2) & 1;
                 let mut st3 = 0x08 | (hd << 2) | us as u8;
+                if self.ready_in.is_some() && self.ready(us) {
+                    st3 |= 0x20;
+                }
                 if let Some(d) = self.drives.get(us) {
                     if let Some(disk) = d.disk() {
-                        st3 |= 0x20;
+                        if self.ready_in.is_none() {
+                            st3 |= 0x20;
+                        }
                         if disk.write_protect {
                             st3 |= 0x40;
                         }
@@ -578,7 +631,7 @@ impl Upd765 {
                         st3 |= 0x10;
                     }
                 }
-                self.finish(vec![st3], ctx);
+                self.finish_int(vec![st3], false, ctx);
             }
             0x05 | 0x09 => self.start_rw(true, ctx),
             0x02 | 0x06 | 0x0C => self.start_rw(false, ctx),
@@ -613,6 +666,11 @@ impl Upd765 {
                 let seek = (0..4).find_map(|i| self.seek_status[i].take().map(|st0| (i, st0)));
                 let res = if let Some((i, st0)) = seek {
                     vec![st0, self.drives.get(i).map(|d| d.pcn).unwrap_or(0)]
+                } else if self.ready_pend != 0 {
+                    let i = self.ready_pend.trailing_zeros() as usize;
+                    self.ready_pend &= self.ready_pend - 1;
+                    let nr = if self.ready(i) { 0 } else { 0x08 };
+                    vec![0xC0 | nr | i as u8, self.drives.get(i).map(|d| d.pcn).unwrap_or(0)]
                 } else if let Some(i) = (0..self.drives.len()).find(|&i| self.drives[i].ready_changed) {
                     self.drives[i].ready_changed = false;
                     vec![0xC0 | i as u8, self.drives[i].pcn]
@@ -766,6 +824,8 @@ impl Device for Upd765 {
             self.terminal_count(ctx);
         } else if input == 1 && value != 0 {
             self.reset(ctx);
+        } else if input == 2 {
+            self.check_ready(ctx);
         }
     }
     fn reset(&mut self, ctx: &mut Ctx) {
@@ -776,6 +836,12 @@ impl Device for Upd765 {
         self.set_int(false, ctx);
         self.dma = false;
         ctx.set_signal(self.drq_out, 0);
+        if let Some(sig) = self.ready_in {
+            self.ready_mask = ctx.signal(sig) as u8;
+            self.ready_seen = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
+            self.ready_pend = 0;
+            self.drives.iter_mut().for_each(|d| d.ready_changed = false);
+        }
     }
     fn io_regs(&self) -> u32 {
         4
@@ -800,6 +866,12 @@ impl Device for Upd765 {
                     self.res_pos += 1;
                     if self.res_pos >= self.result.len() {
                         self.phase = Phase::Idle;
+                        if self.ready_in.is_some() {
+                            self.check_ready(ctx);
+                            if self.ready_pend != 0 {
+                                self.set_int(true, ctx);
+                            }
+                        }
                     }
                     v
                 }
@@ -885,9 +957,9 @@ impl Device for Upd765 {
         (0..self.drives.len()).map(|i| format!("{}{}", self.prefix, i)).collect()
     }
     fn media_info(&self, slot: usize) -> MediaInfo {
-        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into(), "dsk".into(), "fdi".into(), "hdm".into(), "img".into()] }
+        MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into(), "dsk".into(), "fdi".into(), "hdm".into(), "img".into(), "xdf".into(), "dim".into()] }
     }
-    fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, _ctx: &mut Ctx) -> Result<(), String> {
+    fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, ctx: &mut Ctx) -> Result<(), String> {
         let raw = Disk::parse_d88(&data).is_err();
         let disks = Disk::load(&data)?;
         let d = self.drives.get_mut(slot).ok_or("no such drive")?;
@@ -895,16 +967,19 @@ impl Device for Upd765 {
         d.cur = 0;
         d.name = name.to_string();
         d.raw = raw;
-        d.ready_changed = true;
+        // with a `ready` input READY does not follow the disk
+        d.ready_changed = self.ready_in.is_none();
+        self.check_ready(ctx);
         Ok(())
     }
-    fn media_eject(&mut self, slot: usize, _ctx: &mut Ctx) -> Option<Vec<u8>> {
+    fn media_eject(&mut self, slot: usize, ctx: &mut Ctx) -> Option<Vec<u8>> {
         let dirty = self.drives.get(slot)?.disks.iter().any(|x| x.dirty);
         let out = if dirty { self.media_save(slot) } else { None };
         let d = self.drives.get_mut(slot)?;
         d.disks.clear();
         d.name.clear();
-        d.ready_changed = true;
+        d.ready_changed = self.ready_in.is_none();
+        self.check_ready(ctx);
         out
     }
     fn media_saved(&mut self, slot: usize) {
@@ -939,7 +1014,7 @@ impl Device for Upd765 {
             tape: None,
         }
     }
-    fn media_command(&mut self, slot: usize, cmd: MediaCmd, _ctx: &mut Ctx) -> Result<(), String> {
+    fn media_command(&mut self, slot: usize, cmd: MediaCmd, ctx: &mut Ctx) -> Result<(), String> {
         let d = self.drives.get_mut(slot).ok_or("no such drive")?;
         match cmd {
             MediaCmd::SelectImage(i) => {
@@ -947,7 +1022,7 @@ impl Device for Upd765 {
                     return Err("no such image".into());
                 }
                 d.cur = i;
-                d.ready_changed = true;
+                d.ready_changed = self.ready_in.is_none();
             }
             MediaCmd::WriteProtect(on) => {
                 if let Some(x) = d.disk_mut() {
@@ -961,11 +1036,22 @@ impl Device for Upd765 {
                 d.cur = 0;
                 d.name = "(blank)".into();
                 d.raw = false;
-                d.ready_changed = true;
+                d.ready_changed = self.ready_in.is_none();
             }
             _ => return Err("not supported by a floppy drive".into()),
         }
+        self.check_ready(ctx);
         Ok(())
+    }
+    /// "disk<n>": a disk is in drive n; "protect<n>": it is write-protected.
+    fn query(&self, key: &str) -> Option<i64> {
+        let (k, n) = key.split_at(key.len().saturating_sub(1));
+        let d = self.drives.get(n.parse::<usize>().ok()?)?;
+        match k {
+            "disk" => Some(d.disk().is_some() as i64),
+            "protect" => Some(d.disk().is_some_and(|x| x.write_protect) as i64),
+            _ => None,
+        }
     }
     fn debug_state(&self) -> String {
         format!(
@@ -1005,6 +1091,11 @@ impl Device for Upd765 {
         s.f(&mut self.int);
         if self.dma_capable {
             s.f(&mut self.dma);
+        }
+        if self.ready_in.is_some() {
+            s.f(&mut self.ready_seen);
+            s.f(&mut self.ready_pend);
+            s.f(&mut self.ready_mask);
         }
     }
 }

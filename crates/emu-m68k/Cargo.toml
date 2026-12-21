@@ -1,0 +1,8 @@
+[package]
+name = "emu-m68k"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+emu-core = { path = "../emu-core" }

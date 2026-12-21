@@ -38,6 +38,10 @@ pub mod z80dma;
 pub mod z80sio;
 pub mod x1;
 pub mod z80pio;
+pub mod mc68901;
+pub mod hd63450;
+pub mod z8530;
+pub mod msm6258;
 
 use emu_core::Registry;
 
@@ -102,6 +106,10 @@ pub fn register(reg: &mut Registry) {
     reg.add("ay8910", "GI AY-3-8910 / Yamaha YM2149 sound generator with two I/O ports", |bc| Ok(Box::new(ay8910::Ay8910::new(bc)?)));
     reg.add("ym2413", "Yamaha YM2413 OPLL (FM, built-in instruments, rhythm)", |bc| Ok(Box::new(ym2413::Ym2413::new(bc)?)));
     reg.add("rp5c01", "Ricoh RP5C01 real-time clock with RAM", |bc| Ok(Box::new(rp5c01::Rp5c01::new(bc)?)));
+    reg.add("mc68901", "Motorola MC68901 MFP (GPIP, timers, USART, vectored interrupts)", |bc| Ok(Box::new(mc68901::Mc68901::new(bc)?)));
+    reg.add("hd63450", "Hitachi HD63450 DMA controller (4 channels, chaining)", |bc| Ok(Box::new(hd63450::Hd63450::new(bc)?)));
+    reg.add("z8530", "Zilog Z8530 SCC (register level, serial mouse on channel B)", |bc| Ok(Box::new(z8530::Z8530::new(bc)?)));
+    reg.add("msm6258", "OKI MSM6258 ADPCM (playback)", |bc| Ok(Box::new(msm6258::Msm6258::new(bc)?)));
     reg.add("msx_cartridge", "MSX cartridge slot (plain ROM, ASCII 8/16KB, Konami, Konami SCC)", |bc| Ok(Box::new(msx::MsxCartridge::new(bc)?)));
     reg.add("msx_slot_register", "Secondary slot register of an MSX expanded slot (FFFFh)", |bc| Ok(Box::new(msx::MsxSlotReg::new(bc)?)));
     reg.add("msx_kanji", "MSX kanji ROM interface (JIS level 1 and 2)", |bc| Ok(Box::new(msx::MsxKanji::new(bc)?)));
