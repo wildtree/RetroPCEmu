@@ -11,7 +11,7 @@
 #     7), images of 512-byte blocks (HDS) or HDI / NHD; no SASI port
 # Not emulated: the coprocessor socket.
 #
-# ROM files (in <data dir>/X68000/ROM): IPLROMXV.DAT (128KB, the XVI's IPL ROM
+# ROM files (in <data dir>/X68000 XVI/ROM): IPLROMXV.DAT (128KB, the XVI's IPL ROM
 # SHARP released), CGROM.DAT (768KB, optional: as on x68000.toml), SCSIINROM.DAT
 # (8KB, optional: without it the IPL finds no SCSI and the hard disks are not
 # used; tools/make_x68k_scsirom.py makes one from a Human68k 3.02 system disk).

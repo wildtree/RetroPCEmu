@@ -14,6 +14,8 @@
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
 | Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
 | Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
+| Sharp X68000 | `machines/x68000.toml` | 初代 (CZ-600C)。MC68000 10MHz、RAM 1MB (設定で 12MB まで)、テキスト・グラフィック・スプライト / BG、OPM (YM2151)、ADPCM (MSM6258)、2HD ドライブ x2、SASI ハードディスク 4 台、マウス。シャープが公開した IPL ROM と Human68k 3.02 のシステムディスクで、コマンドラインまで起動すること、FORMAT.X で新しいハードディスクを初期化してそのディスクから起動することを確認。CGROM は無ければ内蔵の代替フォントを使う。ゲームなどの市販ソフトでは未確認 |
+| Sharp X68000 XVI | `machines/x68000xvi.toml` | X68000 XVI (CZ-634C)。初代との違いは MC68000 16.7MHz (設定で 10MHz)、RAM 2MB (12MB まで)、XVI の IPL ROM、SASI の代わりの内蔵 SCSI (MB89352、ハードディスク 7 台)。Human68k 3.02 の起動と、`tools/make_x68k_scsirom.py` で作った SCSI ROM での SCSI ディスクの初期化・起動を確認 |
 | Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、Z80 カード MB28021 (FD05h bit 0 で切り替え)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
 | FM-7-COMPAT | `machines/fm7_compat.toml` | FM-7 と同じハードウェアに内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・漢字 ROM) を載せたもの。富士通の ROM なしでディスクの起動プログラムが動き、OS-0 の起動画面とプロンプトが出ることを確認。互換の F-BASIC (ROM モード) でプログラムの入力・実行、グラフィック、音、カセットへの SAVE / LOAD ができ、`fm7_sysdisk` で作るシステムディスクから起動するとディスク BASIC が使える |
 | MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
@@ -40,14 +42,17 @@ crates/
   emu-z80       Z80 CPU と逆アセンブラ
   emu-m6809     MC6809 CPU と逆アセンブラ
   emu-x86       V30 / 8086 CPU (80186 の追加命令と V30 の拡張命令込み) と逆アセンブラ
+  emu-m68k      MC68000 CPU と逆アセンブラ
   emu-chips     汎用チップ: i8255, i8253, i8251, i8257, i8237, i8259, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
                 YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, Z80 DMA, Z80 SIO, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
+                HD63450 (DMAC), MC68901 (MFP), MSM6258 (ADPCM), Z8530 (SCC), MB89352 (SCSI), SASI / SCSI ハードディスク,
                 漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
                 テープ (.t77 も), PCG-8100/8200/8800, PC-6001 サブ CPU・画面, FM-7 のシステム・キーボード・VRAM,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
   emu-pc88      PC-88 専用ゲートアレイ (GVRAM ALU) のみ
   emu-pc98      PC-9801 の画面 (uPD7220 x2、テキスト / グラフィック VRAM、パレット、CG) とキーボード
+  emu-x68k      X68000 の画面 (CRTC、ビデオコントローラ、VRAM、スプライト / BG)、I/O コントローラ、キーボード、SASI ポート
   emu-modules   全部品を登録したレジストリと、内蔵するマシン定義・互換 ROM (各フロントエンドが共有)
   emu-asm       互換 ROM のソース (machines/roms/*.asm) をビルド時に機械語にする小さな Z80 アセンブラ
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
@@ -358,6 +363,8 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | MZ-1500 | ipl.rom (4KB, 0000h〜の 1Z-009B), ext.rom (6KB, E800h〜の 9Z-502M), font.rom |
 | X1 | IPLROM.x1 (IPL, 4KB 以下)、FNT0808.X1 (8x8 フォント 2KB)、FNT1616.X1 (漢字 ROM、4AC00h バイト)、FNT0816.X1 (8x16 フォント 4KB)。フォント 3 つは無ければフリーフォントから作った内蔵のものを使う (`machines/roms/x1/FONTS.txt`) |
 | X1turbo | X1 と同じフォルダ (`ROM/X1`、またはデータ置き場の `X1turbo/ROM`)。IPLROM.X1T (turbo の IPL、32KB)、無ければ X1 の IPLROM.x1。フォントは X1 と同じ |
+| X68000 | IPLROM.DAT (128KB、シャープが公開した IPL ROM) (任意: CGROM.DAT、768KB の文字フォント。無ければフリーフォントから作った内蔵のものを使う: `machines/roms/x68000/FONTS.txt`) |
+| X68000 XVI | IPLROMXV.DAT (128KB、同じく公開された XVI の IPL ROM) (任意: CGROM.DAT は X68000 と同じ。SCSIINROM.DAT、8KB の SCSI ROM。無ければハードディスクは使えない: 「X68000」の節) |
 | FM-7 | boot_bas.rom, boot_dos.rom (ブート ROM、512 バイトずつ), fbasic30.rom (F-BASIC V3.0、31744 バイト), subsys_c.rom (表示サブシステム、10240 バイト) (任意: KANJI.ROM、第 1 水準)。ファイル名は XM7 と同じで、XM7 の互換 ROM もそのまま使える |
 | FM-7-COMPAT | なし (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・文字フォント・漢字 ROM は内蔵)。データ置き場の `FM-7-COMPAT/ROM` に FM-7 と同じ名前の ROM を置くと、内蔵のものの代わりにそれを使う |
 | MSX2 | BIOS2.ROM (32KB, MAIN-ROM), EXT.ROM (16KB, SUB-ROM), DISK.ROM (16KB, TC8566AF 用。松下 FS-A1F 系), KANJI.ROM (256KB, 第 1・第 2 水準) (任意: FMBIOS.ROM、MSX-MUSIC の BASIC) |
@@ -625,7 +632,7 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   バーを隠すだけになります。ホットキーの動作 `fullscreen_bare` でも切り替えられます。
   マウスを画面のいちばん上かいちばん下に 0.5 秒ほど止めても、バーが出ます。こうして出たバーは、マウスが
   バー (と開いたパネル) の外に出ると隠れます。
-* マウスのある機種 (PC-9801VM2 など) では、画面をクリックするとホストのマウスがその機種のマウスになります
+* マウスのある機種 (PC-9801VM2・X68000 など) では、画面をクリックするとホストのマウスがその機種のマウスになります
   (カーソルは消え、動きとボタンが機種に渡ります)。メニューキーか Ctrl+F10 (Web 版は Esc も)、
   ウィンドウからフォーカスが外れると解放されます。このとき全画面 (バーなし) でも画面のクリックではバーは出ないので、
   バーは画面の上下の端にマウスを止めるかメニューキーで出してください。
@@ -898,6 +905,33 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   戻します (実機と同じ)。F12 はリセット。「設定 > キー入力 > 文字」ではホストの文字をそのまま送ります
   (キーボードが文字コードを送る機種なので `[chars]` は要りません)。
 
+#### X68000 と X68000 XVI
+* **必要なもの**: シャープが公開した IPL ROM (X68000 は `IPLROM.DAT`、XVI は `IPLROMXV.DAT`) と、起動するディスク
+  (Human68k 3.02 のシステムディスクなど)。どちらも付属しません。ROM はデータ置き場の `X68000/ROM`、XVI は
+  `X68000 XVI/ROM` に置きます (ソースから動かすときは、どちらも `ROM/X68000` でもかまいません)。
+* **フロッピー**: 2HD ドライブ 2 台 (`fdd0`・`fdd1`)。`.xdf`・`.dim`・`.d88` が使えます。
+* **ハードディスク (X68000)**: SASI が 4 台 (`hdd0`〜`hdd3`)。`.hdf` (256 バイトブロックのベタ。10 / 20 / 40MB)・`.hdi`・
+  `.nhd` が使えます。
+* **ハードディスク (XVI)**: 内蔵 SCSI に 7 台 (`scsi0`〜`scsi6` = SCSI ID 0〜6)。`.hds` (512 バイトブロックのベタ)・`.hdi`・
+  `.nhd` が使えます。SCSI ROM (`SCSIINROM.DAT`) が要り、Human68k 3.02 のシステムディスクのイメージから作れます。
+  ```
+  python tools/make_x68k_scsirom.py HUMAN302.XDF <出力フォルダ>
+  ```
+  できた `SCSIINROM.DAT` を `IPLROMXV.DAT` と同じフォルダに置きます。起動部分はこのエミュレータ独自のもの
+  (`tools/x68k_scsirom.s`)、SCSI の IOCS はディスクの FORMAT.X に入っているシャープのものなので、できた ROM は配布しないでください。
+  一緒にできる `SCSIEXROM.DAT` は外付けボード (CZ-6BS1) 用で、ボードをまだ作っていないので使いません。
+* **新しいハードディスクを使う**: 「メディア」で容量を選んで新しいディスクを作り、システムディスクから起動して `format` を
+  実行します。「ハードディスク」の「装置初期化」のあと、「領域確保」で「システム転送」を「する」にすると、
+  フロッピーなしでそのハードディスクから起動できます。
+* **設定**: メインメモリ (1〜12MB、変えるとリセット)。XVI は CPU クロック (16MHz / 10MHz) も。
+* **キー**: 日本語 (JIS) 配列で、US 配列のキーボードでは「設定 > キー入力 > 文字」で記号が打てます。XF1〜XF4 = 左 Alt・無変換・変換・
+  右 Alt、かな = カタカナ/ひらがなキー、全角 = 半角/全角キー、HELP = ScrollLock、BREAK = Pause、COPY = PrintScreen、
+  OPT.1 / OPT.2 = F11 / F12、UNDO = End、CLR = NumLock、ROLL UP / ROLL DOWN = PageUp / PageDown。
+* **起動時の「OPMDRV3.X が登録できませんでした」**: Human68k 3.02 のシステムディスクの CONFIG.SYS が名前を挙げている
+  OPMDRV3.X が、そのディスクに入っていないためです。エミュレータの不具合ではありません。
+* **代替フォント**: 内蔵の CGROM は KH ドットフォント (SIL Open Font License) と美咲ゴシックから
+  `tools/make_x68k_cgrom.py` で作ったものです。字形は実機と違います。
+
 ### ヘッドレス実行 (テスト・調査用)
 ```
 emu machines/pc8801fh.toml --headless --seconds 10 --type "print 1+2\n" --png shot.png --wav out.wav
@@ -1001,6 +1035,10 @@ ROM BASIC の入口 (E800:0000h / 0002h) に飛んだときの表示、ROM 吸�
 があれば、MS-DOS を HDD から起動してファイルを書き込み、MS-DOS 5 の FORMAT で新しい 20MB のディスクを初期化・領域確保
 (システム転送) して、そのディスクだけで MS-DOS が起動することも確かめます (`crates/emu-modules/tests/pc98_hdd.rs`。イメージはメモリに
 読むだけで、ファイルは書き換えません)。
+X68000 は ROM が無くても、仮の IPL ROM でメモリマップ・割り込み・DMA でのフロッピーの読み込み・画面・キーボード・SASI・XVI の SCSI を
+確かめます。シャープの IPL ROM と Human68k 3.02 のシステムディスク (環境変数 `X68K_SYSTEM_DISK`、または `ROM/X68000/HUMAN302.XDF`) が
+あれば、コマンドラインまでの起動と、FORMAT.X で新しい SASI / SCSI ディスクを初期化してそこから起動することも確かめます
+(無ければ飛ばします。`crates/emu-modules/tests/x68000.rs`)。
 MCP サーバーは、一覧に出しているツールがすべて実際に応答すること、およびデバッガとスナップショットの
 ツールを、専用の小さなマシン定義の上で確認します。
 
@@ -1183,6 +1221,11 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   bit 5〜2 は 1。FD00h〜FD3Fh のうち上に挙げていないポートは FFh を返す。
   CTRL を押したときのキーコードは XM7・MAME と同じ (CTRL+- が 1Eh、CTRL+^ が 1Ch)。FM77AV の資料には
   CTRL+^ が 1Eh、CTRL+¥ が 1Ch のものもあり、実機では未確認
+* X68000 / X68000 XVI (`x68000.toml`・`x68000xvi.toml`): 確かめたのは Human68k 3.02 とその付属コマンドまでで、市販ソフトでは
+  動かしていない。画面はフレームの表示期間の終わりにまとめて描くので、ラスタ単位の効果 (表示中のスクロールやパレットの変更) は出ない。
+  SRAM の内容は終了すると消え、次の起動で IPL が初期値を書く (SWITCH の設定は残らない)。未実装: ジョイスティック (ポートは
+  何も押していない値を返す)、XF5 キー (割り当てたメニューキーをツールバーの操作に使うため押せない)、プリンタ、RS-232C、拡張スロットのボード (外付け SCSI の CZ-6BS1 など)、FPU、
+  スーパーバイザ領域の保護 (E86001h)。ほかの機種 (SUPER、Compact、X68030 など) は定義していない
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる
   (このとき `--backend x11` で動作)
 * Web (WASM) / Android フロントエンド

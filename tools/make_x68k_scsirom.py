@@ -6,7 +6,7 @@
 writes SCSIINROM.DAT (the SCSI inside the XVI and later models: 8KB at FC0000h)
 and SCSIEXROM.DAT (the CZ-6BS1 board: 8KB at EA0000h, the ROM from EA0020h) to
 OUTDIR (default: the current folder). Put them with the IPL ROM, in
-<data dir>/X68000/ROM. The disk image may be an XDF (the raw 2HD sectors) or
+<data dir>/X68000 XVI/ROM. The disk image may be an XDF (the raw 2HD sectors) or
 FORMAT.X itself.
 
 A SCSI ROM holds a boot routine and the SCSI IOCS (_SCSIDRV, IOCS call $F5).
