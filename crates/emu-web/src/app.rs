@@ -177,6 +177,8 @@ enum Action {
     TapeTurbo(bool),
     UiScale(f32),
     SoftKeyboard(bool),
+    /// where the on-screen keyboard goes (below the screen, or split at its sides)
+    KbdPlace(emu_ui::KbdPlace),
     AddRoms,
     DeleteRom(String),
     /// Delete every ROM of the machine kept in the browser: asks first (false = cancel)
@@ -363,6 +365,9 @@ pub struct WebApp {
     dbg: emu_ui::Debugger,
     soft_kbd: emu_ui::SoftKeyboard,
     show_kbd: bool,
+    /// where the on-screen keyboard goes: below the screen, or (a window wider
+    /// than tall) split in two at the screen's sides
+    kbd_place: emu_ui::KbdPlace,
     /// a phone or tablet: the soft keyboard shows itself while no hardware
     /// keyboard is there and hides when one is, and showing or hiding it by hand
     /// lasts only this visit
@@ -504,6 +509,7 @@ impl WebApp {
             actions: vec![],
             dbg: Default::default(),
             soft_kbd: Default::default(),
+            kbd_place: glue::pref_get("kbd_place").as_deref().and_then(emu_ui::KbdPlace::parse).unwrap_or_default(),
             show_kbd: if glue::touch_first() {
                 glue::hardware_keyboard() != 1
             } else {
@@ -1214,6 +1220,10 @@ impl WebApp {
                     self.send_soft_pad();
                 }
             }
+            Action::KbdPlace(p) => {
+                self.kbd_place = p;
+                glue::pref_set("kbd_place", p.name());
+            }
             Action::AddRoms | Action::ReplaceRoms if self.roms_locked() => {}
             Action::AddRoms => {
                 self.pick(Purpose::Roms, "", true);
@@ -1888,17 +1898,40 @@ impl WebApp {
             }
         }
 
-        // ---- on-screen keyboard, above the status bar (at most half the window)
+        // ---- on-screen keyboard: above the status bar (at most half the window),
+        // or (a window wider than tall) split in two on each side of the screen
         if self.show_kbd {
             if let Some(m) = &self.m {
                 let layout = m.keyboard().unwrap_or(&self.generic_kbd);
-                let max_h = ctx.screen_rect().height() * 0.5;
                 let kbd = &mut self.soft_kbd;
                 let ja = JA.load(Ordering::Relaxed);
-                let ev = egui::TopBottomPanel::bottom("soft_keyboard")
-                    .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(2.0))
-                    .show(ctx, |ui| kbd.show(ui, layout, &m.info.name, ja, max_h))
-                    .inner;
+                let frame = egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(emu_ui::KBD_MARGIN);
+                // the screen's shape: the machine's (its first screen), else 4:3
+                let aspect = m.screen(0).map(|f| if f.aspect > 0.0 { f.aspect } else { f.width as f32 / f.height.max(1) as f32 }).unwrap_or(4.0 / 3.0);
+                let max_h = ctx.screen_rect().height() * 0.5;
+                let ev = match emu_ui::placement(layout, ctx.available_rect().size(), aspect, max_h, self.kbd_place) {
+                    emu_ui::Placement::Split(wl, wr) => {
+                        // the right room first (the left one draws both halves, after it)
+                        let side = |p: egui::SidePanel, w: f32| p.resizable(false).show_separator_line(false).exact_width(w).frame(frame);
+                        let right = side(egui::SidePanel::right("soft_keyboard_right"), wr)
+                            .show(ctx, |ui| {
+                                let r = ui.max_rect();
+                                ui.allocate_rect(r, egui::Sense::click_and_drag());
+                                r
+                            })
+                            .inner;
+                        side(egui::SidePanel::left("soft_keyboard_left"), wl)
+                            .show(ctx, |ui| {
+                                let r = ui.max_rect();
+                                ui.allocate_rect(r, egui::Sense::click_and_drag());
+                                kbd.show_split(ui, r, right, layout, &m.info.name, ja)
+                            })
+                            .inner
+                    }
+                    emu_ui::Placement::Below => {
+                        egui::TopBottomPanel::bottom("soft_keyboard").frame(frame).show(ctx, |ui| kbd.show(ui, layout, &m.info.name, ja, max_h)).inner
+                    }
+                };
                 if self.soft_kbd.take_touched() {
                     glue::haptic();
                 }
@@ -2649,6 +2682,17 @@ impl WebApp {
                 ui.small(t(
                     "バーを隠した全画面では、画面のタップ (クリック) か、マウスを上端・下端に止めるとバーが出ます。キーボードではメニューキーか Ctrl+F10",
                     "Without bars, a tap (click) on the screen or the mouse resting at the top or bottom edge calls them up; from the keyboard, the menu key or Ctrl+F10",
+                ));
+                ui.separator();
+                ui.label(t("画面キーボードの位置", "On-screen keyboard"));
+                let places = [(emu_ui::KbdPlace::Auto, t("自動", "Auto")), (emu_ui::KbdPlace::Below, t("下", "Below")), (emu_ui::KbdPlace::Split, t("左右", "Sides"))];
+                let row: Vec<(&str, bool)> = places.iter().map(|(p, l)| (*l, self.kbd_place == *p)).collect();
+                if let Some(i) = emu_ui::button_row(ui, &row, 16.0) {
+                    acts.push(Action::KbdPlace(places[i].0));
+                }
+                ui.small(t(
+                    "横長の画面では、キーボードを左右に分けて画面の両脇に置きます (自動: 画面が下置きより小さくならないとき)",
+                    "In a window wider than tall, the keyboard splits in two on each side of the screen (Auto: when the screen is no smaller than with it below)",
                 ));
                 ui.separator();
                 ui.label(t("操作画面の大きさ", "Interface size"));

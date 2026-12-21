@@ -11,7 +11,7 @@ mod debugger;
 mod keyboard;
 mod pad;
 pub use debugger::{stop_reason_text, DebugCmd, Debugger};
-pub use keyboard::SoftKeyboard;
+pub use keyboard::{placement, KbdPlace, Placement, SoftKeyboard, MARGIN as KBD_MARGIN};
 
 /// Shown under the version in the About dialogs.
 pub const COPYRIGHT: &str = "Copyright © 2026 wildtree with Claude Code";

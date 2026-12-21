@@ -147,6 +147,12 @@ pub struct SoftKeyCfg {
     /// A key that shows another page (by name) instead of sending a key
     #[serde(default)]
     pub goto: String,
+    /// The keyboard split in two (landscape, on each side of the screen): the
+    /// right half of this row starts with this key. A row without one is split
+    /// where it comes nearest the page's middle (a wide key there, the space bar,
+    /// is cut in two, a piece in each half).
+    #[serde(default)]
+    pub split: bool,
 }
 
 impl SoftKey {

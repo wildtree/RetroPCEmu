@@ -15,9 +15,13 @@
 //!   of keys ([`crate::pad`]): its state is [`SoftKeyboard::pad`], which the front
 //!   end sends as it sends a real pad's. A machine with `keyboard = "pad"` has the
 //!   gamepad alone ([`KeyboardLayout::pad_only`]).
+//! * Below the screen ([`SoftKeyboard::show`]), or split in two on each side of
+//!   it ([`SoftKeyboard::show_split`]: a window wider than tall, where the screen
+//!   leaves room at its sides). [`placement`] says which, and how wide the halves
+//!   are; a key marked `split` starts a row's right half.
 
 use crate::pad::{Geom, SoftPad};
-use egui::{Color32, Event, FontId, Pos2, Rect, Sense, TouchPhase, Ui};
+use egui::{Color32, Event, FontId, Painter, Pos2, Rect, Sense, TouchPhase, Ui, Vec2};
 use emu_core::config::{KeyboardLayout, SoftKeyCfg, PAD_PAGE};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -33,6 +37,22 @@ const PAD_ONLY_EXTENT: (f32, usize) = (15.0, 5);
 const MIN_KEY_H: f32 = 36.0;
 /// Keys narrower than this show no shifted legend (points).
 const MIN_SHIFT_W: f32 = 28.0;
+/// The gamepad alone, split on each side of the screen: each half this many keys
+/// wide (and [`PAD_ONLY_EXTENT`]'s rows high).
+const PAD_ONLY_HALF: f32 = 6.0;
+/// Narrowest key of a split keyboard (points): the screen is made smaller for
+/// keys this wide, and when that leaves it smaller than with the keyboard below
+/// it, the keyboard goes below.
+pub const SPLIT_MIN_UNIT: f32 = 26.0;
+/// A split keyboard's keys are at most this many times as tall as wide (they are
+/// as tall as the height allows, up to this).
+const SPLIT_KEY_ASPECT: f32 = 1.4;
+/// A key at least this wide across a row's middle (the space bar) is cut in two
+/// when the keyboard is split, a piece in each half.
+const CUT_W: f32 = 3.0;
+/// Margin around the keyboard in its panel (points, each side): the front ends
+/// give their panels this much.
+pub const MARGIN: f32 = 2.0;
 /// The finger id the mouse uses.
 pub(crate) const MOUSE: u64 = u64::MAX;
 /// A touch starting this soon after a mouse press is the same finger (seconds).
@@ -55,6 +75,15 @@ pub(crate) fn finger_events(events: &[Event], touching: bool) -> Vec<(u64, Touch
         });
     }
     out
+}
+
+/// Where the keys go this frame.
+#[derive(Clone, Copy)]
+enum Arrange {
+    /// across `rect`
+    Whole { rect: Rect, unit: f32, key_h: f32 },
+    /// split, the halves in `left` and `right`
+    Split { left: Rect, right: Rect, unit: f32, key_h: f32 },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -119,7 +148,10 @@ fn keys_of(layout: &KeyboardLayout, page: usize) -> Vec<(SoftKeyCfg, f32, usize,
 
 /// Width (in key widths) and rows of the largest page: every page is drawn with
 /// the same key size, so the keyboard keeps its height when the page changes.
-fn extent(layout: &KeyboardLayout) -> (f32, usize) {
+pub fn extent(layout: &KeyboardLayout) -> (f32, usize) {
+    if layout.pad_only {
+        return PAD_ONLY_EXTENT;
+    }
     let mut w: f32 = 1.0;
     let mut rows = 1;
     for (i, p) in layout.page.iter().enumerate() {
@@ -129,6 +161,218 @@ fn extent(layout: &KeyboardLayout) -> (f32, usize) {
         }
     }
     (w, rows)
+}
+
+/// A piece of a key in the keyboard split in two: (the key's index in
+/// [`keys_of`], half (0 left, 1 right), x in its half, width), in key widths.
+/// A key is one piece, or two when it is cut (the space bar).
+type Piece = (usize, usize, f32, f32);
+
+/// Keys that start the right half of their rows unless a key is marked `split`:
+/// the usual place to split a keyboard (6 | 7, T | Y, G | H, B | N). Host keys
+/// are positions, so this holds for any layout of that shape.
+const RIGHT_HALF_KEYS: [&str; 4] = ["Digit7", "KeyY", "KeyH", "KeyN"];
+/// A cut key's pieces are at least this wide (key widths).
+const MIN_PIECE: f32 = 1.0;
+
+/// The keys of a page split in two halves, row by row. A row's right half starts
+/// at its key marked `split`, or else at one of [`RIGHT_HALF_KEYS`]; those rows
+/// give the page its split line (their mean; the page's middle without any).
+/// Another row is split on that line: a wide key across it ([`CUT_W`], the space
+/// bar) is cut in two there, a piece in each half; or else the row is split
+/// between the two keys nearest the line, a gap between keys counting as nearer
+/// (a block of keys such as the ten-key pad stays whole). The left half keeps
+/// the keys' places; the right half is moved left by as much as the row whose
+/// right half starts furthest left, so the halves keep the keyboard's stagger
+/// and the ten-key pad its columns. Returns the pieces and the halves' widths.
+fn split_page(keys: &[(SoftKeyCfg, f32, usize, f32)]) -> (Vec<Piece>, f32, f32) {
+    let rows = keys.iter().map(|k| k.2 + 1).max().unwrap_or(0);
+    let page_w = keys.iter().map(|(_, x, _, w)| x + w).fold(0.0, f32::max);
+    let row_keys = |r: usize| -> Vec<usize> { (0..keys.len()).filter(|&i| keys[i].2 == r).collect() };
+    // rows split by a marked key or a usual one: where their right halves start
+    let fixed: Vec<Option<f32>> = (0..rows)
+        .map(|r| {
+            let row = row_keys(r);
+            let marked = row.iter().find(|&&i| keys[i].0.split);
+            let usual = || row.iter().find(|&&i| keys[i].0.goto.is_empty() && RIGHT_HALF_KEYS.contains(&keys[i].0.key.as_str()));
+            marked.or_else(usual).map(|&i| keys[i].1)
+        })
+        .collect();
+    // another row: split on `line`, where its right half starts and the key cut there
+    let cut_row = |r: usize, line: f32| -> (f32, Option<usize>) {
+        let row = row_keys(r);
+        let Some(&last) = row.last() else { return (f32::INFINITY, None) };
+        if let Some(at) = fixed[r] {
+            return (at, None);
+        }
+        let wide = row
+            .iter()
+            .filter(|&&i| keys[i].3 >= CUT_W && keys[i].1 < line && keys[i].1 + keys[i].3 > line)
+            .min_by(|&&a, &&b| (keys[a].1 + keys[a].3 / 2.0 - line).abs().total_cmp(&(keys[b].1 + keys[b].3 / 2.0 - line).abs()));
+        if let Some(&i) = wide {
+            let (x, w) = (keys[i].1, keys[i].3);
+            return (line.clamp(x + MIN_PIECE, x + w - MIN_PIECE), Some(i));
+        }
+        // before a key (the middle of the gap before it), or after the last; a
+        // gap is nearer by twice its width
+        let end = keys[last].1 + keys[last].3;
+        let mut best = (end, (end - line).abs());
+        let mut prev_end = 0.0;
+        for &i in &row {
+            let gap = keys[i].1 - prev_end;
+            let cost = ((prev_end + keys[i].1) / 2.0 - line).abs() - 2.0 * gap;
+            if cost < best.1 {
+                best = (keys[i].1, cost);
+            }
+            prev_end = keys[i].1 + keys[i].3;
+        }
+        (best.0, None)
+    };
+    let starts: Vec<f32> = fixed.iter().flatten().copied().collect();
+    let line = if !starts.is_empty() {
+        starts.iter().sum::<f32>() / starts.len() as f32
+    } else {
+        // no row says: split each on the page's middle, and then all on where most
+        // of them split (a block of keys keeps its columns)
+        let mut at: Vec<f32> = (0..rows)
+            .map(|r| cut_row(r, page_w / 2.0))
+            .filter(|c| c.1.is_none() && c.0 > 0.0 && c.0 < page_w)
+            .map(|c| c.0)
+            .collect();
+        at.sort_by(f32::total_cmp);
+        at.get(at.len() / 2).copied().unwrap_or(page_w / 2.0)
+    };
+    let cuts: Vec<(f32, Option<usize>)> = (0..rows).map(|r| cut_row(r, line)).collect();
+    // the right half moves left by its furthest-left start (rows with keys there)
+    let shift = (0..rows)
+        .filter(|&r| keys.iter().any(|(_, x, kr, w)| *kr == r && x + w > cuts[r].0))
+        .map(|r| cuts[r].0)
+        .fold(f32::INFINITY, f32::min);
+    let shift = if shift.is_finite() { shift } else { 0.0 };
+    let mut out = vec![];
+    for (i, (_, x, r, w)) in keys.iter().enumerate() {
+        let (at, cut) = cuts[*r];
+        if cut == Some(i) {
+            out.push((i, 0, *x, at - x));
+            out.push((i, 1, at - shift, x + w - at));
+        } else if *x < at {
+            out.push((i, 0, *x, *w));
+        } else {
+            out.push((i, 1, x - shift, *w));
+        }
+    }
+    let width = |half: usize| out.iter().filter(|p| p.1 == half).map(|p| p.2 + p.3).fold(0.0, f32::max);
+    let (lw, rw) = (width(0), width(1));
+    (out, lw, rw)
+}
+
+/// The halves' widths (in key widths, the widest of every page) and the rows of
+/// the keyboard split in two.
+pub fn split_extent(layout: &KeyboardLayout) -> (f32, f32, usize) {
+    if layout.pad_only {
+        return (PAD_ONLY_HALF, PAD_ONLY_HALF, PAD_ONLY_EXTENT.1);
+    }
+    let (mut lw, mut rw): (f32, f32) = (1.0, 1.0);
+    let mut rows = 1;
+    for (i, p) in layout.page.iter().enumerate() {
+        rows = rows.max(p.rows.len());
+        let (_, l, r) = split_page(&keys_of(layout, i));
+        lw = lw.max(l);
+        rw = rw.max(r);
+    }
+    (lw, rw, rows)
+}
+
+/// Key width and height for a keyboard `units` keys wide and `rows` high across
+/// `avail_w`, at most `max_h` high: square keys (or taller, for a fingertip) up to
+/// [`MAX_UNIT`], flatter when the height runs short.
+fn below_size(units: f32, rows: usize, avail_w: f32, max_h: f32) -> (f32, f32) {
+    let mut unit = (avail_w / units).min(MAX_UNIT);
+    // narrow keys (a phone held upright) are made taller, for a fingertip
+    let mut key_h = unit.max(MIN_KEY_H);
+    if key_h * rows as f32 > max_h {
+        key_h = (max_h / rows as f32).max(16.0);
+        unit = unit.min(key_h * 1.6);
+    }
+    (unit, key_h)
+}
+
+/// Where the keyboard goes: [`KbdPlace`] is the user's choice, this what it
+/// comes to in a given window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Placement {
+    /// below the screen
+    Below,
+    /// split in two on each side of the screen: the left and right panels'
+    /// widths (points, [`MARGIN`]s included)
+    Split(f32, f32),
+}
+
+/// The user's choice of where the keyboard goes.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum KbdPlace {
+    /// split when the window is wider than tall and that leaves the screen at
+    /// least as large as with the keyboard below
+    #[default]
+    Auto,
+    Below,
+    /// split whenever the screen keeps some room (else below)
+    Split,
+}
+
+impl KbdPlace {
+    pub fn parse(s: &str) -> Option<KbdPlace> {
+        Some(match s {
+            "auto" => KbdPlace::Auto,
+            "below" => KbdPlace::Below,
+            "split" => KbdPlace::Split,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            KbdPlace::Auto => "auto",
+            KbdPlace::Below => "below",
+            KbdPlace::Split => "split",
+        }
+    }
+}
+
+/// Where the keyboard goes in `room` (the window less the bars: the room the
+/// screen and the keyboard share), for a machine's screen `aspect` wide to 1
+/// high. Below the screen it may be up to `below_h` high ([`SoftKeyboard::show`]'s
+/// `max_h`). Split, its keys are as wide as the room the screen leaves at its
+/// sides when it fills the height, but no narrower than [`SPLIT_MIN_UNIT`] (the
+/// screen gets smaller) nor wider than [`MAX_UNIT`].
+pub fn placement(layout: &KeyboardLayout, room: Vec2, aspect: f32, below_h: f32, want: KbdPlace) -> Placement {
+    let below = Placement::Below;
+    if want == KbdPlace::Below || room.x <= 0.0 || room.y <= 0.0 {
+        return below;
+    }
+    let aspect = if aspect > 0.0 { aspect } else { 4.0 / 3.0 };
+    let margins = 2.0 * MARGIN;
+    // the screen's height with the keyboard below it
+    let (units, rows) = extent(layout);
+    let (_, key_h) = below_size(units, rows, room.x - margins, below_h);
+    let screen_below = (room.y - key_h * rows as f32 - margins).min(room.x / aspect);
+    // split: keys filling the sides of a screen as high as the room
+    let (lw, rw, srows) = split_extent(layout);
+    let unit = ((room.x - room.y * aspect - 2.0 * margins) / (lw + rw)).clamp(SPLIT_MIN_UNIT, MAX_UNIT);
+    let (wl, wr) = (lw * unit + margins, rw * unit + margins);
+    let screen_w = room.x - wl - wr;
+    let screen_split = (screen_w / aspect).min(room.y);
+    // rows no flatter than a key below the screen may be
+    let rows_fit = (room.y - margins) / srows as f32 >= 16.0;
+    let split = match want {
+        KbdPlace::Split => rows_fit && screen_w >= room.x * 0.2,
+        _ => rows_fit && room.x > room.y && screen_w > 0.0 && screen_split >= screen_below,
+    };
+    if split {
+        Placement::Split(wl, wr)
+    } else {
+        below
+    }
 }
 
 /// `s` with the characters the font lacks replaced by ones it has (egui's own
@@ -177,12 +421,8 @@ impl SoftKeyboard {
         if self.on_pad { self.pad.state } else { 0 }
     }
 
-    /// Draw the keyboard across the width of `ui`, at most `max_h` points high, and
-    /// handle the touches on it. `layout_id` names the layout (the machine): a
-    /// different one starts afresh. `cjk`: Japanese legends can be drawn (else
-    /// `label_en` is used where a key has one). Returns key events: (host key,
-    /// down).
-    pub fn show(&mut self, ui: &mut Ui, layout: &KeyboardLayout, layout_id: &str, cjk: bool, max_h: f32) -> Vec<(String, bool)> {
+    /// Start afresh for another layout (machine); keep the page in range.
+    fn prepare(&mut self, layout: &KeyboardLayout, layout_id: &str) {
         if self.id != layout_id {
             *self = SoftKeyboard { id: layout_id.to_string(), ..Default::default() };
         }
@@ -192,25 +432,60 @@ impl SoftKeyboard {
         if layout.pad_only {
             self.on_pad = true;
         }
-        let (units, rows) = if layout.pad_only { PAD_ONLY_EXTENT } else { extent(layout) };
+    }
+
+    /// Draw the keyboard across the width of `ui`, at most `max_h` points high, and
+    /// handle the touches on it. `layout_id` names the layout (the machine): a
+    /// different one starts afresh. `cjk`: Japanese legends can be drawn (else
+    /// `label_en` is used where a key has one). Returns key events: (host key,
+    /// down).
+    pub fn show(&mut self, ui: &mut Ui, layout: &KeyboardLayout, layout_id: &str, cjk: bool, max_h: f32) -> Vec<(String, bool)> {
+        self.prepare(layout, layout_id);
+        let (units, rows) = extent(layout);
         let avail = ui.available_width();
-        let mut unit = (avail / units).min(MAX_UNIT);
-        // narrow keys (a phone held upright) are made taller, for a fingertip
-        let mut key_h = unit.max(MIN_KEY_H);
-        if key_h * rows as f32 > max_h {
-            key_h = (max_h / rows as f32).max(16.0);
-            unit = unit.min(key_h * 1.6);
-        }
+        let (unit, key_h) = below_size(units, rows, avail, max_h);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, key_h * rows as f32), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        self.run(ui, &painter, layout, cjk, Arrange::Whole { rect, unit, key_h })
+    }
+
+    /// Draw the keyboard split in two, its left half in `left` and its right half
+    /// in `right` (the rooms on each side of the screen, as [`placement`] gave
+    /// them, less the [`MARGIN`]s), and handle the touches on it; as
+    /// [`SoftKeyboard::show`] otherwise. The halves stand at the bottom of their
+    /// rooms, at their outer edges. `ui`: one on the layer of both rooms (it
+    /// draws outside its own rectangle).
+    pub fn show_split(&mut self, ui: &mut Ui, left: Rect, right: Rect, layout: &KeyboardLayout, layout_id: &str, cjk: bool) -> Vec<(String, bool)> {
+        self.prepare(layout, layout_id);
+        let (lw, rw, rows) = split_extent(layout);
+        let unit = (left.width() / lw).min(right.width() / rw).min(MAX_UNIT).max(1.0);
+        let key_h = (left.height().min(right.height()) / rows as f32).min((unit * SPLIT_KEY_ASPECT).max(MIN_KEY_H));
+        let h = key_h * rows as f32;
+        let left = Rect::from_min_max(Pos2::new(left.left(), left.bottom() - h), left.right_bottom());
+        let right = Rect::from_min_max(Pos2::new(right.left(), right.bottom() - h), right.right_bottom());
+        let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(left.union(right));
+        self.run(ui, &painter, layout, cjk, Arrange::Split { left, right, unit, key_h })
+    }
+
+    /// The keyboard (or its gamepad page) placed as `arr` says: input, then drawing
+    /// with `painter`.
+    fn run(&mut self, ui: &Ui, painter: &Painter, layout: &KeyboardLayout, cjk: bool, arr: Arrange) -> Vec<(String, bool)> {
+        let areas: Vec<Rect> = match arr {
+            Arrange::Whole { rect, .. } => vec![rect],
+            Arrange::Split { left, right, .. } => vec![left, right],
+        };
         let layer = ui.layer_id();
         let ctx = ui.ctx().clone();
-        let ours = |p: Pos2| rect.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
+        let ours = |p: Pos2| areas.iter().any(|a| a.contains(p)) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
         let events = ui.input(|i| i.events.clone());
         let now = ui.input(|i| i.time);
 
         // ---- the gamepad page, in the keys' place and at their height
         if self.on_pad {
-            let g = Geom::new(rect, !layout.pad_only);
+            let g = match arr {
+                Arrange::Whole { rect, .. } => Geom::new(rect, !layout.pad_only),
+                Arrange::Split { left, right, .. } => Geom::split(left, right, !layout.pad_only),
+            };
             let (back, held) = self.pad.input(&events, now, &g, ours);
             if back {
                 self.on_pad = false;
@@ -219,8 +494,8 @@ impl SoftKeyboard {
             if held {
                 ui.ctx().request_repaint();
             }
-            if ui.is_rect_visible(rect) && self.on_pad {
-                self.pad.draw(ui, rect, &g);
+            if self.on_pad {
+                self.pad.draw(painter, ui.visuals(), &g);
             }
             // releases still queued from the keys
             let out = self.pump(now);
@@ -231,14 +506,35 @@ impl SoftKeyboard {
         }
 
         let keys = keys_of(layout, self.page);
-        // a page narrower than the widest one is centred
-        let page_w = keys.iter().map(|(_, x, _, w)| x + w).fold(0.0, f32::max);
-        let origin = Pos2::new(rect.center().x - unit * page_w / 2.0, rect.top());
-        let rects: Vec<Rect> = keys
-            .iter()
-            .map(|(_, x, r, w)| Rect::from_min_size(origin + egui::vec2(x * unit, *r as f32 * key_h), egui::vec2(w * unit, key_h)).shrink(1.5))
-            .collect();
-        let hit = |p: Pos2| rects.iter().position(|r| r.contains(p));
+        // each key's rectangle (a cut key has two): (key, rectangle)
+        let placed: Vec<(usize, Rect)> = match arr {
+            Arrange::Whole { rect, unit, key_h } => {
+                // a page narrower than the widest one is centred
+                let page_w = keys.iter().map(|(_, x, _, w)| x + w).fold(0.0, f32::max);
+                let origin = Pos2::new(rect.center().x - unit * page_w / 2.0, rect.top());
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, (_, x, r, w))| (i, Rect::from_min_size(origin + egui::vec2(x * unit, *r as f32 * key_h), egui::vec2(w * unit, key_h))))
+                    .collect()
+            }
+            Arrange::Split { left, right, unit, key_h } => {
+                // each half against its outer edge
+                let (pieces, _, page_rw) = split_page(&keys);
+                pieces
+                    .iter()
+                    .map(|&(i, half, x, w)| {
+                        let x0 = if half == 0 { left.left() } else { right.right() - page_rw * unit };
+                        let top = if half == 0 { left.top() } else { right.top() };
+                        (i, Rect::from_min_size(Pos2::new(x0 + x * unit, top + keys[i].2 as f32 * key_h), egui::vec2(w * unit, key_h)))
+                    })
+                    .collect()
+            }
+        };
+        let placed: Vec<(usize, Rect)> = placed.into_iter().map(|(i, r)| (i, r.shrink(1.5))).collect();
+        let hit = |p: Pos2| placed.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i);
+        let key_h = match arr {
+            Arrange::Whole { key_h, .. } | Arrange::Split { key_h, .. } => key_h,
+        };
 
         // ---- input: touches (each finger on its own), or the mouse
         if self.input(&events, now, &keys, layout, hit, ours) {
@@ -250,56 +546,54 @@ impl SoftKeyboard {
         }
 
         // ---- drawing
-        if ui.is_rect_visible(rect) {
-            let v = ui.visuals();
-            let plain_bg = v.widgets.inactive.weak_bg_fill;
-            // function keys: between the letter keys and the background
-            let func_bg = plain_bg.lerp_to_gamma(v.panel_fill, 0.45);
-            let down_bg = v.selection.bg_fill;
-            let text = v.widgets.inactive.text_color();
-            let painter = ui.painter_at(rect);
-            for ((k, _, _, _), r) in keys.iter().zip(&rects) {
-                let latch = self.latched.get(&k.key).copied();
-                let fill = if self.down.contains(&k.key) && k.goto.is_empty() {
-                    match latch {
-                        Some(Latch::Once) => Color32::from_rgb(150, 105, 30),
-                        Some(Latch::Locked) => Color32::from_rgb(40, 120, 70),
-                        None => down_bg,
-                    }
-                } else if k.label.chars().count() <= 1 {
-                    plain_bg
-                } else {
-                    func_bg
-                };
-                painter.rect_filled(*r, 4.0, fill);
-                // a legend too long for a narrow key is cut, not run into the next
-                let kp = painter.with_clip_rect(r.intersect(rect));
-                let label = if !cjk && !k.label_en.is_empty() { &k.label_en } else { &k.label };
-                let label = &drawable(ui.ctx(), label);
-                let lines: Vec<&str> = label.lines().collect();
-                let n = lines.len().max(1) as f32;
-                let shift = if r.width() < MIN_SHIFT_W { "" } else { k.shift.as_str() };
-                let mut size = (key_h.min(r.width() * 1.2) * if shift.is_empty() { 0.42 } else { 0.36 } / n.sqrt()).clamp(8.0, 22.0);
-                // smaller until the widest line fits the key
-                let widest = |size: f32| {
-                    lines.iter().map(|l| painter.layout_no_wrap(l.to_string(), FontId::proportional(size), text).size().x).fold(0.0, f32::max)
-                };
-                while widest(size) > r.width() - 2.0 && size > 6.0 {
-                    size -= 1.0;
+        let v = ui.visuals();
+        let plain_bg = v.widgets.inactive.weak_bg_fill;
+        // function keys: between the letter keys and the background
+        let func_bg = plain_bg.lerp_to_gamma(v.panel_fill, 0.45);
+        let down_bg = v.selection.bg_fill;
+        let text = v.widgets.inactive.text_color();
+        for (i, r) in &placed {
+            let k = &keys[*i].0;
+            let latch = self.latched.get(&k.key).copied();
+            let fill = if self.down.contains(&k.key) && k.goto.is_empty() {
+                match latch {
+                    Some(Latch::Once) => Color32::from_rgb(150, 105, 30),
+                    Some(Latch::Locked) => Color32::from_rgb(40, 120, 70),
+                    None => down_bg,
                 }
-                let c = if shift.is_empty() {
-                    r.center()
-                } else {
-                    let small = FontId::proportional((size * 0.75).max(7.0));
-                    kp.text(r.left_top() + egui::vec2(3.0, 1.0), egui::Align2::LEFT_TOP, shift, small, text.gamma_multiply(0.75));
-                    egui::pos2(r.center().x + r.width() * 0.12, r.center().y + key_h * 0.12)
-                };
-                // each line centred
-                let line_h = size * 1.15;
-                for (i, l) in lines.iter().enumerate() {
-                    let y = c.y + (i as f32 - (n - 1.0) / 2.0) * line_h;
-                    kp.text(egui::pos2(c.x, y), egui::Align2::CENTER_CENTER, l, FontId::proportional(size), text);
-                }
+            } else if k.label.chars().count() <= 1 {
+                plain_bg
+            } else {
+                func_bg
+            };
+            painter.rect_filled(*r, 4.0, fill);
+            // a legend too long for a narrow key is cut, not run into the next
+            let kp = painter.with_clip_rect(*r);
+            let label = if !cjk && !k.label_en.is_empty() { &k.label_en } else { &k.label };
+            let label = &drawable(ui.ctx(), label);
+            let lines: Vec<&str> = label.lines().collect();
+            let n = lines.len().max(1) as f32;
+            let shift = if r.width() < MIN_SHIFT_W { "" } else { k.shift.as_str() };
+            let mut size = (key_h.min(r.width() * 1.2) * if shift.is_empty() { 0.42 } else { 0.36 } / n.sqrt()).clamp(8.0, 22.0);
+            // smaller until the widest line fits the key
+            let widest = |size: f32| {
+                lines.iter().map(|l| painter.layout_no_wrap(l.to_string(), FontId::proportional(size), text).size().x).fold(0.0, f32::max)
+            };
+            while widest(size) > r.width() - 2.0 && size > 6.0 {
+                size -= 1.0;
+            }
+            let c = if shift.is_empty() {
+                r.center()
+            } else {
+                let small = FontId::proportional((size * 0.75).max(7.0));
+                kp.text(r.left_top() + egui::vec2(3.0, 1.0), egui::Align2::LEFT_TOP, shift, small, text.gamma_multiply(0.75));
+                egui::pos2(r.center().x + r.width() * 0.12, r.center().y + key_h * 0.12)
+            };
+            // each line centred
+            let line_h = size * 1.15;
+            for (i, l) in lines.iter().enumerate() {
+                let y = c.y + (i as f32 - (n - 1.0) / 2.0) * line_h;
+                kp.text(egui::pos2(c.x, y), egui::Align2::CENTER_CENTER, l, FontId::proportional(size), text);
             }
         }
         out
@@ -664,6 +958,114 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
         assert_eq!(drain(&mut s), ev(&[("KeyA", true), ("KeyA", false), ("KeyB", true), ("KeyB", false)]));
     }
 
+    /// Every bundled layout, by file name.
+    const BUNDLED: [(&str, &str); 8] = [
+        ("fm7", include_str!("../../../machines/fm7_keyboard.toml")),
+        ("generic", include_str!("../../../machines/generic_keyboard.toml")),
+        ("msx", include_str!("../../../machines/msx_keyboard.toml")),
+        ("mz700", include_str!("../../../machines/mz700_keyboard.toml")),
+        ("p6", include_str!("../../../machines/p6_keyboard.toml")),
+        ("pc8001", include_str!("../../../machines/pc8001_keyboard.toml")),
+        ("pc88", include_str!("../../../machines/pc88_keyboard.toml")),
+        ("x1", include_str!("../../../machines/x1_keyboard.toml")),
+    ];
+
+    /// Split in two, every bundled layout's pages keep each key whole (the space
+    /// bar alone cut, into pieces no narrower than a key), the keys of a half
+    /// clear of each other, the letters split as a split keyboard's are, and the
+    /// ten-key pad whole and in its columns.
+    #[test]
+    fn bundled_layouts_split_where_a_split_keyboard_does() {
+        for (name, text) in BUNDLED {
+            let l = KeyboardLayout::parse(text).unwrap();
+            let (lw, rw, _) = split_extent(&l);
+            let (whole, _) = extent(&l);
+            assert!(lw + rw <= whole + 2.0 && (lw - rw).abs() <= 2.5, "{}: halves {} | {} of {}", name, lw, rw, whole);
+            for (pi, page) in l.page.iter().enumerate() {
+                let keys = keys_of(&l, pi);
+                let (pieces, _, _) = split_page(&keys);
+                let at = |k: &str| -> Vec<(usize, f32)> { pieces.iter().filter(|p| keys[p.0].0.key == k).map(|p| (p.1, p.2)).collect() };
+                for (i, (k, _, _, w)) in keys.iter().enumerate() {
+                    let mine: Vec<&Piece> = pieces.iter().filter(|p| p.0 == i).collect();
+                    match mine.len() {
+                        1 => assert_eq!(mine[0].3, *w),
+                        2 => {
+                            assert!(*w >= CUT_W && mine[0].1 != mine[1].1, "{} {}: '{}' cut", name, page.name, k.label);
+                            assert!(mine.iter().all(|p| p.3 >= MIN_PIECE) && (mine[0].3 + mine[1].3 - w).abs() < 1e-4);
+                        }
+                        _ => panic!("{} {}: '{}' in {} pieces", name, page.name, k.label, mine.len()),
+                    }
+                }
+                for (a, pa) in pieces.iter().enumerate() {
+                    assert!(pa.2 >= 0.0, "{} {}: '{}' left of its half", name, page.name, keys[pa.0].0.label);
+                    for pb in &pieces[a + 1..] {
+                        let same = pa.1 == pb.1 && keys[pa.0].2 == keys[pb.0].2;
+                        assert!(!same || pa.2 + pa.3 <= pb.2 + 1e-4 || pb.2 + pb.3 <= pa.2 + 1e-4, "{} {}: '{}' and '{}' overlap", name, page.name, keys[pa.0].0.label, keys[pb.0].0.label);
+                    }
+                }
+                for (k, half) in [("Digit6", 0), ("KeyT", 0), ("KeyG", 0), ("KeyB", 0), ("Digit7", 1), ("KeyY", 1), ("KeyH", 1), ("KeyN", 1)] {
+                    assert!(at(k).iter().all(|p| p.0 == half), "{} {}: {} goes {}", name, page.name, k, if half == 0 { "right" } else { "left" });
+                }
+                let col = |ks: &[&str]| -> Vec<(usize, f32)> { ks.iter().flat_map(|k| at(k)).collect() };
+                for column in [["Numpad7", "Numpad4", "Numpad1"], ["Numpad8", "Numpad5", "Numpad2"]] {
+                    let c = col(&column);
+                    assert!(c.windows(2).all(|w| w[0] == w[1]), "{} {}: ten-key column {:?} at {:?}", name, page.name, column, c);
+                    assert!(c.iter().all(|p| p.0 == 1), "{} {}: the ten-key pad is not on the right", name, page.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_marked_key_starts_the_right_half_and_the_space_bar_is_cut() {
+        let l = KeyboardLayout::parse(
+            r#"
+[[page]]
+name = "main"
+rows = [
+  ["Q", "W", "E", { label = "R", key = "KeyR", split = true }, "T", "Y"],
+  ["A", "S", "D", "F", "G"],
+  [{ label = "", key = "Space", w = 6 }],
+]
+"#,
+        )
+        .unwrap();
+        let keys = keys_of(&l, 0);
+        let (pieces, lw, rw) = split_page(&keys);
+        let half = |label: &str| pieces.iter().find(|p| keys[p.0].0.label == label).unwrap().1;
+        assert_eq!((half("E"), half("R")), (0, 1));
+        // the other rows split on the marked one's line
+        assert_eq!((half("D"), half("F")), (0, 1));
+        let space: Vec<&Piece> = pieces.iter().filter(|p| keys[p.0].0.key == "Space").collect();
+        assert_eq!(space.iter().map(|p| (p.1, p.2, p.3)).collect::<Vec<_>>(), vec![(0, 0.0, 3.0), (1, 0.0, 3.0)]);
+        assert_eq!((lw, rw), (3.0, 3.0));
+    }
+
+    #[test]
+    fn landscape_phones_split_the_keyboard_and_upright_ones_do_not() {
+        let l = KeyboardLayout::parse(BUNDLED[6].1).unwrap();
+        let split = |w: f32, h: f32, want: KbdPlace| placement(&l, Vec2::new(w, h), 4.0 / 3.0, h * 0.5, want);
+        // a phone on its side: the screen gets the middle, keys at least the minimum
+        match split(812.0, 330.0, KbdPlace::Auto) {
+            Placement::Split(wl, wr) => {
+                let (lw, rw, _) = split_extent(&l);
+                assert!((wl - 2.0 * MARGIN) / lw >= SPLIT_MIN_UNIT - 1e-3 && (wr - 2.0 * MARGIN) / rw >= SPLIT_MIN_UNIT - 1e-3);
+                assert!(812.0 - wl - wr >= 300.0, "room for the screen");
+            }
+            p => panic!("{:?}", p),
+        }
+        // upright, or asked for below: below
+        assert_eq!(split(375.0, 700.0, KbdPlace::Auto), Placement::Below);
+        assert_eq!(split(812.0, 330.0, KbdPlace::Below), Placement::Below);
+        // a window too narrow for the halves and a screen: below, even when asked
+        assert_eq!(split(420.0, 400.0, KbdPlace::Split), Placement::Below);
+        // a desktop window: the keys no wider than the largest key
+        match split(1900.0, 1000.0, KbdPlace::Auto) {
+            Placement::Split(wl, _) => assert!(wl <= split_extent(&l).0 * MAX_UNIT + 2.0 * MARGIN + 1e-3),
+            p => panic!("{:?}", p),
+        }
+    }
+
     #[test]
     fn release_all_lets_go() {
         let (mut s, l) = kb();
@@ -675,3 +1077,4 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
         assert_eq!(v, ev(&[("KanaMode", false), ("ShiftLeft", false)]));
     }
 }
+

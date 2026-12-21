@@ -14,7 +14,7 @@
 
 use crate::keyboard::{finger_events, MIN_HOLD, MOUSE, TOUCH_AFTER_MOUSE};
 use crate::text_centred;
-use egui::{Event, FontId, Pos2, Rect, Stroke, TouchPhase, Ui, Vec2};
+use egui::{Event, FontId, Painter, Pos2, Rect, Stroke, TouchPhase, Vec2, Visuals};
 use emu_core::host::{PAD_B0, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP};
 use std::collections::HashMap;
 
@@ -74,6 +74,33 @@ impl Geom {
                 Rect::from_center_size(Pos2::new(mid + pill.x * 0.58, y), pill),
             ],
             back: back.then(|| Rect::from_center_size(Pos2::new(mid, rect.top() + m + rb * 0.45), Vec2::new(rb * 1.6, rb * 0.9))),
+        }
+    }
+
+    /// The pad split in two, as a game console's: the direction pad in the middle
+    /// of `left`, A and B in the middle of `right`, SELECT and START below them and
+    /// the key back to the keyboard above them.
+    pub fn split(left: Rect, right: Rect, back: bool) -> Geom {
+        let m = (left.height().min(left.width()) * 0.06).max(4.0);
+        let r = (left.width().min(left.height()) * 0.5 - m).max(16.0);
+        // A at the right, B to its left and a little lower (4.3 radii across)
+        let rb = ((right.width() - 2.0 * m) / 4.3).min(right.height() * 0.17).max(8.0);
+        let c = right.center();
+        let a = Pos2::new(c.x + rb * 1.15, c.y - rb * 0.55);
+        let b = Pos2::new(c.x - rb * 1.15, c.y + rb * 0.55);
+        let round = |c: Pos2| Rect::from_center_size(c, Vec2::splat(rb * 2.0));
+        let pill = Vec2::new(rb * 1.35, rb * 0.62);
+        let y = right.bottom() - m - pill.y / 2.0;
+        Geom {
+            dpad: left.center(),
+            r,
+            buttons: [
+                round(a),
+                round(b),
+                Rect::from_center_size(Pos2::new(c.x - pill.x * 0.58, y), pill),
+                Rect::from_center_size(Pos2::new(c.x + pill.x * 0.58, y), pill),
+            ],
+            back: back.then(|| Rect::from_center_size(Pos2::new(c.x, right.top() + m + rb * 0.45), Vec2::new(rb * 1.6, rb * 0.9))),
         }
     }
 
@@ -215,14 +242,12 @@ impl SoftPad {
         kept != 0
     }
 
-    /// Draw the pad in `rect`.
-    pub fn draw(&self, ui: &Ui, rect: Rect, g: &Geom) {
-        let v = ui.visuals();
+    /// Draw the pad with `p` (clipped to the pad's room).
+    pub fn draw(&self, p: &Painter, v: &Visuals, g: &Geom) {
         let plain = v.widgets.inactive.weak_bg_fill;
         let func = plain.lerp_to_gamma(v.panel_fill, 0.45);
         let down = v.selection.bg_fill;
         let text = v.widgets.inactive.text_color();
-        let p = ui.painter_at(rect);
 
         // ---- the direction pad: a cross on a disc, the arms held lit
         p.circle_filled(g.dpad, g.r, func);
@@ -313,6 +338,35 @@ mod tests {
                         assert!(r.distance_to_pos(c) > rad, "{}: a key runs into a round part", at);
                     }
                 }
+                assert!(!g.buttons[2].intersects(g.buttons[3]) && !g.buttons[2].intersects(back) && !g.buttons[3].intersects(back), "{}: keys overlap", at);
+            }
+        }
+    }
+
+    /// The pad split on each side of the screen (each half from a phone's to a
+    /// desktop window's): the parts stay in their halves and clear of each other.
+    #[test]
+    fn the_split_parts_never_overlap() {
+        for w in (100..=420).step_by(20) {
+            for h in (140..=900).step_by(20) {
+                let left = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
+                let right = Rect::from_min_size(Pos2::new(1000.0, 0.0), Vec2::new(w as f32, h as f32));
+                let g = Geom::split(left, right, true);
+                let at = format!("{}x{}", w, h);
+                let back = g.back.unwrap();
+                let circle = |i: usize| (g.buttons[i].center(), g.buttons[i].width() * 0.5);
+                let (a, b) = (circle(0), circle(1));
+                let rects = [g.buttons[2], g.buttons[3], back];
+                let inside = |rect: Rect, c: Pos2, r: f32| rect.expand(0.5).contains_rect(Rect::from_center_size(c, Vec2::splat(r * 2.0)));
+                assert!(inside(left, g.dpad, g.r), "{}: the direction pad sticks out", at);
+                assert!(inside(right, a.0, a.1) && inside(right, b.0, b.1), "{}: a button sticks out", at);
+                for r in rects {
+                    assert!(right.expand(0.5).contains_rect(r), "{}: a key sticks out", at);
+                    for (c, rad) in [a, b] {
+                        assert!(r.distance_to_pos(c) > rad, "{}: a key runs into a button", at);
+                    }
+                }
+                assert!(a.0.distance(b.0) > a.1 + b.1, "{}: A and B touch", at);
                 assert!(!g.buttons[2].intersects(g.buttons[3]) && !g.buttons[2].intersects(back) && !g.buttons[3].intersects(back), "{}: keys overlap", at);
             }
         }
