@@ -22,8 +22,10 @@
 //! frame, the display from raster R06 to R07. The picture is drawn whole at the
 //! end of the display period, from VRAM as it then is: raster effects are not
 //! shown. Raster copy (R22: source raster block in the high byte, destination in
-//! the low one, 4 lines each, on the planes R21 bits 3-0 pick) happens when it is
-//! asked for, not in the next horizontal blank.
+//! the low one, 4 lines each, on the planes R21 bits 3-0 pick) happens at the
+//! start of each horizontal blank while the operation port's bit 3 is set, with
+//! R22 as it is then: the IOCS writes R22 and bit 3 after each blank begins and
+//! clears the bit after the last block.
 
 use emu_core::host::{Layer, OPAQUE};
 use emu_core::memory::RegionId;
@@ -228,7 +230,6 @@ impl X68kVideo {
         self.crtc[r] = if reg & 1 == 0 { (old & 0xFF) | (v as u16) << 8 } else { (old & 0xFF00) | v as u16 };
         match r {
             21 => self.update_access(ctx),
-            22 if self.op & 0x08 != 0 => self.raster_copy(ctx),
             _ => {}
         }
     }
@@ -532,9 +533,6 @@ impl Device for X68kVideo {
                 if v & 0x02 != 0 && old & 0x02 == 0 {
                     self.clear_pending = true;
                 }
-                if v & 0x08 != 0 && old & 0x08 == 0 {
-                    self.raster_copy(ctx);
-                }
                 if self.clear_pending {
                     self.op |= 0x02;
                 }
@@ -576,6 +574,10 @@ impl Device for X68kVideo {
                     self.line = 0;
                 }
                 self.set_line_signals(ctx);
+                // a horizontal blank: raster copy while the operation port asks
+                if self.op & 0x08 != 0 {
+                    self.raster_copy(ctx);
+                }
                 ctx.set_signal(self.hsync_out, 1);
                 ctx.schedule_in(self.id, EV_HDISP, lt / 8);
                 ctx.schedule_in(self.id, EV_LINE, lt);

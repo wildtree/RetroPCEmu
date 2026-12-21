@@ -216,6 +216,42 @@ fn text_over_graphics() {
     assert_eq!(px(2 * sx, sy), 0x000000);
 }
 
+/// Raster copy moves 4-raster blocks of text VRAM in the horizontal blanks
+/// while the operation port's bit 3 is set, with R22 as it is then: the IOCS
+/// scrolls the text this way, writing R22 a word at a time (the source block
+/// first) with the bit left set from the block before.
+#[test]
+fn raster_copy_in_the_horizontal_blanks() {
+    let mut m = machine(IDLE, &[]);
+    for (r, v) in [(0u32, 137u16), (1, 14), (2, 28), (3, 124), (4, 567), (5, 5), (6, 40), (7, 552), (8, 27), (20, 0x0016), (21, 0x0001)] {
+        wr16(&mut m, 0xE80000 + r * 2, v);
+    }
+    // block n of plane 0 holds n + 1, plane 1 holds 0xEE
+    for b in 0..12u32 {
+        for i in 0..512 {
+            wr(&mut m, 0xE00000 + b * 512 + i, b as u8 + 1);
+            wr(&mut m, 0xE20000 + b * 512 + i, 0xEE);
+        }
+    }
+    m.run_for(MS);
+    // the text up by 4 blocks (16 rasters), on plane 0 only (R21 bits 3-0), a
+    // block a line (31.5kHz)
+    for i in 0..6u16 {
+        wr16(&mut m, 0xE8002C, (i + 4) << 8 | i);
+        wr16(&mut m, 0xE80480, 0x0008);
+        m.run_for(MS / 25);
+    }
+    wr16(&mut m, 0xE80480, 0x0000);
+    m.run_for(MS);
+    for b in 0..12u32 {
+        let want = if b < 6 { b + 5 } else { b + 1 };
+        for i in [0, 255, 511] {
+            assert_eq!(rd(&mut m, 0xE00000 + b * 512 + i), want as u8, "block {} byte {}", b, i);
+            assert_eq!(rd(&mut m, 0xE20000 + b * 512 + i), 0xEE, "plane 1 block {}", b);
+        }
+    }
+}
+
 /// A key goes to the MFP's USART: its receive interrupt and data register.
 #[test]
 fn keys_reach_the_mfp_usart() {
