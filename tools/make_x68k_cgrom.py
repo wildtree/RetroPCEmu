@@ -23,7 +23,8 @@ Half-width codes: 20h-7Eh ASCII but 5Ch the yen sign and 7Eh the overline;
 80h backslash (the slash mirrored: the fonts draw U+005C as the yen sign), 81h
 tilde, 82h broken bar (the vertical bar with a gap); 86h-9Fh and E0h-FDh hiragana in the
 places of the katakana A6h-BFh and C0h-DDh (this script narrows the full-width
-hiragana for them); A1h-DFh katakana.
+hiragana for them); A1h-DFh katakana. The 8x16 "$" loses the ends of its bar, so
+that one above another does not join.
 
 Glyphs:
   * KH Dot Font (KHドットフォント) 1.00.20150527, SIL Open Font License 1.1:
@@ -252,6 +253,10 @@ def main():
                     g[y] = 0
             elif ch is not None:
                 g = find(faces[n], ch, w)
+                if ch == "$" and g[0] and g[-1]:
+                    # its bar fills the 16-dot cell: in a column of "$" (SWITCH.X's
+                    # palette table) the bars would join into one line
+                    g = [0] + g[1:-1] + [0]
             elif hira is not None:
                 full = find(faces[n], hira, 2 * w)
                 g = narrow(full, w) if full else None

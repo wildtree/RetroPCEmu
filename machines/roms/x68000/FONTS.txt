@@ -34,7 +34,8 @@ Glyphs:
     commercially or noncommercially. THESE FONTS ARE PROVIDED "AS IS" WITHOUT
     WARRANTY."
   * tools/make_x68k_cgrom.py: the box-drawing characters (JIS row 28h), which
-    the KH fonts lack, and the backslash and broken bar of the half-width set.
+    the KH fonts lack, and the backslash and broken bar of the half-width set;
+    it also cuts the top and bottom dot of the 8x16 "$".
 
 To make it again (khdotfont-20150527.zip unpacked into <dir>):
   python tools/make_x68k_cgrom.py --kh <dir> --pc98 machines/roms/pc98/FONT.ROM \
