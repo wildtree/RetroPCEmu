@@ -274,6 +274,51 @@ fn keys_reach_the_mfp_usart() {
     assert_eq!(rd(&mut m, 0xE8802F), 0x9E);
 }
 
+/// Character input: a US keyboard's Shift+2 ("@") is the X68000's @ key without
+/// SHIFT, its Shift+; (":") the : key; Shift+' ('"') is Shift+2. Letters go by
+/// key position. SHIFT goes back to how the host holds it.
+#[test]
+fn character_input_types_the_key_tops() {
+    let mut m = machine(IDLE, &[]);
+    assert!(m.has_char_input());
+    wr(&mut m, 0xE8802B, 0x01); // RSR: receiver on
+    let mut got = vec![];
+    let mut take = |m: &mut Machine| {
+        for _ in 0..40 {
+            m.run_for(MS);
+            if rd(m, 0xE8802B) & 0x80 != 0 {
+                got.push(rd(m, 0xE8802F));
+            }
+        }
+    };
+    let k = |n| key_code(n).unwrap();
+    m.key_event(k("ShiftLeft"), true);
+    m.char_event(k("Digit2"), Some('@'), true);
+    m.char_event(k("Digit2"), None, false);
+    m.char_event(k("Semicolon"), Some(':'), true);
+    m.char_event(k("Semicolon"), None, false);
+    m.char_event(k("Quote"), Some('"'), true);
+    m.char_event(k("Quote"), None, false);
+    m.char_event(k("KeyA"), Some('A'), true);
+    m.char_event(k("KeyA"), None, false);
+    m.key_event(k("ShiftLeft"), false);
+    m.char_event(k("Equal"), Some('='), true);
+    m.char_event(k("Equal"), None, false);
+    take(&mut m);
+    assert_eq!(
+        got,
+        [
+            0x70, // SHIFT down (the host's)
+            0xF0, 0x1B, 0x9B, 0x70, // @: SHIFT up, @ key, back down
+            0xF0, 0x28, 0xA8, 0x70, // :
+            0x03, 0x83, // ": SHIFT stays down with 2
+            0x1E, 0x9E, // A by position, with the host's SHIFT
+            0xF0, // SHIFT up (the host's)
+            0x70, 0x0C, 0x8C, 0xF0, // =: SHIFT down with -, then up
+        ]
+    );
+}
+
 /// The FDC reads sector 1 of track 0 into RAM through DMAC channel 0.
 #[test]
 fn dmac_moves_a_sector_from_the_fdc() {

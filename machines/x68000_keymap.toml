@@ -3,6 +3,7 @@
 # it comes up). Keys the host has no match for: HELP on Scroll Lock, XF1-XF5 on
 # the left Alt, 無変換, 変換, the right Alt and the menu key, 全角 on the
 # 半角/全角 key, BREAK on Pause, COPY on Print Screen, OPT.1 / OPT.2 on F11 / F12.
+# Laid out for a Japanese 106/109 keyboard, as the X68000's own (JIS) is.
 
 [keys]
 Escape = 0x01           # ESC
@@ -114,3 +115,43 @@ ControlLeft = 0x71      # CTRL
 ControlRight = 0x71     # CTRL
 F11 = 0x72              # OPT.1
 F12 = 0x73              # OPT.2
+
+# Character input (menu 設定 > キー入力 > 文字): the character the host keyboard
+# produced -> key of this keyboard (a name from [keys]). "Shift+" sends SHIFT
+# down with it; without it SHIFT goes up while the key is held. So a US
+# keyboard's Shift+2 ("@") becomes the X68000's unshifted @ key. Letters, digits
+# and space need no entry: they go by key position.
+[chars]
+"!" = "Shift+Digit1"
+'"' = "Shift+Digit2"
+"#" = "Shift+Digit3"
+"$" = "Shift+Digit4"
+"%" = "Shift+Digit5"
+"&" = "Shift+Digit6"
+"'" = "Shift+Digit7"
+"(" = "Shift+Digit8"
+")" = "Shift+Digit9"
+"-" = "Minus"
+"=" = "Shift+Minus"
+"^" = "Equal"
+"~" = "Shift+Equal"
+'\' = "IntlYen"        # 5Ch, which the X68000 shows as ¥
+"¥" = "IntlYen"
+"|" = "Shift+IntlYen"
+"@" = "BracketLeft"
+"`" = "Shift+BracketLeft"
+"[" = "BracketRight"
+"{" = "Shift+BracketRight"
+"]" = "Backslash"
+"}" = "Shift+Backslash"
+";" = "Semicolon"
+"+" = "Shift+Semicolon"
+":" = "Quote"
+"*" = "Shift+Quote"
+"," = "Comma"
+"<" = "Shift+Comma"
+"." = "Period"
+">" = "Shift+Period"
+"/" = "Slash"
+"?" = "Shift+Slash"
+"_" = "Shift+IntlRo"   # the _ key needs SHIFT

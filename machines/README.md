@@ -378,7 +378,7 @@ layers = [                      # 奥から手前へ
 | `msm6258` | MSM6258 ADPCM (再生)。レジスタ 0 コマンド / ステータス, 1 データ | `volume`; in: `rate` (Hz の式), `left`, `right`; out: `req` (DMA の要求) |
 | `x68k_video` | X68000 の画面 (CRTC、ビデオコントローラ、グラフィック VRAM、テキスト VRAM の同時アクセスとマスク、ラスタコピー、スプライト / BG)。画面はフレームの表示期間の終わりにまとめて描く (ラスタ単位の効果は出ない) | `tvram`; out: `vdisp`, `cirq`, `hsync`, `vsync`, `tx_access` |
 | `x68k_ioc` | X68000 の I/O コントローラ (FDC・FDD・HDD・プリンタの割り込みをレベル 1 で) と FDD のポート E94005h / E94007h | `fdc`, `drives`, `spin_up_ms` (500); in: `fdc`, `hdd`, `prn`; out: `int`, `ready` (アクセスドライブにディスクがありモーターが回りきると 0Fh) |
-| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
+| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED。キーマップに `[chars]` があれば文字入力: US 配列の記号もキートップどおり) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
 | `x68k_sasi` | X68000 の SASI ポート (E96001h データ、E96003h 読み: MSG・C/D・I/O・BSY・REQ / 書き: SEL オフ、E96005h リセット、E96007h 選択)。ドライブはスロット n が ID n/2 の LUN n%2。イメージは HDF (256 バイトブロックのベタ。10MB 40788 ブロック・20MB 81048・40MB 162096) か `.hdi`・`.nhd`。新しいディスク: 10 / 20 / 40MB の HDF。ターゲット側は `emu-chips` の `sasi.rs` | `slot_prefix` (`hdd`), `drives` (4、16 まで); out: `int` (ステータスフェーズ: IOC の HDD 割り込み), `drq` (データフェーズ: DMA チャネル 1) |
 | `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源。32KB を超える ROM はファイル名に `ASCII16` / `ASCII8` とあればそれに従う) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
 | `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |
@@ -430,7 +430,8 @@ Windows/Linux/Web 共通) をマトリクス位置 `[行, ビット]` に対応�
 右辺は `[keys]` にあるキー名です。`Shift+` を付けると SHIFT を押した状態に、付けないと
 そのキーを押している間は SHIFT を離した状態にします。たとえば US 配列で Shift+2 を押すと
 `@` が届き、PC-8801 には SHIFT なしの @ キーとして伝わります。英字・数字・スペースは
-書かなくても位置のまま送られます。PC-6001 のようにキーボード側が ASCII を送る機種は、
+書かなくても位置のまま送られます。X68000 のようにキーコードを送るキーボード (`x68k_keyboard`) では、
+キーの前に SHIFT を離す・押すコードを送り、キーを離すとホストの SHIFT の状態に戻します。PC-6001 のようにキーボード側が ASCII を送る機種は、
 部品が文字をそのまま受け取るので `[chars]` は要りません。
 
 ### 英字の大文字と小文字 — `caps_lock`
