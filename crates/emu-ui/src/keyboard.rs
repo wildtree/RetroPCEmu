@@ -478,7 +478,8 @@ impl SoftKeyboard {
         let (units, rows) = extent(layout);
         let avail = ui.available_width();
         let (unit, key_h) = below_size(units, rows, avail, max_h);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, key_h * rows as f32), Sense::click_and_drag());
+        // (not in the keyboard's focus order: the physical keys stay the machine's)
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, key_h * rows as f32), Sense::CLICK | Sense::DRAG);
         let painter = ui.painter_at(rect);
         out.extend(self.run(ui, &painter, layout, cjk, Arrange::Whole { rect, unit, key_h }));
         out

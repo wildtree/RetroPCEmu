@@ -2049,6 +2049,12 @@ impl Gui {
         if self.is_fullscreen() { Action::Windowed } else { Action::Fullscreen }
     }
 
+    /// No panel or dialog is up for Tab to move about in: it is the machine's key
+    /// (or, in the keyboard menu's toolbar, nobody's).
+    fn machine_has_tab(&self) -> bool {
+        self.panel.is_none() && self.dip.is_none() && !self.about && !self.confirm_quit && !self.browser.open
+    }
+
     /// The menu key: start working the menu from the keyboard (a toolbar button
     /// chosen, or the open panel's first button in focus), or leave it.
     fn menu_key(&mut self) {
@@ -2531,6 +2537,9 @@ impl Gui {
                 None => {}
             }
         }
+        if self.machine_has_tab() {
+            emu_ui::keep_tab_from_widgets(&gl.egui.egui_ctx, &mut gl.egui.egui_winit.egui_input_mut().events);
+        }
         if self.focus_panel && self.panel.is_some() && self.panel == self.panel_drawn {
             self.focus_panel = false;
             // a Tab with nothing in focus gives it to the panel's first button (the
@@ -2919,6 +2928,47 @@ mod panel_tests {
         assert_eq!(g.panel, Some(Panel::System));
         tap(&mut g, &ctx, "Machine");
         assert_eq!(g.panel, Some(Panel::Machines));
+    }
+
+    #[test]
+    fn tab_leaves_the_keyboard_to_the_machine() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        let tab = |shift| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { shift, ..Default::default() } };
+        frame(&mut g, &ctx, vec![]);
+        // the bars and the on-screen keyboard take no focus, even from a raw Tab
+        for keys in [false, true] {
+            g.settings.soft_keyboard = Some(keys);
+            for shift in [false, true] {
+                frame(&mut g, &ctx, vec![tab(shift)]);
+                frame(&mut g, &ctx, vec![]);
+                assert!(!ctx.wants_keyboard_input(), "on-screen keyboard {}, shift {}: Tab took the keyboard", keys, shift);
+            }
+        }
+        g.settings.soft_keyboard = Some(false);
+        // the debug window's widgets do: Tab is kept from them while the machine has it
+        g.dbg.open = true;
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![]);
+        assert!(g.machine_has_tab());
+        let mut events = vec![tab(false)];
+        emu_ui::keep_tab_from_widgets(&ctx, &mut events);
+        assert!(events.is_empty());
+        frame(&mut g, &ctx, vec![tab(false)]);
+        frame(&mut g, &ctx, vec![]);
+        assert!(ctx.wants_keyboard_input(), "nothing to keep Tab from");
+        let mut events = vec![tab(false)];
+        emu_ui::keep_tab_from_widgets(&ctx, &mut events);
+        assert_eq!(events.len(), 1, "a widget in focus keeps its Tab");
+        g.dbg.open = false;
+        // an open panel is worked with Tab
+        g.panel = Some(Panel::System);
+        assert!(!g.machine_has_tab());
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![tab(false)]);
+        frame(&mut g, &ctx, vec![]);
+        assert!(ctx.wants_keyboard_input() && g.kbd_menu);
     }
 
     #[test]

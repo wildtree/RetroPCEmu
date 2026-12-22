@@ -2054,14 +2054,14 @@ impl WebApp {
                         let right = side(egui::SidePanel::right("soft_keyboard_right"), wr)
                             .show(ctx, |ui| {
                                 let r = ui.max_rect();
-                                ui.allocate_rect(r, egui::Sense::click_and_drag());
+                                ui.allocate_rect(r, egui::Sense::CLICK | egui::Sense::DRAG);
                                 r
                             })
                             .inner;
                         side(egui::SidePanel::left("soft_keyboard_left"), wl)
                             .show(ctx, |ui| {
                                 let r = ui.max_rect();
-                                ui.allocate_rect(r, egui::Sense::click_and_drag());
+                                ui.allocate_rect(r, egui::Sense::CLICK | egui::Sense::DRAG);
                                 kbd.show_split(ui, r, right, layout, &m.info.name, ja)
                             })
                             .inner
@@ -2301,6 +2301,12 @@ impl WebApp {
     /// screen, otherwise into the one with bars.
     fn fullscreen_button(&self) -> Action {
         if self.is_fullscreen() { Action::Windowed } else { Action::Fullscreen }
+    }
+
+    /// No panel, dialog or ROM page is up for Tab to move about in: it is the
+    /// machine's key (or, in the keyboard menu's toolbar, nobody's).
+    fn machine_has_tab(&self) -> bool {
+        self.m.is_some() && self.panel.is_none() && self.load_error.is_none() && self.dip.is_none() && self.update_ask.is_empty() && !self.about && !self.files_window
     }
 
     /// The menu key: start working the menu from the keyboard (a toolbar button
@@ -2880,6 +2886,9 @@ impl WebApp {
 
 impl eframe::App for WebApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.machine_has_tab() {
+            emu_ui::keep_tab_from_widgets(ctx, &mut raw.events);
+        }
         if self.focus_panel && self.panel.is_some() && self.panel == self.panel_drawn {
             self.focus_panel = false;
             // a Tab with nothing in focus gives it to the panel's first button (the

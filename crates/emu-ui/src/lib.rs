@@ -70,14 +70,15 @@ pub fn tool_button(ui: &mut Ui, w: f32, icon: &str, label: &str, size: Option<f3
 }
 
 /// The sound switch at the start of the status bar: 🔊, or a red 🔇 while
-/// muted. `tip` names what a click does.
+/// muted. `tip` names what a click does. (Never in the keyboard's focus order: a
+/// Tab for the machine would end there, and every key after it.)
 pub fn mute_button(ui: &mut Ui, muted: bool, tip: &str) -> Response {
     let icon = if muted { "🔇" } else { "🔊" };
     let mut text = egui::RichText::new(icon).size(16.0);
     if muted {
         text = text.color(egui::Color32::from_rgb(255, 110, 90));
     }
-    ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 0.0))).on_hover_text(tip)
+    ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 0.0)).sense(egui::Sense::CLICK)).on_hover_text(tip)
 }
 
 /// What a panel row shows at its right edge.
@@ -398,6 +399,17 @@ impl EdgeHover {
 /// panel's scroll area, which takes the focus first. Another Tab moves it on.
 pub fn focus_off_button(ctx: &Context) -> bool {
     ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| !r.sense.senses_click())
+}
+
+/// While the machine has the keyboard, Tab is the machine's: call this on the
+/// frame's events before egui sees them. With nothing in focus egui would give the
+/// focus to the first widget it finds (one of the debug window's, say), which
+/// takes every later key away from the machine. A widget already in focus (a text
+/// field) keeps its Tab.
+pub fn keep_tab_from_widgets(ctx: &Context, events: &mut Vec<egui::Event>) {
+    if ctx.memory(|m| m.focused()).is_none() {
+        events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }));
+    }
 }
 
 /// What [`show_panel`] reports.
