@@ -36,8 +36,8 @@ const DECK_REC: u8 = 0x0A;
 enum XKey {
     /// a key with a character (its unshifted code on the JIS keyboard, letters upper case)
     Char(u8),
-    /// a key whose code is fixed (RETURN, cursor keys...)
-    Fixed(u8),
+    /// a key whose code is fixed (RETURN, cursor keys...): (its code, with SHIFT)
+    Fixed(u8, u8),
     /// ten-key pad: code with the TEN flag
     Ten(u8),
     /// function key n (0-4)
@@ -120,7 +120,6 @@ fn host_keys() -> HashMap<KeyCode, XKey> {
     for (n, c) in [
         ("Enter", 0x0D),
         ("Backspace", 0x08),
-        ("Delete", 0x08),
         ("Insert", 0x12),
         ("Tab", 0x09),
         ("Escape", 0x1B),
@@ -128,14 +127,18 @@ fn host_keys() -> HashMap<KeyCode, XKey> {
         ("ArrowLeft", 0x1D),
         ("ArrowUp", 0x1E),
         ("ArrowDown", 0x1F),
-        ("Home", 0x0B),
         ("End", 0x0C),
-        ("PageUp", 0x0E),
-        ("PageDown", 0x0F),
+        ("PageUp", 0xEC),
+        ("PageDown", 0xEB),
+        ("Help", 0xE2),
+        ("PrintScreen", 0xE1),
         ("Convert", 0xE8),
     ] {
-        put(n, XKey::Fixed(c));
+        put(n, XKey::Fixed(c, c));
     }
+    // the keys INS/DEL and CLR/HOME
+    put("Delete", XKey::Fixed(0x08, 0x12));
+    put("Home", XKey::Fixed(0x0B, 0x0C));
     for (n, c) in [
         ("NumpadEnter", 0x0D),
         ("NumpadMultiply", 0x2A),
@@ -289,8 +292,8 @@ fn host_seconds() -> i64 {
     crate::upd1990::host_unix_time() + crate::upd1990::host_utc_offset()
 }
 
-/// A keymap file: `[keys]` host key -> { char | fixed | ten | func = n } or a
-/// modifier name.
+/// A keymap file: `[keys]` host key -> { char | fixed | ten | func = n } (`fixed`
+/// may have a `shift = n` beside it, its code with SHIFT) or a modifier name.
 fn load_keymap(bc: &BuildCtx, path: &str) -> Result<HashMap<KeyCode, XKey>, String> {
     let text = String::from_utf8(bc.load_file(path)?).map_err(|_| format!("{}: not UTF-8", path))?;
     let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
@@ -310,11 +313,16 @@ fn load_keymap(bc: &BuildCtx, path: &str) -> Result<HashMap<KeyCode, XKey>, Stri
                 _ => return Err(bad()),
             },
             toml::Value::Table(t) => {
-                let (kind, n) = t.iter().next().ok_or_else(bad)?;
+                let (kind, n) = t.iter().find(|(k, _)| *k != "shift").ok_or_else(bad)?;
                 let n = n.as_integer().ok_or_else(bad)? as u8;
+                let shift = match t.get("shift") {
+                    Some(v) if kind == "fixed" => v.as_integer().ok_or_else(bad)? as u8,
+                    Some(_) => return Err(bad()),
+                    None => n,
+                };
                 match kind.as_str() {
                     "char" => XKey::Char(n),
-                    "fixed" => XKey::Fixed(n),
+                    "fixed" => XKey::Fixed(n, shift),
                     "ten" => XKey::Ten(n),
                     "func" if (1..=5).contains(&n) => XKey::Func(n - 1),
                     _ => return Err(bad()),
@@ -894,7 +902,7 @@ impl Device for X1Sub {
                 let c = self.translate(base, ctx);
                 self.key_down(key, c, false, true, ctx);
             }
-            XKey::Fixed(c) => self.key_down(key, c, false, true, ctx),
+            XKey::Fixed(c, s) => self.key_down(key, if self.shift { s } else { c }, false, true, ctx),
             XKey::Ten(c) => self.key_down(key, c, true, true, ctx),
             XKey::Func(n) => {
                 let c = 0x71 + n + if self.shift { 5 } else { 0 };
@@ -1057,6 +1065,11 @@ impl Device for X1Sub {
     }
     fn battery_label(&self) -> [&'static str; 2] {
         ["Clock", "時計"]
+    }
+
+    fn query(&self, key: &str) -> Option<i64> {
+        // the locked keys: CAPS, カナ
+        (key == "lamps").then_some(self.caps as i64 | (self.kana as i64) << 1)
     }
 
     fn state(&mut self, s: &mut StateIo) {

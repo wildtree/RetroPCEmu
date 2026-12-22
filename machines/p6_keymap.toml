@@ -92,13 +92,17 @@ ArrowLeft = [8, 5]
 Tab = [8, 6]
 Escape = [8, 7]
 
-# row 9: KANA (lock) INS DEL - HOME/CLR
+# row 9: KANA (lock) INS DEL PAGE HOME/CLR MODE CAPS (MODE and CAPS: not on the
+# PC-6001). SHIFT + PAGE changes between hiragana and katakana.
 KanaMode = [9, 0]
 AltRight = [9, 0]
 Insert = [9, 1]
 Backspace = [9, 2]
 Delete = [9, 2]
+PageDown = [9, 3]      # PAGE
 Home = [9, 4]
+PageUp = [9, 5]        # MODE
+CapsLock = [9, 6]
 
 # function keys 6-10 = SHIFT + f.1-f.5
 F6 = [[0, 2], [3, 6]]

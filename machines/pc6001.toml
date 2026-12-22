@@ -22,7 +22,7 @@
 name = "PC-6001"
 description = "NEC PC-6001: Z80 4MHz, N60-BASIC, PSG, 16/32KB RAM"
 rom_dir = "../ROM/PC-6001"
-keyboard = "p6_keyboard.toml"   # on-screen keyboard
+keyboard = "pc6001_keyboard.toml"   # on-screen keyboard
 
 [[hotkey]]
 key = "F12"

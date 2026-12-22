@@ -48,7 +48,7 @@ include = ["parts/pc9801vm2_hw.toml"]
 name = "PC-9801VM2"
 description = "NEC PC-9801VM2: V30 10MHz, 640KB, 640x400 GDC graphics (16 colours), PC-9801-26K, 2HD/2DD floppy"
 rom_dir = "../ROM/PC-9801VM2"
-keyboard = "generic_keyboard.toml"
+keyboard = "pc98_keyboard.toml"
 
 [[region]]
 name = "bios"

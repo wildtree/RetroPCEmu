@@ -313,9 +313,11 @@ impl Machine {
     }
 
     /// The keyboard's lamps that are lit, a bit each (`led` of the on-screen
-    /// keyboard's keys); 0 for a keyboard that tells of none.
+    /// keyboard's keys): those the devices tell of and those of the definition's
+    /// `keyboard_lamps`; 0 for a keyboard without any.
     pub fn keyboard_lamps(&self) -> u32 {
-        self.devs.iter().filter_map(|d| d.try_borrow().ok()?.query("lamps")).next().unwrap_or(0) as u32
+        let ports = self.w.keyboard_lamps.map_or(0, |e| self.w.exprs[e as usize].eval(&self.w.signals.values, &NO_VARS) as u32);
+        self.devs.iter().filter_map(|d| d.try_borrow().ok()?.query("lamps")).fold(ports, |a, v| a | v as u32)
     }
 
     /// True when some keyboard has a character table (character input is useful).

@@ -25,6 +25,7 @@ name = "FM-7"
 description = "Fujitsu FM-7: MC6809 x2 (main / display), 640x200 8 colours, PSG, 2D floppy"
 rom_dir = "../ROM/FM7"
 keyboard = "fm7_keyboard.toml"   # on-screen keyboard
+keyboard_lamps = "ins_led << 2"  # the INS lamp (CAP and カナ: the keyboard's own)
 
 [[hotkey]]
 key = "F12"

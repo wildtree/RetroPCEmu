@@ -1,7 +1,7 @@
 # Sharp X1 keyboard (JIS layout): host key (W3C KeyboardEvent.code) -> what the sub CPU
 # sees. { char = n }: a character key whose unshifted code is n (letters upper case;
 # SHIFT, CTRL, GRAPH, カナ and CAPS change it as the X1 does); { fixed = n }: always
-# code n; { ten = n }: ten-key pad (TEN flag); { func = n }: function key n (1-5,
+# code n, or with SHIFT the one of `shift = n` beside it; { ten = n }: ten-key pad (TEN flag); { func = n }: function key n (1-5,
 # SHIFT gives 6-10); or one of "shift", "ctrl", "graph", "kana", "caps", "break".
 
 [keys]
@@ -56,7 +56,7 @@ IntlRo = { char = 0x5F }   # _
 Space = { char = 0x20 }
 Enter = { fixed = 0x0D }   # RETURN
 Backspace = { fixed = 0x08 }   # DEL
-Delete = { fixed = 0x08 }   # DEL
+Delete = { fixed = 0x08, shift = 0x12 }   # INS/DEL
 Insert = { fixed = 0x12 }   # INS
 Tab = { fixed = 0x09 }   # TAB
 Escape = { fixed = 0x1B }   # ESC
@@ -64,10 +64,14 @@ ArrowRight = { fixed = 0x1C }
 ArrowLeft = { fixed = 0x1D }
 ArrowUp = { fixed = 0x1E }
 ArrowDown = { fixed = 0x1F }
-Home = { fixed = 0x0B }   # HOME
+Home = { fixed = 0x0B, shift = 0x0C }   # CLR/HOME
 End = { fixed = 0x0C }   # CLR
-PageUp = { fixed = 0x0E }   # ROLL UP
-PageDown = { fixed = 0x0F }   # ROLL DOWN
+PageUp = { fixed = 0xEC }   # ROLL UP (this and the next three: X1turbo)
+PageDown = { fixed = 0xEB }   # ROLL DOWN
+Help = { fixed = 0xE2 }   # HELP
+F8 = { fixed = 0xE2 }
+ScrollLock = { fixed = 0xE2 }
+PrintScreen = { fixed = 0xE1 }   # COPY
 Convert = { fixed = 0xE8 }   # XFER
 Numpad0 = { ten = 0x30 }
 Numpad1 = { ten = 0x31 }

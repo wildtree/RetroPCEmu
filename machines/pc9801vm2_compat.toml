@@ -11,7 +11,7 @@ include = ["parts/pc9801vm2_hw.toml"]
 [machine]
 name = "PC-9801VM2-COMPAT"
 rom_dir = "roms/pc98"
-keyboard = "generic_keyboard.toml"
+keyboard = "pc98_keyboard.toml"
 
 # E8000h-F7FFFh: N88-BASIC(86) in a real machine; here empty but for basic.rom
 # (roms/pc98/basic.asm), whose entries say there is no ROM BASIC. F8000h-FFFFFh:

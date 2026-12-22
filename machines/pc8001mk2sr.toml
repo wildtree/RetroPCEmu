@@ -19,7 +19,7 @@
 name = "PC-8001mkIISR"
 description = "NEC PC-8001mkIISR: Z80 4MHz, N80SR-BASIC, 3-plane graphics with ALU, OPN, PC-80S31 disk unit"
 rom_dir = "../ROM/PC-8001mk2SR"
-keyboard = "pc8001_keyboard.toml"   # on-screen keyboard
+keyboard = "pc8001mk2_keyboard.toml"   # on-screen keyboard
 
 [[module]]
 file = "parts/pc80s31.toml"

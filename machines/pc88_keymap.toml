@@ -146,7 +146,7 @@ Backquote = [13, 3]    # 全角
 "-" = "Minus"
 "=" = "Shift+Minus"
 "^" = "Equal"
-"~" = "Shift+Equal"
+"~" = "Shift+BracketLeft"
 '\' = "IntlYen"        # the PC-8801 shows 5Ch as ¥
 "¥" = "IntlYen"
 "|" = "Shift+IntlYen"

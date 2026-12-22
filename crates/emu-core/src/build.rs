@@ -874,6 +874,9 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         }
         w.gamepad_keys.push(g.clone());
     }
+    if !cfg.machine.keyboard_lamps.is_empty() {
+        w.keyboard_lamps = Some(compile(&mut w, &cfg.machine.keyboard_lamps, &[]).map_err(|e| format!("keyboard_lamps: {}", e))?);
+    }
     if cfg.machine.keyboard == crate::config::PAD_PAGE {
         w.keyboard = Some(crate::config::KeyboardLayout::pad_only());
     } else if !cfg.machine.keyboard.is_empty() {

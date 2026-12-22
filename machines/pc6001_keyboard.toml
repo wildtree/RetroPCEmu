@@ -1,0 +1,84 @@
+# PC-6001 on-screen keyboard (touch screens; toolbar ⌨ キー), placed and lettered as
+# the real one (from a photograph).
+# Keys send host keys that p6_keymap.toml turns into the machine's keys; the
+# format is described in pc88_keyboard.toml and machines/README.md.
+# かな switches kana input in the keyboard's sub-CPU: an ordinary key with a lamp. Its
+# kana are hiragana or katakana (SHIFT + the page key changes that).
+
+[[wide.page]]
+name = "full"
+rows = [
+  [{ label = "F1", key = "F1", w = 2, gap = 2 }, { label = "F2", key = "F2", w = 2 }, { label = "F3", key = "F3", w = 2 },
+   { label = "F4", key = "F4", w = 2 }, { label = "F5", key = "F5", w = 2 }, { label = "HOME\nCLR", key = "Home", gap = 1 },
+   { label = "STOP", key = "Pause" }, { label = "INS", key = "Insert", gap = 1.25 }, { label = "DEL", key = "Backspace" }],
+  [{ label = "ESC", key = "Escape" }, { label = "1", shift = "!", kana = "ぬ", key = "Digit1" },
+   { label = "2", shift = '"', kana = "ふ", key = "Digit2" }, { label = "3", shift = "#", kana = "あ", kana_shift = "ぁ", key = "Digit3" },
+   { label = "4", shift = "$", kana = "う", kana_shift = "ぅ", key = "Digit4" },
+   { label = "5", shift = "%", kana = "え", kana_shift = "ぇ", key = "Digit5" },
+   { label = "6", shift = "&", kana = "お", kana_shift = "ぉ", key = "Digit6" },
+   { label = "7", shift = "'", kana = "や", kana_shift = "ゃ", key = "Digit7" },
+   { label = "8", shift = "(", kana = "ゆ", kana_shift = "ゅ", key = "Digit8" },
+   { label = "9", shift = ")", kana = "よ", kana_shift = "ょ", key = "Digit9" }, { label = "0", kana = "わ", kana_shift = "を", key = "Digit0" },
+   { label = "-", shift = "=", kana = "ほ", key = "Minus" }, { label = "^", kana = "へ", key = "Equal" }, { label = "¥", kana = "ー", key = "IntlYen" },
+   { label = "↓↑", key = "PageDown" }],
+  [{ label = "TAB", key = "Tab", w = 1.5 }, { label = "Q", kana = "た", key = "KeyQ" }, { label = "W", kana = "て", key = "KeyW" },
+   { label = "E", kana = "い", kana_shift = "ぃ", key = "KeyE" }, { label = "R", kana = "す", key = "KeyR" }, { label = "T", kana = "か", key = "KeyT" },
+   { label = "Y", kana = "ん", key = "KeyY" }, { label = "U", kana = "な", key = "KeyU" }, { label = "I", kana = "に", key = "KeyI" },
+   { label = "O", kana = "ら", key = "KeyO" }, { label = "P", kana = "せ", key = "KeyP" }, { label = "@", kana = "゛", key = "BracketLeft" },
+   { label = "[", kana = "゜", kana_shift = "「", key = "BracketRight" }, { label = "RETURN", key = "Enter", w = 2 },
+   { label = "↑", key = "ArrowUp", gap = 1.25 }],
+  [{ label = "CTRL", key = "ControlLeft", w = 1.5, mode = "sticky" }, { label = "A", kana = "ち", key = "KeyA", gap = 0.25 },
+   { label = "S", kana = "と", key = "KeyS" }, { label = "D", kana = "し", key = "KeyD" }, { label = "F", kana = "は", key = "KeyF" },
+   { label = "G", kana = "き", key = "KeyG" }, { label = "H", kana = "く", key = "KeyH" }, { label = "J", kana = "ま", key = "KeyJ" },
+   { label = "K", kana = "の", key = "KeyK" }, { label = "L", kana = "り", key = "KeyL" }, { label = ";", shift = "+", kana = "れ", key = "Semicolon" },
+   { label = ":", shift = "*", kana = "け", key = "Quote" }, { label = "]", kana = "む", kana_shift = "」", key = "Backslash" },
+   { label = "かな", label_en = "KANA", key = "KanaMode", led = 0 }, { label = "←", key = "ArrowLeft", gap = 1.5 }, { label = "→", key = "ArrowRight" }],
+  [{ label = "SHIFT", key = "ShiftLeft", w = 1.75, mode = "sticky" }, { label = "Z", kana = "つ", kana_shift = "っ", key = "KeyZ", gap = 0.5 },
+   { label = "X", kana = "さ", key = "KeyX" }, { label = "C", kana = "そ", key = "KeyC" }, { label = "V", kana = "ひ", key = "KeyV" },
+   { label = "B", kana = "こ", key = "KeyB" }, { label = "N", kana = "み", key = "KeyN" }, { label = "M", kana = "も", key = "KeyM" },
+   { label = ",", shift = "<", kana = "ね", kana_shift = "、", key = "Comma" },
+   { label = ".", shift = ">", kana = "る", kana_shift = "。", key = "Period" },
+   { label = "/", shift = "?", kana = "め", kana_shift = "・", key = "Slash" }, { label = "_", kana = "ろ", key = "IntlRo" },
+   { label = "SHIFT", key = "ShiftRight", w = 2, gap = 0.25, mode = "sticky" }, { label = "↓", key = "ArrowDown", gap = 1.25 }],
+  [{ label = "🎮", label_en = "PAD", goto = "pad" }, { label = "GRAPH", key = "AltLeft", gap = 2.25, mode = "sticky" },
+   { label = "", key = "Space", w = 6, gap = 0.5 }],
+]
+
+[[page]]
+name = "main"
+rows = [
+  [{ label = "F1", key = "F1", w = 1.25 }, { label = "F2", key = "F2", w = 1.25 }, { label = "F3", key = "F3", w = 1.25 },
+   { label = "F4", key = "F4", w = 1.25 }, { label = "F5", key = "F5", w = 1.25 }, { label = "STOP", key = "Pause", gap = 0.5 },
+   { label = "HOME\nCLR", key = "Home", gap = 0.5 }, { label = "INS", key = "Insert", gap = 0.75 }, { label = "DEL", key = "Backspace" }],
+  [{ label = "ESC", key = "Escape" }, { label = "1", shift = "!", kana = "ぬ", key = "Digit1" },
+   { label = "2", shift = '"', kana = "ふ", key = "Digit2" }, { label = "3", shift = "#", kana = "あ", kana_shift = "ぁ", key = "Digit3" },
+   { label = "4", shift = "$", kana = "う", kana_shift = "ぅ", key = "Digit4" },
+   { label = "5", shift = "%", kana = "え", kana_shift = "ぇ", key = "Digit5" },
+   { label = "6", shift = "&", kana = "お", kana_shift = "ぉ", key = "Digit6" },
+   { label = "7", shift = "'", kana = "や", kana_shift = "ゃ", key = "Digit7" },
+   { label = "8", shift = "(", kana = "ゆ", kana_shift = "ゅ", key = "Digit8" },
+   { label = "9", shift = ")", kana = "よ", kana_shift = "ょ", key = "Digit9" }, { label = "0", kana = "わ", kana_shift = "を", key = "Digit0" },
+   { label = "-", shift = "=", kana = "ほ", key = "Minus" }, { label = "^", kana = "へ", key = "Equal" }, { label = "¥", kana = "ー", key = "IntlYen" },
+   { label = "↓↑", key = "PageDown" }],
+  [{ label = "TAB", key = "Tab", w = 1.5 }, { label = "Q", kana = "た", key = "KeyQ" }, { label = "W", kana = "て", key = "KeyW" },
+   { label = "E", kana = "い", kana_shift = "ぃ", key = "KeyE" }, { label = "R", kana = "す", key = "KeyR" }, { label = "T", kana = "か", key = "KeyT" },
+   { label = "Y", kana = "ん", key = "KeyY" }, { label = "U", kana = "な", key = "KeyU" }, { label = "I", kana = "に", key = "KeyI" },
+   { label = "O", kana = "ら", key = "KeyO" }, { label = "P", kana = "せ", key = "KeyP" }, { label = "@", kana = "゛", key = "BracketLeft" },
+   { label = "[", kana = "゜", kana_shift = "「", key = "BracketRight" }, { label = "RETURN", key = "Enter", w = 1.5 }],
+  [{ label = "CTRL", key = "ControlLeft", w = 1.75, mode = "sticky" }, { label = "A", kana = "ち", key = "KeyA" },
+   { label = "S", kana = "と", key = "KeyS" }, { label = "D", kana = "し", key = "KeyD" }, { label = "F", kana = "は", key = "KeyF" },
+   { label = "G", kana = "き", key = "KeyG" }, { label = "H", kana = "く", key = "KeyH" }, { label = "J", kana = "ま", key = "KeyJ" },
+   { label = "K", kana = "の", key = "KeyK" }, { label = "L", kana = "り", key = "KeyL" }, { label = ";", shift = "+", kana = "れ", key = "Semicolon" },
+   { label = ":", shift = "*", kana = "け", key = "Quote" }, { label = "]", kana = "む", kana_shift = "」", key = "Backslash" },
+   { label = "RET", key = "Enter", w = 1.25 }],
+  [{ label = "SHIFT", key = "ShiftLeft", w = 2.25, mode = "sticky" }, { label = "Z", kana = "つ", kana_shift = "っ", key = "KeyZ" },
+   { label = "X", kana = "さ", key = "KeyX" }, { label = "C", kana = "そ", key = "KeyC" }, { label = "V", kana = "ひ", key = "KeyV" },
+   { label = "B", kana = "こ", key = "KeyB" }, { label = "N", kana = "み", key = "KeyN" }, { label = "M", kana = "も", key = "KeyM" },
+   { label = ",", shift = "<", kana = "ね", kana_shift = "、", key = "Comma" },
+   { label = ".", shift = ">", kana = "る", kana_shift = "。", key = "Period" },
+   { label = "/", shift = "?", kana = "め", kana_shift = "・", key = "Slash" }, { label = "_", kana = "ろ", key = "IntlRo" },
+   { label = "SHIFT", key = "ShiftRight", w = 1.75, mode = "sticky" }],
+  [{ label = "GRAPH", key = "AltLeft", w = 1.5, mode = "sticky" }, { label = "かな", label_en = "KANA", key = "KanaMode", w = 1.5, led = 0 },
+   { label = "", key = "Space", w = 5.5, gap = 0.5 }, { label = "←", key = "ArrowLeft", gap = 0.5 }, { label = "↑", key = "ArrowUp" },
+   { label = "↓", key = "ArrowDown" }, { label = "→", key = "ArrowRight" }, { label = "🎮", label_en = "PAD", goto = "pad", gap = 0.5 }],
+]

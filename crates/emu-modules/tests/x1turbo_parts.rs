@@ -660,10 +660,29 @@ fn turbo_keyboard_modes() {
     key(&mut m, "KanaMode", false);
     // PageUp = ROLL UP, 変換 = XFER
     key(&mut m, "PageUp", true);
-    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0x0E);
+    assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xEC);
     key(&mut m, "PageUp", false);
     key(&mut m, "Convert", true);
     assert_eq!(sub(&mut m, &[0xE6], 2)[1], 0xE8);
+    key(&mut m, "Convert", false);
+    // the keys with two legends: DEL / INS, HOME / CLR (with SHIFT)
+    for (name, code, shifted) in [("PageDown", 0xEB, 0xEB), ("Help", 0xE2, 0xE2), ("PrintScreen", 0xE1, 0xE1), ("Delete", 0x08, 0x12), ("Home", 0x0B, 0x0C)] {
+        for (shift, want) in [(false, code), (true, shifted)] {
+            key(&mut m, "ShiftLeft", shift);
+            key(&mut m, name, true);
+            assert_eq!(sub(&mut m, &[0xE6], 2)[1], want, "{} {}", name, shift);
+            key(&mut m, name, false);
+        }
+        key(&mut m, "ShiftLeft", false);
+    }
+    // CAPS and カナ lock, and their lamps tell
+    for (name, lamp) in [("CapsLock", 1), ("KanaMode", 2)] {
+        for lit in [lamp, 0] {
+            key(&mut m, name, true);
+            key(&mut m, name, false);
+            assert_eq!(m.keyboard_lamps(), lit, "{}", name);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the FDC's copy protection cases

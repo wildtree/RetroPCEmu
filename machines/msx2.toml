@@ -19,6 +19,7 @@ name = "MSX2"
 description = "MSX2: Z80 3.58MHz, V9938, PSG + OPLL, two cartridge slots, 2DD floppy, data recorder"
 rom_dir = "../ROM/MSX2"
 keyboard = "msx_keyboard.toml"
+keyboard_lamps = "!ppi_pc[6] | !psg_pb[7] << 1"   # CAPS, かな (0 = on)
 
 [[hotkey]]
 key = "F12"

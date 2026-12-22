@@ -56,6 +56,51 @@ fn pc6001_boots_and_runs_basic() {
     assert!(ram_text(&m).contains(" 42 "), "PRINT result missing: {}", squeeze(&ram_text(&m)));
 }
 
+/// INS, PAGE, MODE and CAPS, and the page key that makes the kana katakana: the
+/// BASIC answers each. The かな lamp.
+#[test]
+fn pc6001mk2_editing_and_mode_keys() {
+    let Some(mut m) = load("pc6001mk2.toml", "PC-6001mk2") else { return };
+    let press = |m: &mut Machine, keys: &[&str]| {
+        for down in [true, false] {
+            for k in keys {
+                m.key_event(emu_core::key_code(k).unwrap(), down);
+            }
+            m.run_for(80 * MS);
+        }
+    };
+    m.run_for(4 * SEC);
+    char_type(&mut m, "1");
+    m.run_for(2 * SEC);
+    char_type(&mut m, "2\n");
+    m.run_for(2 * SEC);
+    press(&mut m, &["CapsLock"]);
+    m.run_for(300 * MS);
+    for k in ["KeyQ", "KeyW", "KeyE", "ArrowLeft", "ArrowLeft", "Insert", "KeyZ", "KeyZ"] {
+        press(&mut m, &[k]);
+    }
+    m.run_for(200 * MS);
+    assert!(ram_text(&m).contains("QZZWE"), "CAPS and INS: {}", squeeze(&ram_text(&m)));
+    press(&mut m, &["PageUp"]);
+    m.run_for(500 * MS);
+    assert!(ram_text(&m).contains("MODE 1"), "MODE: {}", squeeze(&ram_text(&m)));
+    let ram = |m: &Machine| m.w.mem.region(m.w.mem.find("ram").unwrap()).to_vec();
+    let has = |m: &Machine, s: &[u8]| ram(m).windows(s.len()).any(|w| w == s);
+    let lamp = m.keyboard_lamps();
+    press(&mut m, &["KanaMode"]);
+    assert_eq!((lamp, m.keyboard_lamps()), (0, 1));
+    // た て ち, then タ テ チ
+    for (kana, codes) in [("hiragana", [0xE0, 0xE3, 0xE1]), ("katakana", [0xC0, 0xC3, 0xC1])] {
+        assert!(!has(&m, &codes), "{} before", kana);
+        for k in ["KeyQ", "KeyW", "KeyA"] {
+            press(&mut m, &[k]);
+        }
+        m.run_for(200 * MS);
+        assert!(has(&m, &codes), "{}", kana);
+        press(&mut m, &["ShiftLeft", "PageDown"]);
+    }
+}
+
 #[test]
 fn pc6601_disk_basic_saves_and_loads() {
     let Some(mut m) = load("pc6601.toml", "PC-6601") else { return };

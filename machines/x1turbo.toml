@@ -24,7 +24,7 @@
 name = "X1turbo"
 description = "Sharp X1turbo: Z80A 4MHz, PCG, kanji VRAM, 640x400, 2 graphic pages, DMA, PSG, FM sound board, 2D floppy, cassette"
 rom_dir = "../ROM/X1"   # shared with the X1
-keyboard = "x1_keyboard.toml"   # on-screen keyboard
+keyboard = "x1turbo_keyboard.toml"   # on-screen keyboard
 
 [[hotkey]]
 key = "F12"

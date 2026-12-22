@@ -257,6 +257,8 @@ pub struct World {
     pub pad_last: Vec<u32>,
     /// Gamepad-to-keyboard choices of the definition.
     pub gamepad_keys: Vec<crate::config::GamepadCfg>,
+    /// The keyboard's lamps lit by ports (`[machine] keyboard_lamps`): an expression
+    pub keyboard_lamps: Option<u32>,
     /// On-screen keyboard of the definition, if it has one.
     pub keyboard: Option<crate::config::KeyboardLayout>,
     pub now: Time,

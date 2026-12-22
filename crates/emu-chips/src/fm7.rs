@@ -709,6 +709,8 @@ impl Device for Fm7Keyboard {
         match key {
             "kana" => Some(self.kana as i64),
             "caps" => Some(self.caps as i64),
+            // the lamps of CAP and カナ (INS's is the main side's `ins_led`)
+            "lamps" => Some(self.caps as i64 | (self.kana as i64) << 1),
             _ => None,
         }
     }

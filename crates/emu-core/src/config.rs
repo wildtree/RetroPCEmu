@@ -139,6 +139,9 @@ pub struct SoftKeyCfg {
     /// The kana legend, drawn small in the lower corner (where the font has kana)
     #[serde(default)]
     pub kana: String,
+    /// The shifted kana (a small ァ, 「 and the like), over the kana legend
+    #[serde(default)]
+    pub kana_shift: String,
     /// The key has a lamp: its bit in the keyboard's `lamps`
     #[serde(default)]
     pub led: Option<u32>,
@@ -152,6 +155,11 @@ pub struct SoftKeyCfg {
     /// leaves the room with `gap`
     #[serde(default)]
     pub h: Option<f32>,
+    /// An L-shaped key (RETURN), two rows tall: its width in the lower row (`w` is
+    /// that in the upper one), its right side straight. The row below leaves the
+    /// room with `gap`.
+    #[serde(default)]
+    pub w2: Option<f32>,
     /// Blank space before the key, in key widths
     #[serde(default)]
     pub gap: f32,
@@ -252,6 +260,9 @@ pub struct MachineInfo {
     pub rom_dir: String,
     /// On-screen keyboard layout file ([`KeyboardLayout`]); none: a generic one
     pub keyboard: String,
+    /// The keyboard's lamps that the machine's own ports light, a bit each (an
+    /// expression; `led` of the layout's keys), beside those its keyboard tells of
+    pub keyboard_lamps: String,
 }
 
 #[derive(Deserialize, Debug)]

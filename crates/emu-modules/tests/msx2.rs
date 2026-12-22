@@ -103,6 +103,20 @@ fn booted() -> Option<Machine> {
     Some(m)
 }
 
+/// The CAPS and かな lamps, lit by the ports of the PPI and the PSG.
+#[test]
+fn msx2_keyboard_lamps() {
+    let Some(mut m) = booted() else { return };
+    assert_eq!(m.keyboard_lamps(), 0);
+    for (name, lamp) in [("CapsLock", 1), ("KanaMode", 2)] {
+        for lit in [lamp, 0] {
+            key(&mut m, name, false);
+            m.run_for(200 * MS);
+            assert_eq!(m.keyboard_lamps(), lit, "{}", name);
+        }
+    }
+}
+
 #[test]
 fn msx2_boots_to_disk_basic() {
     let Some(m) = booted() else { return };

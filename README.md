@@ -720,7 +720,11 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   大きさ (狭すぎるときは画面を小さくして、指で押せる幅を確保) で、それでも下に置いたほうが画面が
   大きくなるとき・縦長の画面では、これまでどおり下に出します。「表示 > 画面キーボードの位置」で
   自動 (既定) / 下 / 左右 を選べます (左右でも、画面の残りが無いほど狭いウィンドウでは下)。
-  X68000 は、テンキーまで並べた全キーの配列が入る広さなら、自動ではそれを下に出します。
+  テンキーやカーソルキーまで実機どおりに並べた全キーの配列が入る広さなら、自動ではそれを下に出します。
+  キーの位置と刻印 (SHIFT 側の記号、かな、L 字の RETURN など) は実機の写真や図に合わせてあり、CAPS・カナ・INS の
+  ランプ (実機では押し込まれたままになるキーの状態も) が点きます。MSX2 は機種ごとに違うので、ソニー HB-F1XD を手本に
+  しました。PC-8001mkIISR は mkII と同じ、PC-6001mkII と PC-6601 系は PC-6001mkIISR と同じ配列です。
+  キーの前面に描かれたグラフィック文字は省いています。
   ゲームパッドのページも左右に分かれ、左に方向キー、右に A・B と SELECT・START が来ます。スマートフォン・タブレット (指が主なポインタの端末) の Web 版・Android
   アプリでは、ハードウェアキーボードが無ければ最初から開き、つながっていれば閉じたままにします。Android
   アプリは USB・Bluetooth のキーボードの抜き差しを端末から教わり (1 秒ごとに確かめる)、抜けば開き、挿せば
@@ -861,6 +865,9 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   (電源を切ると消えます)。mkII の SCC 音源は未対応です。
 
 #### PC-6001 と PC-6601
+* **キー** (PC-6001mkII・SR も同じ): INS = Insert、DEL = Delete、HOME/CLR = Home、PAGE (PC-6001 の ↓↑) = PageDown、
+  MODE = PageUp、CAPS = CapsLock、STOP = Pause、GRAPH = Alt、かな = カタカナ/ひらがなキーか右 Alt。
+  かなの入力中に SHIFT+PAGE を押すと、ひらがなとカタカナが切り替わります。
 * **PC-6001**: 部品は PC-6001mkII の PC-6001 モードと同じです (サブ CPU、画面、PSG)。ただし画面の色は
   MC6847 のもので、テキストは暗い緑の地に明るい緑の文字になります (mkII の互換モードは黒地に白)。RAM は C000h〜FFFFh の
   16KB で、「設定 → RAM」で 32KB (8000h〜BFFFh の拡張 RAM) にできます (変えるとリセット)。互換 BASIC は
@@ -1250,7 +1257,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
     1 行あたりのラスター数 (8 / 16 / 32) に応じて 8 ラスターの文字は縦に引き伸ばされる。
   * キーボード: `x1_sub` の `turbo = true` と `mode_b` (定義では設定の「キーボードのモード」)。
     B モードではゲームキー (E3h) が読め、カナが 50 音配列になる。PageUp / PageDown / 変換キーが
-    ROLL UP / ROLL DOWN / XFER (X1 でも同じ)。
+    ROLL UP / ROLL DOWN / XFER、ScrollLock か F8 が HELP、PrintScreen が COPY (X1 でも同じ)。
+    SHIFT+Home は CLR、SHIFT+Delete は INS。
   * turbo Z の機能: `x1_video` の `z = true`。4096 色のアナログパレット、テキストパレット。
   * EMM (0D00h〜0D03h): `x1_emm`。
   * バンクメモリ (0B00h): 部品は作らず、定義のラッチとメモリマップの規則で書く

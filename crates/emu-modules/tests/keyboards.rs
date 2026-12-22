@@ -97,6 +97,66 @@ fn the_x68000_keyboard_is_complete() {
     assert_eq!(pages, real);
 }
 
+/// The narrow window's pages have every key of the whole keyboard, and nothing the
+/// real one lacks but the keys that spare a SHIFT.
+#[test]
+fn the_pages_have_the_keys_of_the_whole_keyboard() {
+    let files = emu_modules::BUILTIN_FILES.iter().map(|(p, _)| *p).filter(|p| p.ends_with("_keyboard.toml") && *p != "generic_keyboard.toml");
+    let mut n = 0;
+    for f in files {
+        let layout = emu_modules::emu_core::config::KeyboardLayout::parse(std::str::from_utf8(builtin_file(f).unwrap()).unwrap()).unwrap();
+        let codes = |l: &emu_modules::emu_core::config::KeyboardLayout| -> std::collections::BTreeSet<String> {
+            l.page.iter().flat_map(|p| p.rows.iter().flatten()).map(|k| k.full().key).collect()
+        };
+        let mut whole = codes(layout.wide.as_ref().unwrap_or_else(|| panic!("{}: no whole keyboard", f)));
+        if f.starts_with("pc8001") {
+            whole.extend(["ArrowDown", "ArrowLeft"].map(String::from));
+        }
+        assert_eq!(codes(&layout), whole, "{}", f);
+        n += 1;
+    }
+    assert_eq!(n, 13 - 1);
+}
+
+/// The definitions from the source tree, the ROMs from the built-in set only.
+struct BuiltinRoms(emu_modules::emu_core::StdFs);
+
+impl emu_modules::emu_core::FileSystem for BuiltinRoms {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.read(path)
+    }
+    fn read_rom(&self, _machine: &str, rom_dir: &str, file: &str) -> Result<Vec<u8>, String> {
+        builtin_file(&format!("{}/{}", rom_dir, file)).map(|d| d.to_vec()).ok_or_else(|| format!("{}: not built in", file))
+    }
+}
+
+/// A key with a lamp lights its own and puts it out again (machines whose ROMs are
+/// built in, and whose keyboards keep the locks themselves).
+#[test]
+fn lamps_show_the_locks() {
+    use emu_modules::emu_core::{build, key_code, StdFs, MS, SEC};
+    let fs = BuiltinRoms(StdFs::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines")));
+    // (the FM-7's INS lamp besides: the BASIC's editor lights it)
+    for (file, locks) in [("fm7_compat.toml", 3), ("pc9801vm2_compat.toml", 2)] {
+        let mut m = build(file, &fs, &emu_modules::registry()).unwrap_or_else(|e| panic!("{}: {}", file, e));
+        m.reset();
+        m.run_for(2 * SEC);
+        let wide = m.keyboard().unwrap().wide.clone().unwrap();
+        let keys: Vec<_> = wide.page[0].rows.iter().flatten().map(|k| k.full()).filter(|k| k.led.is_some()).collect();
+        assert_eq!(keys.len(), locks, "{}", file);
+        assert_eq!(m.keyboard_lamps(), 0, "{}", file);
+        for k in keys {
+            for lit in [1 << k.led.unwrap(), 0] {
+                for down in [true, false] {
+                    m.key_event(key_code(&k.key).unwrap(), down);
+                    m.run_for(60 * MS);
+                }
+                assert_eq!(m.keyboard_lamps(), lit, "{}: {:?}", file, k.label);
+            }
+        }
+    }
+}
+
 #[test]
 fn generic_keyboard_is_valid() {
     let k = emu_modules::generic_keyboard();

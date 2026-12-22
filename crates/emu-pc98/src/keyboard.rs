@@ -207,6 +207,8 @@ impl Device for Pc98Keyboard {
         match key {
             "rxrdy" => Some(self.rxrdy as i64),
             "queued" => Some(self.queue.len() as i64),
+            // the keys locked down: CAPS, カナ
+            "lamps" => Some(self.caps as i64 | (self.kana as i64) << 1),
             _ => None,
         }
     }
