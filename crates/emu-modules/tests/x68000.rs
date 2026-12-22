@@ -319,6 +319,55 @@ fn character_input_types_the_key_tops() {
     );
 }
 
+/// The drives come up between two of the IPL's SENSE DRIVE STATUS commands: the
+/// FDC's request goes down with the next command written and is back after its
+/// result, so that the interrupt handler never finds that result (XC 2.1's
+/// installer hung in its first copy when it did).
+#[test]
+fn a_ready_change_waits_for_the_command_written_after_it() {
+    let mut m = machine(IDLE, &[]);
+    m.insert_media("fdd0", vec![0u8; 1_261_568], "test.xdf").unwrap();
+    m.run_for(100 * MS);
+    let request = |m: &mut Machine| rd(m, 0xE9C001) & 0x80 != 0;
+    let sense = |m: &mut Machine| {
+        wr(m, 0xE94003, 0x08);
+        let st0 = rd(m, 0xE94003);
+        if st0 != 0x80 {
+            rd(m, 0xE94003);
+        }
+        st0
+    };
+    while sense(&mut m) != 0x80 {}
+    wr(&mut m, 0xE94007, 0x80); // drive 0's motor on
+    m.run_for(600 * MS);
+    assert!(request(&mut m), "READY changed");
+    wr(&mut m, 0xE94003, 0x04); // SENSE DRIVE STATUS
+    assert!(!request(&mut m), "a command is being written");
+    wr(&mut m, 0xE94003, 0x00);
+    assert_eq!(rd(&mut m, 0xE94001) & 0xC0, 0xC0, "a result to read");
+    assert!(!request(&mut m), "the result is not read yet");
+    assert_eq!(rd(&mut m, 0xE94003) & 0x20, 0x20, "ST3: ready");
+    assert!(request(&mut m), "READY's change is still to be sensed");
+    // a command without a result, then all four units
+    for b in [0x03u8, 0xDF, 0x02] {
+        wr(&mut m, 0xE94003, b);
+    }
+    assert!(request(&mut m), "after SPECIFY");
+    for st0 in [0xC0, 0xC1, 0xC2, 0xC3, 0x80] {
+        assert_eq!(sense(&mut m), st0);
+    }
+    assert!(!request(&mut m), "nothing left to sense");
+    // the end of a seek, with another command before it is sensed
+    for b in [0x0Fu8, 0x00, 0x05, 0x04, 0x00] {
+        wr(&mut m, 0xE94003, b);
+    }
+    assert!(!request(&mut m));
+    rd(&mut m, 0xE94003);
+    assert!(request(&mut m), "the seek's end is still to be sensed");
+    assert_eq!(sense(&mut m), 0x20);
+    assert!(!request(&mut m));
+}
+
 /// The FDC reads sector 1 of track 0 into RAM through DMAC channel 0.
 #[test]
 fn dmac_moves_a_sector_from_the_fdc() {

@@ -11,7 +11,8 @@
 //!          drive holds: the X68000 feeds one line to all four; the chip polls it
 //!          between commands, a change raises INT, and SENSE INTERRUPT STATUS
 //!          answers C0h + the unit (C8h + the unit when it went not ready), one
-//!          unit at a time, after any seek that ended)
+//!          unit at a time, after any seek that ended. A command written with INT
+//!          up takes INT down until it is over)
 //! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
 //!          byte to move raises DRQ instead of INT, and register 4 is the DMA
 //!          acknowledge: the data register for the DMA controller)
@@ -321,6 +322,20 @@ impl Upd765 {
         self.set_int(true, ctx);
     }
 
+    /// A command is over. With a `ready` input: raise INT for a READY change not yet
+    /// sensed, and for the end of a seek if the command took INT down (`io_write`).
+    fn back_to_idle(&mut self, ctx: &mut Ctx) {
+        self.phase = Phase::Idle;
+        if self.ready_in.is_none() {
+            return;
+        }
+        self.check_ready(ctx);
+        let seek = self.cmd[0] & 0x1F != 0x08 && self.seek_status.iter().any(|s| s.is_some());
+        if self.ready_pend != 0 || seek {
+            self.set_int(true, ctx);
+        }
+    }
+
     /// The drive's mode (2HD or not) when the machine sets one.
     fn drive_hd(&self, us: usize, ctx: &Ctx) -> Option<bool> {
         self.hd_mode.map(|s| ctx.signal(s) >> us & 1 != 0)
@@ -366,7 +381,7 @@ impl Upd765 {
         self.data_ready = false;
         self.clear_byte(ctx);
         if self.result.is_empty() {
-            self.phase = Phase::Idle;
+            self.back_to_idle(ctx);
         } else {
             self.phase = Phase::Result;
             if int {
@@ -865,13 +880,7 @@ impl Device for Upd765 {
                     }
                     self.res_pos += 1;
                     if self.res_pos >= self.result.len() {
-                        self.phase = Phase::Idle;
-                        if self.ready_in.is_some() {
-                            self.check_ready(ctx);
-                            if self.ready_pend != 0 {
-                                self.set_int(true, ctx);
-                            }
-                        }
+                        self.back_to_idle(ctx);
                     }
                     v
                 }
@@ -910,6 +919,14 @@ impl Device for Upd765 {
                     self.cmd_len = cmd_len(v);
                     self.cmd_pos = 1;
                     self.phase = Phase::Command;
+                    if self.ready_in.is_some() {
+                        // Writing the data register takes INT down. The X68000's IPL asks
+                        // for the drive's status over and over until the motor is up, with
+                        // interrupts off while it writes: a READY change just before would
+                        // otherwise interrupt it before it has read the result, and the
+                        // handler would take that for its own.
+                        self.set_int(false, ctx);
+                    }
                     if self.cmd_len == 1 {
                         self.execute(ctx);
                     }

@@ -972,6 +972,9 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   OPT.1 / OPT.2 = F11 / F12、UNDO = End、CLR = NumLock、ROLL UP / ROLL DOWN = PageUp / PageDown。
 * **起動時の「OPMDRV3.X が登録できませんでした」**: Human68k 3.02 のシステムディスクの CONFIG.SYS が名前を挙げている
   OPMDRV3.X が、そのディスクに入っていないためです。エミュレータの不具合ではありません。
+* **C Compiler PRO-68K 2.1 の組み込み**: 組み込みプログラムはボリューム名でディスクを見分けますが、公開されている
+  イメージ (XC2101I.LZH など) は名前が違い、「システムディスク No.1ではありません」と断られます。名前を `XC_SYS1` →
+  `XCｼｽﾃﾑ#1`、`XC_SYS2` → `XCｼｽﾃﾑ#2`、`XC_LIB` → `XCﾗｲﾌﾞﾗﾘ` (カナは半角) に直したコピーなら、ハードディスクに組み込めます。
 * **代替フォント**: 内蔵の CGROM は KH ドットフォント (SIL Open Font License) と美咲ゴシックから
   `tools/make_x68k_cgrom.py` で作ったものです。字形は実機と違います。
 
