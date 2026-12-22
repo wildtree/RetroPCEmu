@@ -307,9 +307,25 @@ init_work:
         mov     word [F2HD_P+2], BIOSSEG
         mov     word [F2DD_P], fd_param
         mov     word [F2DD_P+2], BIOSSEG
-        ; memory switches (kept in the text VRAM's attribute area)
+        ; memory switches (in the text VRAM's attribute area, kept by a battery): the
+        ; ones as shipped when 1-7 are all 0, as after the battery was out, or when
+        ; DIP switch 2-5 says not to keep them
         mov     ax, TVRAM
         mov     es, ax
+        in      al, 31h
+        test    al, 10h
+        jnz     .mswini
+        mov     di, MSW1
+        mov     cx, 7
+        xor     al, al
+.kept:  or      al, [es:di]
+        add     di, 4
+        loop    .kept
+        or      al, al
+        jnz     .mswok
+.mswini:
+        mov     al, 0Dh                 ; flip-flop 6: they may be written
+        out     68h, al
         mov     si, msw_default
         mov     di, MSW1
         mov     cx, 8
@@ -317,6 +333,9 @@ init_work:
         mov     [es:di], al
         add     di, 4
         loop    .msw
+        mov     al, 0Ch
+        out     68h, al
+.mswok:
         push    ds
         pop     es
         ret
@@ -734,7 +753,18 @@ crt_init:
         call    tcmd
         mov     al, 0Fh                 ; flip-flop 7: display
         out     68h, al
-        ret
+        in      al, 31h                 ; DIP switches 2-3 (off: 40 columns) and 2-4
+        mov     ah, al                  ; (off: 20 lines)
+        shr     al, 1
+        and     al, 02h
+        shr     ah, 1
+        shr     ah, 1
+        shr     ah, 1
+        and     ah, 01h
+        or      al, ah
+        jz      .std
+        call    c0A
+.std:   ret
 
 sync_text:  db  10h, 4Eh, 07h, 25h, 07h, 07h, 90h, 65h
 sync_graph: db  02h, 26h, 03h, 11h, 83h, 07h, 90h, 65h
@@ -1927,8 +1957,12 @@ cal_set:
         call    cal_cmd
         mov     ax, TVRAM
         mov     ds, ax
+        mov     al, 0Dh             ; the memory switches may be written
+        out     68h, al
         mov     al, [es:bx]
         mov     [MSW8], al
+        mov     al, 0Ch
+        out     68h, al
         pop     ds
         pop     si
         pop     dx
@@ -1975,7 +2009,8 @@ int1e:  sti
         jmp     .h
 
 ; ------------------------------------------------------------------ text output
-; the string at CS:SI (0-ended) to the text VRAM at byte DI, attribute E1h
+; the string at CS:SI (0-ended) to the text VRAM at byte DI, attribute E1h; every
+; other cell counts on a 40-column screen (DS = 0)
 puts:   push    ax
         push    di
         push    es
@@ -1987,6 +2022,9 @@ puts:   push    ax
         xor     ah, ah
         mov     [es:di], ax
         mov     byte [es:di+2000h], 0E1h
+        add     di, 2
+        test    byte [CRT_STS], 02h
+        jz      .l
         add     di, 2
         jmp     .l
 .x:     pop     es

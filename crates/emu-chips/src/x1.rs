@@ -1051,6 +1051,14 @@ impl Device for X1Sub {
     /// The protocol, keyboard and deck state. The tape image itself is not part
     /// of a snapshot (it is the medium, not the machine), but where the head
     /// stands on it is.
+    /// The clock runs on when the computer is off (the offset from the host's).
+    fn battery(&mut self, s: &mut StateIo) {
+        s.f(&mut self.rtc_offset);
+    }
+    fn battery_label(&self) -> [&'static str; 2] {
+        ["Clock", "時計"]
+    }
+
     fn state(&mut self, s: &mut StateIo) {
         s.f(&mut self.inbuf);
         s.f(&mut self.ibf);

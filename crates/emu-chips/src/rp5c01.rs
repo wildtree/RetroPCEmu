@@ -7,7 +7,8 @@
 //!
 //! Register 0Dh selects one of four blocks: 0 = time (seconds to years), 1 = alarm,
 //! 12/24-hour select and leap-year counter, 2 and 3 = RAM. The time runs from the
-//! host's clock; setting it keeps an offset from there.
+//! host's clock; setting it keeps an offset from there. The battery keeps that offset
+//! and blocks 1-3.
 
 use crate::upd1990::{civil, days_from_civil, host_unix_time, host_utc_offset};
 use emu_core::{BuildCtx, Ctx, Device, StateIo};
@@ -155,6 +156,14 @@ impl Device for Rp5c01 {
     }
     fn debug_state(&self) -> String {
         format!("addr={:X} mode={:X} ram2={:X?} ram3={:X?}", self.addr, self.mode, self.blocks[2], self.blocks[3])
+    }
+
+    fn battery(&mut self, s: &mut StateIo) {
+        s.f(&mut self.blocks);
+        s.f(&mut self.adjust);
+    }
+    fn battery_label(&self) -> [&'static str; 2] {
+        ["Clock", "時計"]
     }
 
     fn state(&mut self, s: &mut StateIo) {

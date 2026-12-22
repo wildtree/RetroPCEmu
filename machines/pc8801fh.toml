@@ -6,6 +6,12 @@
 #
 # Every part below is a generic device; this file only says which parts exist, at which
 # ports/addresses, and how they are wired.
+#
+# The start-up settings, which the real machine asks for in its setup menu (PC key +
+# reset, a program at 18000h-1C7FFh of the main ROM chip that the usual ROM sets lack),
+# are switches: parts/pc88_setup.toml.
+
+include = ["parts/pc88_setup.toml"]
 
 [machine]
 name = "PC-8801FH"
@@ -21,7 +27,7 @@ quantum_us = 20
 [[module]]
 file = "parts/pc80s31.toml"
 prefix = "disk"
-connect = { host_io = "main_io" }
+connect = { host_io = "main_io", attached = "fdd_if" }
 
 # ======================================================================= switches
 
@@ -80,14 +86,6 @@ default = 1
 choices = [{ label = "4MHz", value = 0 }, { label = "8MHz", value = 1 }]
 
 [[switch]]
-name = "mem_wait"
-label = "Memory wait"
-label_ja = "メモリウェイト"
-group = "DIP"
-default = 0
-choices = [{ label = "Off", label_ja = "なし", value = 0 }, { label = "On", label_ja = "あり", value = 1 }]
-
-[[switch]]
 name = "basic_mode"
 label = "BASIC mode"
 label_ja = "BASICモード"
@@ -109,22 +107,6 @@ group = "Display"
 default = 1
 reset = true
 choices = [{ label = "15kHz (200 lines)", label_ja = "15kHz (標準・200ライン)", value = 0 }, { label = "24kHz (400 lines)", label_ja = "24kHz (高解像度・400ライン)", value = 1 }]
-
-[[switch]]
-name = "dipsw1"
-label = "DIP SW1 (port 30h bits 1-5)"
-label_ja = "ディップスイッチ1 (30h)"
-group = "DIP"
-default = 0x0A
-reset = true
-
-[[switch]]
-name = "dipsw2"
-label = "DIP SW2 (port 31h bits 0-5)"
-label_ja = "ディップスイッチ2 (31h)"
-group = "DIP"
-default = 0x39
-reset = true
 
 [[switch]]
 name = "tape_fast"
@@ -514,13 +496,13 @@ write = "port10"
 space = "main_io"
 port = 0x30
 write = "port30"
-read = "0xC0 | (dipsw1 & 0x3E) | (basic_mode == 3 ? 0 : 1)"
+read = "0xC0 | (del_code << 5) | (s_param << 4) | (text_lines << 3) | (text_columns << 2) | (boot_mode << 1) | (basic_mode == 3 ? 0 : 1)"
 
 [[io]]
 space = "main_io"
 port = 0x31
 write = "port31"
-read = "(dipsw2 & 0x3F) | (basic_mode == 0 || basic_mode == 3 ? 0 : 0x40) | (basic_mode == 2 ? 0 : 0x80)"
+read = "(rs_duplex << 5) | (x_param << 4) | (rs_stop_bits << 3) | (rs_data_bits << 2) | (rs_parity_odd << 1) | rs_parity | (basic_mode == 0 || basic_mode == 3 ? 0 : 0x40) | (basic_mode == 2 ? 0 : 0x80)"
 
 [[io]]
 space = "main_io"
@@ -541,7 +523,7 @@ write = "port35"
 space = "main_io"
 port = 0x40
 write = "port40"
-read = "0xC0 | (vrtc << 5) | (rtc_dout << 4) | (tape_carrier << 2) | (monitor24k ? 0 : 2)"
+read = "0xC0 | (vrtc << 5) | (rtc_dout << 4) | (boot_from << 3) | (tape_carrier << 2) | (monitor24k ? 0 : 2)"
 
 [[io]]
 space = "main_io"
@@ -585,9 +567,9 @@ comment = "FH: bit 7 reports the CPU clock switch"
 space = "main_io"
 port = 0x6F
 write = "port6F"
-value = "data & 0x0F"
-read = "port6F"
-comment = "RS-232C baud rate (FH onwards); nothing is attached to the serial port"
+value = "0x10 | data & 0x0F"
+read = "port6F[4] ? port6F & 0x0F : rs_baud"
+comment = "RS-232C baud rate (FH onwards): as set up until it is written; nothing is attached to the serial port"
 
 [[io]]
 space = "main_io"

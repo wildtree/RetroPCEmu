@@ -39,7 +39,9 @@
 //!       counts 0 to CL - 1 and the underline is at BL; the rows from the one
 //!       counting SUR as 0 to SDR are the smooth scroll area, whose lines run SSL
 //!       ahead (into the next row)
-//! mem:  the CG window (A4000h-A4FFFh, with KAC dot access: the selected
+//! mem:  the last 256 bytes of the text VRAM (3F00h-3FFFh; map their writes here), so
+//!       that the memory switches (3FE2h + 4n, n = 0-7: kept by the battery) change
+//!       only while flip-flop 6 allows it; the CG window (A4000h-A4FFFh, with KAC dot access: the selected
 //!       character, line n at 2n (left half) and 2n + 1 (right half); for rows
 //!       2Ch-2Fh, 76h-77h and 79h-7Ch only the odd bytes, the half by A5h); from
 //!       10000h the graphic VRAM of the access page through the GRCG (map it
@@ -151,8 +153,18 @@ impl GdcVram for GVram<'_> {
 }
 
 /// The text GDC's words: codes, then attributes from word 1000h.
+/// Mode flip-flop 1's bit that lets the memory switches be written (68h: 0Dh / 0Ch).
+const MSW_WRITE: u8 = 0x40;
+
+/// Offsets in the text VRAM of the eight memory switches.
+fn is_msw(o: usize) -> bool {
+    o & 0x3FE3 == 0x3FE2
+}
+
 struct TVram<'a> {
     mem: &'a mut [u8],
+    /// the memory switches are write protected
+    locked: bool,
 }
 
 impl GdcVram for TVram<'_> {
@@ -162,7 +174,11 @@ impl GdcVram for TVram<'_> {
     }
     fn write_word(&mut self, addr: u32, v: u16) {
         let o = (addr as usize & 0x1FFF) * 2;
-        self.mem[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        let [lo, hi] = v.to_le_bytes();
+        if !(self.locked && is_msw(o)) {
+            self.mem[o] = lo;
+        }
+        self.mem[o + 1] = hi;
     }
 }
 
@@ -389,8 +405,9 @@ impl Pc98Video {
             let mem = ctx.mem().region_mut(self.gvram);
             self.graph.command(v, &mut GVram { mem, page, planes });
         } else {
+            let locked = self.mode1 & MSW_WRITE == 0;
             let mem = ctx.mem().region_mut(self.tvram);
-            self.text.command(v, &mut TVram { mem });
+            self.text.command(v, &mut TVram { mem, locked });
         }
     }
 
@@ -401,8 +418,9 @@ impl Pc98Video {
             let mem = ctx.mem().region_mut(self.gvram);
             self.graph.param(v, &mut GVram { mem, page, planes });
         } else {
+            let locked = self.mode1 & MSW_WRITE == 0;
             let mem = ctx.mem().region_mut(self.tvram);
-            self.text.param(v, &mut TVram { mem });
+            self.text.param(v, &mut TVram { mem, locked });
         }
     }
 
@@ -688,6 +706,12 @@ impl Device for Pc98Video {
     fn mem_write(&mut self, offset: u32, v: u8, ctx: &mut Ctx) {
         if offset >= 0x10000 {
             return self.grcg_write(offset - 0x10000, v, ctx);
+        }
+        if offset & 0xFF00 == 0x3F00 {
+            if !is_msw(offset as usize) || self.mode1 & MSW_WRITE != 0 {
+                ctx.mem().region_mut(self.tvram)[offset as usize] = v;
+            }
+            return;
         }
         if self.mode1 & 0x20 != 0 {
             if let Some(right) = self.window_half(offset) {

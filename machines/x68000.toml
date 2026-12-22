@@ -33,8 +33,8 @@
 # Floppy images: XDF (raw 77 x 2 x 8 x 1024), DIM and D88, two 2HD drives. The
 # keyboard sends to the MFP's USART; the mouse is on the SCC. SASI hard disks:
 # HDF (the 256-byte blocks alone: 10MB, 20MB or 40MB), HDI, NHD. Not emulated:
-# the printer, the RS-232C, the expansion slots, the SRAM kept
-# between sessions (it starts empty and the IPL fills it in).
+# the printer, the RS-232C, the expansion slots. A battery keeps the SRAM between
+# sessions (it starts empty and the IPL fills it in).
 
 include = ["parts/x68000_hw.toml"]
 

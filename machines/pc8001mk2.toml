@@ -45,20 +45,12 @@ reset = true
 choices = [{ label = "N80-BASIC (mkII)", value = 1 }, { label = "N-BASIC", value = 0 }]
 
 [[switch]]
-name = "dsw1"
-label = "DSW1 (bits 1-7)"
-label_ja = "ディップスイッチ1"
-group = "DIP"
-default = 0xFE
-reset = true
-
-[[switch]]
-name = "dsw2"
-label = "DSW2"
-label_ja = "ディップスイッチ2"
-group = "DIP"
-default = 0xFF
-reset = true
+name = "mem_wait"
+label = "Memory wait"
+label_ja = "メモリウェイト"
+group = "DIP"               # SW1-2; the BASIC mode is SW1-8, the others are not used
+default = 1
+choices = [{ label = "Off", label_ja = "なし", value = 0 }, { label = "On", label_ja = "あり", value = 1 }]
 
 [[switch]]
 name = "tape_fast"
@@ -190,7 +182,7 @@ name = "main_io"
 space = "main"
 range = [0x0000, 0xFFFF]
 read = "ram"
-wait = 1
+wait = "mem_wait"
 
 [[map]]
 space = "main"
@@ -202,7 +194,7 @@ space = "main"
 range = [0x0000, 0x5FFF]
 read = "rom"
 when = "!port31[1]"
-wait = 1
+wait = "mem_wait"
 
 [[map]]
 space = "main"
@@ -210,7 +202,7 @@ range = [0x6000, 0x7FFF]
 read = "rom"
 offset = 0x6000
 when = "!port31[1] && port31[0]"
-wait = 1
+wait = "mem_wait"
 comment = "N80-BASIC part of the ROM"
 
 # N-BASIC mode (port 31h bit 0 = 0): 6000h-7FFFh is RAM on the mkII (64KB), as the
@@ -222,7 +214,7 @@ space = "main"
 range = [0x0000, 0x7FFF]
 read = "ram"
 when = "portE2[0]"
-wait = 1
+wait = "mem_wait"
 comment = "expansion RAM read (port E2h bit 0)"
 
 [[map]]
@@ -230,7 +222,7 @@ space = "main"
 range = [0x8000, 0xBFFF]
 read = "gvram"
 when = "gvram_on"
-wait = 1
+wait = "mem_wait"
 
 [[map]]
 space = "main"
@@ -249,13 +241,13 @@ write = "port10"
 space = "main_io"
 port = 0x30
 write = "port30"
-read = "(dsw1 & 0xFE) | basic_mode"
+read = "0xFE | basic_mode"
 
 [[io]]
 space = "main_io"
 port = 0x31
 write = "port31"
-read = "dsw2"
+read = "0xFF"
 
 [[io]]
 space = "main_io"

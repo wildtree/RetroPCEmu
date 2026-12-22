@@ -94,12 +94,29 @@ enum Panel {
     /// files the site offers for a slot (data/<machine>/DISK, TAPE, SLOT)
     Server(String),
     Settings,
-    Choice(String),
+    /// the switches of one group
+    Group(String),
+    /// a switch's choices, and the group whose page it was on
+    Choice(String, Option<String>),
     Speed,
     Gamepad,
     KeyInput,
+    /// what the machine's battery keeps, and clearing it
+    Battery,
     Display,
     Help,
+}
+
+/// Open what a row of the switch list leads to (`page`: the group it was on).
+fn switch_row(row: emu_ui::SwitchRow, page: Option<&String>, nav: &mut Option<Option<Panel>>, acts: &mut Vec<Action>) {
+    match row {
+        emu_ui::SwitchRow::Group(g) => *nav = Some(Some(Panel::Group(g))),
+        emu_ui::SwitchRow::Choice(s) => *nav = Some(Some(Panel::Choice(s, page.cloned()))),
+        emu_ui::SwitchRow::Bits(s) => {
+            acts.push(Action::EditDip(s));
+            *nav = Some(None);
+        }
+    }
 }
 
 impl Panel {
@@ -108,7 +125,8 @@ impl Panel {
             Panel::Machines => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
             Panel::Stored(s) | Panel::Server(s) => Some(Panel::Slot(s.clone())),
-            Panel::Choice(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput => Some(Panel::Settings),
+            Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
+            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Battery => Some(Panel::Settings),
             _ => None,
         }
     }
@@ -163,6 +181,8 @@ enum Action {
     Download(String),
     Media(String, MediaCmd),
     SetSwitch(String, u32),
+    /// forget what the machine's battery keeps, and reset
+    ClearBattery,
     EditDip(String),
     Scale(Scale),
     Fullscreen,
@@ -239,6 +259,15 @@ fn fnv(d: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     h
+}
+
+fn to_hex(d: &[u8]) -> String {
+    d.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    (s.is_ascii() && s.len() % 2 == 0).then_some(())?;
+    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
 }
 
 fn media_key(machine: &str, name: &str) -> String {
@@ -329,6 +358,9 @@ pub struct WebApp {
     /// machine definitions kept on the site (path, contents)
     site_defs: Vec<(String, Vec<u8>)>,
     autosave: Instant,
+    /// the battery-backed memory as it was last stored, and when it was last compared
+    battery_saved: Vec<u8>,
+    battery_check: Instant,
     dip: Option<(String, u32)>,
     about: bool,
     files_window: bool,
@@ -484,6 +516,8 @@ impl WebApp {
             site,
             site_defs,
             autosave: Instant::now(),
+            battery_saved: vec![],
+            battery_check: Instant::now(),
             dip: None,
             about: false,
             files_window: false,
@@ -645,17 +679,23 @@ impl WebApp {
         match res {
             Ok(mut m) => {
                 self.flush_media();
+                self.store_battery();
                 self.release_input();
                 m.set_audio_rate(self.audio_rate);
                 let name = m.info.name.clone();
-                if let Some(saved) = glue::pref_get(&format!("switches.{}", name)) {
-                    for kv in saved.split(',') {
-                        if let Some((k, v)) = kv.split_once('=') {
-                            if let Ok(v) = v.parse() {
-                                let _ = m.set_switch(k, v);
-                            }
-                        }
+                if let Some(data) = glue::pref_get(&format!("battery.{}", name)).and_then(|s| from_hex(&s)) {
+                    if let Err(e) = m.load_battery(&data) {
+                        self.notify(e);
                     }
+                }
+                self.battery_saved = m.save_battery();
+                if let Some(saved) = glue::pref_get(&format!("switches.{}", name)) {
+                    let saved = saved.split(',').filter_map(|kv| kv.split_once('=').and_then(|(k, v)| Some((k.to_string(), v.parse().ok()?)))).collect();
+                    let saved = m.upgrade_switches(&saved);
+                    for (k, v) in &saved {
+                        let _ = m.set_switch(k, *v);
+                    }
+                    glue::pref_set(&format!("switches.{}", name), &saved.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join(","));
                     m.reset();
                 }
                 glue::mouse_unlock();
@@ -679,6 +719,7 @@ impl WebApp {
                 // keep running what was there before, if anything
                 if self.m.as_ref().is_some_and(|m| Some(m.info.name.clone()) != r.name()) {
                     self.flush_media();
+                    self.store_battery();
                     self.release_input();
                     self.m = None;
                 }
@@ -704,6 +745,22 @@ impl WebApp {
         } else {
             PadMode::Off
         })
+    }
+
+    /// Store what the machine's battery keeps in the browser, if it changed (as text
+    /// in the page's preferences, which are written at once: the page may be closed
+    /// at any moment).
+    fn store_battery(&mut self) {
+        self.battery_check = Instant::now();
+        let Some(m) = &mut self.m else { return };
+        if m.battery_items().is_empty() {
+            return;
+        }
+        let data = m.save_battery();
+        if data != self.battery_saved {
+            glue::pref_set(&format!("battery.{}", m.info.name), &to_hex(&data));
+            self.battery_saved = data;
+        }
     }
 
     fn save_switch(&self, name: &str, v: u32) {
@@ -1138,6 +1195,13 @@ impl WebApp {
                     }
                     self.save_switch(&name, v);
                 }
+            }
+            Action::ClearBattery => {
+                let Some(m) = &mut self.m else { return };
+                m.clear_battery();
+                m.reset();
+                self.store_battery();
+                self.notify(t("電池で保持する記憶を初期化しました", "Battery-backed memory cleared"));
             }
             Action::EditDip(name) => {
                 let v = self.m.as_ref().and_then(|m| m.switch_value(&name)).unwrap_or(0);
@@ -2549,29 +2613,11 @@ impl WebApp {
                     none_yet(ui, self.loading);
                     return;
                 };
-                let mut any_reset = false;
-                for sw in m.switches() {
-                    let cur = m.switch_value(&sw.name).unwrap_or(0);
-                    let mut label = ja_or(&sw.label_ja, &sw.label).to_string();
-                    if sw.reset {
-                        any_reset = true;
-                        label.push_str(" ※");
-                    }
-                    if sw.choices.is_empty() {
-                        if item(ui, "⚙", &format!("{} = {:#04X}…", label, cur)).clicked() {
-                            acts.push(Action::EditDip(sw.name.clone()));
-                            *nav = Some(None);
-                        }
-                    } else {
-                        let k = sw.choices.iter().position(|c| c.1 == cur);
-                        let now = k.map(|k| ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), &sw.choices[k].0).to_string()).unwrap_or_else(|| format!("{}", cur));
-                        if sub(ui, "⚙", &format!("{}: {}", label, now)).clicked() {
-                            *nav = Some(Some(Panel::Choice(sw.name.clone())));
-                        }
-                    }
+                if let Some(row) = emu_ui::switch_rows(ui, m, None, JA.load(Ordering::Relaxed)) {
+                    switch_row(row, None, nav, acts);
                 }
-                if any_reset {
-                    ui.small(t("※ 変更するとリセットされます", "※ changing resets the machine"));
+                if !m.battery_items().is_empty() && sub(ui, "🔋", t("電池で保持する記憶", "Battery-backed memory")).clicked() {
+                    *nav = Some(Some(Panel::Battery));
                 }
                 ui.separator();
                 let speed = match self.speed {
@@ -2596,7 +2642,31 @@ impl WebApp {
                     }
                 }
             }
-            Panel::Choice(name) => {
+            Panel::Battery => {
+                title(ui, t("電池で保持する記憶", "Battery-backed memory"));
+                let Some(m) = &self.m else { return };
+                for i in m.battery_items() {
+                    ui.label(format!("• {}", ja_or(&i.label_ja, &i.label)));
+                }
+                ui.small(t(
+                    "電源を切っても残る内容で、自動的に保存されます。初期化すると、電池を外したときと同じ状態から起動し直します (元には戻せません)",
+                    "Kept while the machine is off, and saved by itself. Clearing it starts the machine over as after its battery was taken out (this cannot be undone)",
+                ));
+                ui.separator();
+                if item(ui, "🗑", t("初期化してリセット", "Clear and reset")).clicked() {
+                    acts.push(Action::ClearBattery);
+                    *nav = Some(None);
+                }
+            }
+            Panel::Group(g) => {
+                let Some(m) = &self.m else { return };
+                let Some(page) = m.switch_groups().iter().find(|x| x.name == *g) else { return };
+                title(ui, ja_or(&page.label_ja, &page.label));
+                if let Some(row) = emu_ui::switch_rows(ui, m, Some(g), JA.load(Ordering::Relaxed)) {
+                    switch_row(row, Some(g), nav, acts);
+                }
+            }
+            Panel::Choice(name, _) => {
                 let Some(m) = &self.m else { return };
                 let Some(sw) = m.switches().iter().find(|x| x.name == *name) else { return };
                 let (label, reset) = (ja_or(&sw.label_ja, &sw.label).to_string(), sw.reset);
@@ -2611,7 +2681,7 @@ impl WebApp {
                 for (cl, cv) in choices {
                     if pick(ui, cur == cv, &cl).clicked() {
                         acts.push(Action::SetSwitch(name.clone(), cv));
-                        *nav = Some(Some(Panel::Settings));
+                        *nav = Some(p.parent());
                     }
                 }
                 if reset {
@@ -2774,6 +2844,9 @@ impl eframe::App for WebApp {
         self.mouse();
         self.step();
         self.autosave();
+        if self.battery_check.elapsed() >= Duration::from_secs(1) {
+            self.store_battery();
+        }
         self.frames += 1;
         if self.fps_t.elapsed() >= Duration::from_secs(1) {
             self.fps = self.frames as f32 / self.fps_t.elapsed().as_secs_f32();

@@ -11,7 +11,7 @@
 //! The 4990A adds the year (48-bit time register) and a serial command mode: four command
 //! bits are clocked in through DIN (in any mode) and executed by a strobe with C2-C0 = 7.
 //! Setting the time from the program keeps an offset to the clock above, so the set
-//! time keeps running.
+//! time keeps running; the battery keeps that offset.
 
 use emu_core::{BuildCtx, Ctx, Device, SigId, StateIo};
 
@@ -206,6 +206,13 @@ impl Device for Upd1990 {
     }
     fn debug_state(&self) -> String {
         format!("mode={} cmdreg={:X} shift={:013X} stb={} clk={}", self.mode, self.cmdreg, self.shift, self.stb, self.clk)
+    }
+
+    fn battery(&mut self, s: &mut StateIo) {
+        s.f(&mut self.adjust);
+    }
+    fn battery_label(&self) -> [&'static str; 2] {
+        ["Clock", "時計"]
     }
 
     fn state(&mut self, s: &mut StateIo) {

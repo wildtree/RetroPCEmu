@@ -54,6 +54,7 @@ pub struct MachineCfg {
     pub scheduler: SchedCfg,
     pub clock: BTreeMap<String, ClockCfg>,
     pub switch: Vec<SwitchCfg>,
+    pub switch_group: Vec<SwitchGroupCfg>,
     pub latch: Vec<LatchCfg>,
     pub signal: Vec<DerivedCfg>,
     pub region: Vec<RegionCfg>,
@@ -277,6 +278,37 @@ pub struct SwitchCfg {
     /// Takes effect only after a reset (read by the ROM at boot).
     #[serde(default)]
     pub reset: bool,
+    /// The switch of an earlier definition this one was part of, so that a setting
+    /// saved under the old name still counts.
+    #[serde(default)]
+    pub was: Option<SwitchWas>,
+}
+
+/// `[[switch]] was`: this switch's value is `(old value >> shift) & mask`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchWas {
+    pub switch: String,
+    #[serde(default)]
+    pub shift: u32,
+    #[serde(default = "one_bit")]
+    pub mask: u32,
+}
+
+fn one_bit() -> u32 {
+    1
+}
+
+/// A page of its own in the settings menu for the switches whose `group` is `name`
+/// (those of other groups are listed in the menu itself).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchGroupCfg {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub label_ja: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -325,6 +357,28 @@ pub struct RegionCfg {
     /// kanji ROM).
     #[serde(default)]
     pub fallback: Option<RegionFallback>,
+    /// Kept by a battery while the machine is off.
+    #[serde(default)]
+    pub battery: Option<BatteryCfg>,
+}
+
+/// `[[region]] battery`: which bytes are kept (by default all of them), and what the
+/// user interface calls them.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BatteryCfg {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub label_ja: String,
+    #[serde(default)]
+    pub start: i64,
+    /// Distance from one kept byte to the next.
+    #[serde(default = "d1")]
+    pub step: i64,
+    /// How many bytes (default: up to the end of the region).
+    #[serde(default)]
+    pub count: Option<i64>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -335,6 +389,9 @@ pub struct RegionFallback {
     pub offset: i64,
 }
 
+fn d1() -> i64 {
+    1
+}
 fn d16() -> u32 {
     16
 }

@@ -111,9 +111,11 @@ choices = [
 name = "ram"
 size = 0xA0000
 
+# (the memory switches 1-8, at A3FE2h + 4 * (n - 1), are kept by a battery)
 [[region]]
 name = "tvram"
 size = 0x4000
+battery = { label = "Memory switches", label_ja = "メモリスイッチ", start = 0x3FE2, step = 4, count = 8 }
 
 [[region]]
 name = "gvram"
@@ -144,6 +146,13 @@ rw = "ram"
 space = "main"
 range = [0xA0000, 0xA3FFF]
 rw = "tvram"
+
+# ... where the memory switches take writes only when 68h allows it (0Dh; 0Ch: no)
+[[map]]
+space = "main"
+range = [0xA3F00, 0xA3FFF]
+write = "@video"
+offset = 0x3F00
 
 [[map]]
 space = "main"
@@ -285,11 +294,42 @@ time_source = "host"
 inputs = { cmd = "cal & 7", stb = "cal[3]", clk = "cal[4]", din = "cal[5]" }
 outputs = { dout = "cal_dout" }
 
-# DIP switch 2 (read on 31h; 1 = off), as shipped: 2-3 on (80 columns), 2-4 on
-# (25 lines), 2-5 on (the memory switches are kept at reset)
+# DIP switch 2 (read on 31h; bit n = switch 2-(n+1), 1 = off)
 [[signal]]
 name = "dipsw2"
-expr = "0xE3"
+expr = "0xE3 | (text_columns << 2) | (text_lines << 3) | (memsw_init << 4)"
+
+[[switch_group]]
+name = "setup"
+label = "DIP switches (SW2)"
+label_ja = "ディップスイッチ (SW2)"
+
+[[switch]]
+name = "text_columns"       # 2-3
+label = "Characters per line"
+label_ja = "1行あたりの文字数"
+group = "setup"
+default = 0
+reset = true
+choices = [{ label = "80", label_ja = "80字", value = 0 }, { label = "40", label_ja = "40字", value = 1 }]
+
+[[switch]]
+name = "text_lines"         # 2-4
+label = "Lines per screen"
+label_ja = "1画面あたりの行数"
+group = "setup"
+default = 0
+reset = true
+choices = [{ label = "25", label_ja = "25行", value = 0 }, { label = "20", label_ja = "20行", value = 1 }]
+
+[[switch]]
+name = "memsw_init"         # 2-5
+label = "Memory switches"
+label_ja = "メモリスイッチ"
+group = "setup"
+default = 0
+reset = true
+choices = [{ label = "Kept at reset", label_ja = "保持する", value = 0 }, { label = "Defaults at reset", label_ja = "リセットで初期値に戻す", value = 1 }]
 
 # Port B (33h): bits 7-5 the RS-232C CI / CS / CD (1 = off), bit 3 a 24kHz
 # (400-line) monitor, bits 2-1 no parity errors, bit 0 the calendar's data.

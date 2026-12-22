@@ -46,22 +46,6 @@ choices = [
 ]
 
 [[switch]]
-name = "dsw1"
-label = "DSW1"
-label_ja = "ディップスイッチ1"
-group = "DIP"
-default = 0xFE
-reset = true
-
-[[switch]]
-name = "dsw2"
-label = "DSW2"
-label_ja = "ディップスイッチ2"
-group = "DIP"
-default = 0xFF
-reset = true
-
-[[switch]]
 name = "tape_fast"
 label = "Fast tape loading"
 label_ja = "テープ高速読み込み"
@@ -197,12 +181,12 @@ write = "port10"
 space = "main_io"
 port = 0x30
 write = "port30"
-read = "dsw1"
+read = "0xFE"     # nothing drives it: the PC-8001 has no DIP switches
 
 [[io]]
 space = "main_io"
 port = 0x31
-read = "dsw2"
+read = "0xFF"
 
 [[io]]
 space = "main_io"

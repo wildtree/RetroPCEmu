@@ -9,9 +9,11 @@
 //! * [`build`]   – machine construction from TOML
 //! * [`machine`] – the scheduler loop and host API
 //! * [`debug`]   – breakpoints, stepping and the CPU-agnostic debugger view
+//! * [`battery`] – memory a battery keeps while the machine is off
 //! * [`state`]   – machine state snapshots (save and restore)
 
 pub mod audio;
+pub mod battery;
 pub mod build;
 pub mod config;
 pub mod debug;
@@ -28,6 +30,7 @@ pub mod signal;
 pub mod state;
 pub mod time;
 
+pub use battery::BatteryItem;
 pub use build::{build, BuildCtx};
 pub use debug::{Bp, BpKind, CpuDebug, DebugCtl, Insn, InsnKind, Reg, Step, StepAction, StopReason};
 pub use device::{ClockId, Ctx, DevId, Device};

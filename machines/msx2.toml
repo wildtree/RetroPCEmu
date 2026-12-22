@@ -394,6 +394,8 @@ io = { space = "io", base = 0x7C }
 [[device]]
 name = "rtc"
 type = "rp5c01"
+battery_label = "Clock chip (time and SET settings)"
+battery_label_ja = "時計 IC (時刻と SET 命令の設定)"
 io = { space = "io", base = 0xB4 }
 
 [[device]]

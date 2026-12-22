@@ -145,6 +145,65 @@ pub fn sub(ui: &mut Ui, icon: &str, text: &str) -> Response {
     row(ui, icon, text, Mark::Sub)
 }
 
+/// What was chosen in [`switch_rows`].
+#[derive(Clone, PartialEq, Debug)]
+pub enum SwitchRow {
+    /// open the page of a group of switches
+    Group(String),
+    /// open the page with this switch's choices
+    Choice(String),
+    /// edit the bits of a switch without named choices
+    Bits(String),
+}
+
+fn text_of(ja: bool, label_ja: &str, label: &str) -> String {
+    if ja && !label_ja.is_empty() { label_ja } else { label }.to_string()
+}
+
+/// The machine's switches with their settings, a row each: those on the page of
+/// `group`, or (`None`) those of the settings menu itself, followed by a row for each
+/// group with a page.
+pub fn switch_rows(ui: &mut Ui, m: &emu_core::Machine, group: Option<&str>, ja: bool) -> Option<SwitchRow> {
+    let mut hit = None;
+    let mut any_reset = false;
+    for sw in m.switches() {
+        let page = m.switch_groups().iter().find(|g| g.name == sw.group);
+        if page.map(|g| g.name.as_str()) != group {
+            continue;
+        }
+        let cur = m.switch_value(&sw.name).unwrap_or(0);
+        let mut label = text_of(ja, &sw.label_ja, &sw.label);
+        if sw.reset {
+            any_reset = true;
+            label.push_str(" ※");
+        }
+        if sw.choices.is_empty() {
+            if item(ui, "⚙", &format!("{} = {:#04X}…", label, cur)).clicked() {
+                hit = Some(SwitchRow::Bits(sw.name.clone()));
+            }
+        } else {
+            let now = match sw.choices.iter().position(|c| c.1 == cur) {
+                Some(k) => text_of(ja, sw.choices_ja.get(k).map_or("", |s| s), &sw.choices[k].0),
+                None => cur.to_string(),
+            };
+            if sub(ui, "⚙", &format!("{}: {}", label, now)).clicked() {
+                hit = Some(SwitchRow::Choice(sw.name.clone()));
+            }
+        }
+    }
+    if group.is_none() {
+        for g in m.switch_groups() {
+            if sub(ui, "⚙", &text_of(ja, &g.label_ja, &g.label)).clicked() {
+                hit = Some(SwitchRow::Group(g.name.clone()));
+            }
+        }
+    }
+    if any_reset {
+        ui.small(if ja { "※ 変更するとリセットされます" } else { "※ changing resets the machine" });
+    }
+    hit
+}
+
 /// A panel row for a choice or an on/off setting, ✔ when it is the current one
 /// (or on).
 pub fn pick_icon(ui: &mut Ui, icon: &str, on: bool, text: &str) -> Response {

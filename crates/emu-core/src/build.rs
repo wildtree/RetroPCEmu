@@ -1,6 +1,7 @@
 //! Turns a machine definition (TOML) into a wired `Machine`.
 
 use crate::audio::StreamId;
+use crate::battery::{BatteryItem, BatteryRegion};
 use crate::config::*;
 use crate::device::Hotkey;
 use crate::device::*;
@@ -289,6 +290,20 @@ fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table,
         let mut sub = load_tree(fs, file, depth + 1)?;
         sub.remove("machine");
         sub.remove("scheduler");
+        // a signal connected to one the host defines is the host's: the module's own
+        // is only its default (connected to any other name, it is an output)
+        let defines = |name: &str| {
+            ["switch", "latch", "signal"].iter().any(|sec| {
+                let list = root.get(*sec).and_then(|v| v.as_array());
+                list.is_some_and(|a| a.iter().any(|e| e.get("name").and_then(|v| v.as_str()) == Some(name)))
+            })
+        };
+        if let Some(toml::Value::Array(a)) = sub.get_mut("signal") {
+            a.retain(|e| {
+                let host = e.get("name").and_then(|v| v.as_str()).and_then(|n| connect.get(n));
+                !host.is_some_and(|h| defines(h))
+            });
+        }
         let sub = namespace(sub, prefix, &connect);
         merge_tables(&mut root, sub);
     }
@@ -470,8 +485,10 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             default: s.default as u32,
             choices: s.choices.iter().map(|c| (c.label.clone(), c.value as u32)).collect(),
             choices_ja: s.choices.iter().map(|c| c.label_ja.clone()).collect(),
+            was: s.was.clone(),
         });
     }
+    w.switch_groups = cfg.switch_group.clone();
     for l in &cfg.latch {
         let id = w.signals.get_or_create(&l.name);
         w.signals.set_kind(id, SigKind::Latch);
@@ -492,6 +509,20 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             return Err(format!("region '{}': size must be a multiple of 256", r.name));
         }
         let id = w.mem.add_region(&r.name, size, r.fill as u8);
+        if let Some(b) = &r.battery {
+            let end = r.size;
+            if b.start < 0 || b.start >= end || b.step < 1 {
+                return Err(format!("region '{}': battery: bad start or step", r.name));
+            }
+            let room = (end - 1 - b.start) / b.step + 1;
+            let count = b.count.unwrap_or(room);
+            if count < 1 || count > room {
+                return Err(format!("region '{}': battery: {} bytes do not fit", r.name, count));
+            }
+            w.battery.push(BatteryRegion { region: id, start: b.start as u32, step: b.step as u32, count: count as u32 });
+            let label = if b.label.is_empty() { r.name.clone() } else { b.label.clone() };
+            w.battery_items.push(BatteryItem { name: r.name.clone(), label, label_ja: b.label_ja.clone() });
+        }
         let mut files: Vec<(String, i64, Option<String>)> = r.files.iter().map(|f| (f.file.clone(), f.offset, f.alt.clone())).collect();
         if let Some(f) = &r.file {
             files.insert(0, (f.clone(), 0, None));
@@ -592,9 +623,17 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             deferred_exprs: &mut deferred_exprs,
             streams: vec![],
         };
-        let dev = factory(&mut bc)?;
+        let mut dev = factory(&mut bc)?;
         if !bc.streams.is_empty() {
             sound_devs.push(i as DevId);
+        }
+        let mut kept = crate::state::StateIo::writer();
+        dev.battery(&mut kept);
+        if !kept.into_bytes().is_empty() {
+            let text = |key: &str, or: &str| t.get(key).and_then(|v| v.as_str()).unwrap_or(or).to_string();
+            let [en, ja] = dev.battery_label();
+            let label = text("battery_label", if en.is_empty() { &name } else { en });
+            w.battery_items.push(BatteryItem { name: name.clone(), label, label_ja: text("battery_label_ja", ja) });
         }
         // clock binding
         if let Some(cname) = t.get("clock").and_then(|v| v.as_str()) {

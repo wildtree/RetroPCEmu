@@ -8,10 +8,10 @@ use crate::host::{Frame, KeyCode};
 use crate::io::IoId;
 use crate::media::{MediaCmd, MediaInfo, MediaStatus};
 use crate::memory::SpaceId;
-use crate::signal::SigKind;
+use crate::signal::{SigId, SigKind};
 use crate::state::{StateHeader, StateIo, MAGIC, VERSION};
 use crate::time::Time;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub struct Machine {
     pub w: World,
@@ -20,6 +20,8 @@ pub struct Machine {
     pub info: MachineInfo,
     pub quantum: Time,
     sound_devs: Vec<DevId>,
+    /// The battery-backed memory of a machine never used (for `clear_battery`).
+    pub(crate) battery_factory: Vec<u8>,
 }
 
 pub struct MediaSlot {
@@ -39,9 +41,10 @@ impl Machine {
         quantum: Time,
         sound_devs: Vec<DevId>,
     ) -> Machine {
-        let mut m = Machine { w, devs, dev_ids, info, quantum, sound_devs };
+        let mut m = Machine { w, devs, dev_ids, info, quantum, sound_devs, battery_factory: vec![] };
         let cpus = m.w.cpus.iter().map(|s| crate::debug::CpuDbg { dev: s.dev, ..Default::default() }).collect();
         m.w.debug.cpus = cpus;
+        m.battery_factory = m.save_battery();
         m
     }
 
@@ -324,12 +327,50 @@ impl Machine {
 
     /// Change a switch at runtime (e.g. the CPU clock switch): takes effect immediately.
     pub fn set_switch(&mut self, name: &str, value: u32) -> Result<(), String> {
-        let sig = self.w.switches.iter().find(|s| s.name == name).map(|s| s.sig).ok_or_else(|| format!("no switch '{}'", name))?;
+        let sets: Vec<(SigId, u32)> = match self.w.switches.iter().find(|s| s.name == name) {
+            Some(s) => vec![(s.sig, value)],
+            None => self.switch_parts(name, value).map(|(s, v)| (s.sig, v)).collect(),
+        };
+        if sets.is_empty() {
+            return Err(format!("no switch '{}'", name));
+        }
         let devs = &self.devs[..];
         let mut ctx = Ctx::new(&mut self.w, devs);
-        ctx.set_signal(sig, value);
+        for (sig, v) in sets {
+            ctx.set_signal(sig, v);
+        }
         ctx.flush_pending();
         Ok(())
+    }
+
+    /// The switches that were part of `name` in an earlier definition, with what
+    /// `value` of the old one sets them to.
+    fn switch_parts<'a>(&'a self, name: &'a str, value: u32) -> impl Iterator<Item = (&'a SwitchInfo, u32)> {
+        self.w.switches.iter().filter_map(move |s| {
+            let was = s.was.as_ref().filter(|w| w.switch == name)?;
+            Some((s, value.checked_shr(was.shift).unwrap_or(0) & was.mask))
+        })
+    }
+
+    /// Saved switch settings in today's names: a switch that has been split into
+    /// several is replaced by them, but for those that have a setting already.
+    pub fn upgrade_switches(&self, saved: &BTreeMap<String, u32>) -> BTreeMap<String, u32> {
+        let mut out = saved.clone();
+        for (name, v) in saved {
+            if self.w.switches.iter().any(|s| s.name == *name) {
+                continue;
+            }
+            for (s, v) in self.switch_parts(name, *v) {
+                out.remove(name);
+                out.entry(s.name.clone()).or_insert(v);
+            }
+        }
+        out
+    }
+
+    /// Groups of switches with a page of their own in the settings menu.
+    pub fn switch_groups(&self) -> &[crate::config::SwitchGroupCfg] {
+        &self.w.switch_groups
     }
 
     pub fn media_slots(&self) -> Vec<MediaSlot> {

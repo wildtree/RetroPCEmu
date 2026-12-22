@@ -137,6 +137,8 @@ enum Action {
     SaveAs(String, PathBuf),
     Media(String, MediaCmd),
     SetSwitch(String, u32),
+    /// forget what the machine's battery keeps, and reset
+    ClearBattery,
     EditDip(String),
     Scale(Scale),
     Fullscreen,
@@ -327,12 +329,29 @@ enum Panel {
     Media,
     Slot(String),
     Settings,
-    Choice(String),
+    /// the switches of one group
+    Group(String),
+    /// a switch's choices, and the group whose page it was on
+    Choice(String, Option<String>),
     Speed,
     Gamepad,
     KeyInput,
+    /// what the machine's battery keeps, and clearing it
+    Battery,
     Display,
     Help,
+}
+
+/// Open what a row of the switch list leads to (`page`: the group it was on).
+fn switch_row(row: emu_ui::SwitchRow, page: Option<&String>, nav: &mut Option<Option<Panel>>, acts: &mut Vec<Action>) {
+    match row {
+        emu_ui::SwitchRow::Group(g) => *nav = Some(Some(Panel::Group(g))),
+        emu_ui::SwitchRow::Choice(s) => *nav = Some(Some(Panel::Choice(s, page.cloned()))),
+        emu_ui::SwitchRow::Bits(s) => {
+            acts.push(Action::EditDip(s));
+            *nav = Some(None);
+        }
+    }
 }
 
 impl Panel {
@@ -340,9 +359,18 @@ impl Panel {
         match self {
             Panel::Machines => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
-            Panel::Choice(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput => Some(Panel::Settings),
+            Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
+            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Battery => Some(Panel::Settings),
             _ => None,
         }
+    }
+    /// The toolbar button this page belongs to.
+    fn root(&self) -> Panel {
+        let mut p = self.clone();
+        while let Some(q) = p.parent() {
+            p = q;
+        }
+        p
     }
 }
 
@@ -407,6 +435,9 @@ pub struct Gui {
     /// its buttons cannot take the focus then)
     panel_drawn: Option<Panel>,
     confirm_quit: bool,
+    /// the battery-backed memory as it is in its file, and when it was last compared
+    battery_saved: Vec<u8>,
+    battery_check: Instant,
     message: Option<(String, Instant)>,
     actions: Vec<Action>,
     /// the debug window (registers, breakpoints, disassembly, memory, watches):
@@ -628,9 +659,10 @@ impl Gui {
                 "speed" => Some(Panel::Speed),
                 "gamepad" => Some(Panel::Gamepad),
                 "keys" => Some(Panel::KeyInput),
+                "battery" => Some(Panel::Battery),
                 "display" => Some(Panel::Display),
                 "help" => Some(Panel::Help),
-                v => v.strip_prefix("slot:").map(|s| Panel::Slot(s.into())).or_else(|| v.strip_prefix("switch:").map(|s| Panel::Choice(s.into()))),
+                v => v.strip_prefix("slot:").map(|s| Panel::Slot(s.into())).or_else(|| v.strip_prefix("group:").map(|s| Panel::Group(s.into()))).or_else(|| v.strip_prefix("switch:").map(|s| Panel::Choice(s.into(), None))),
             }),
             panel_x: 0.0,
             about: false,
@@ -646,6 +678,8 @@ impl Gui {
             tool_sel: 0,
             panel_drawn: None,
             confirm_quit: false,
+            battery_saved: vec![],
+            battery_check: Instant::now(),
             message: None,
             actions: vec![],
             // EMU_DEBUGGER=1: open the debug window at start (for a look at it
@@ -689,6 +723,7 @@ impl Gui {
             quit: false,
         };
         g.m.set_audio_rate(rate);
+        g.load_battery();
         g.apply_saved_switches();
         g.pad_mode = g.saved_pad_mode();
         for (slot, p) in initial_media {
@@ -863,10 +898,12 @@ impl Gui {
     }
 
     fn apply_saved_switches(&mut self) {
-        let saved = self.settings.machine(&self.machine_path).switches.clone();
-        if saved.is_empty() {
+        let entry = self.settings.machine(&self.machine_path);
+        if entry.switches.is_empty() {
             return;
         }
+        let saved = self.m.upgrade_switches(&entry.switches);
+        entry.switches = saved.clone();
         for (k, v) in saved {
             let _ = self.m.set_switch(&k, v);
         }
@@ -1001,6 +1038,7 @@ impl Gui {
                 for s in self.m.media_slots() {
                     self.write_back(&s.name);
                 }
+                self.store_battery();
                 self.release_pads();
                 let _ = self.soft_kbd.release_all();
                 if self.mouse_grab {
@@ -1011,6 +1049,7 @@ impl Gui {
                 self.media_paths.clear();
                 self.leds.clear();
                 self.m.set_audio_rate(self.audio_rate);
+                self.load_battery();
                 self.apply_saved_switches();
                 self.pad_mode = self.saved_pad_mode();
                 self.settings.last_machine = Some(self.machine_path.to_string_lossy().to_string());
@@ -1021,6 +1060,47 @@ impl Gui {
             }
             Err(e) => self.notify(load_error_text(&path, &e)),
         }
+    }
+
+    /// Give a machine just built what its battery kept (`<data>/<machine>/battery.dat`).
+    fn load_battery(&mut self) {
+        self.battery_saved.clear();
+        if self.m.battery_items().is_empty() {
+            return;
+        }
+        if let Some(p) = crate::paths::data_layout().map(|d| d.battery_file(&self.m.info.name)) {
+            if let Ok(data) = std::fs::read(&p) {
+                if let Err(e) = self.m.load_battery(&data) {
+                    // put aside, as the next change writes the file anew
+                    let _ = std::fs::rename(&p, p.with_extension("bad"));
+                    eprintln!("{}: {}", p.display(), e);
+                    self.notify(format!("{}: {}", p.display(), e));
+                }
+            }
+        }
+        self.battery_saved = self.m.save_battery();
+    }
+
+    /// Store what the machine's battery keeps, if it changed.
+    fn store_battery(&mut self) {
+        self.battery_check = Instant::now();
+        if self.m.battery_items().is_empty() {
+            return;
+        }
+        let data = self.m.save_battery();
+        if data == self.battery_saved {
+            return;
+        }
+        let Some(p) = crate::paths::data_layout().map(|d| d.battery_file(&self.m.info.name)) else { return };
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        // by way of another file, so that a crash cannot leave half of it
+        let tmp = p.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, &p)) {
+            self.notify(format!("{}: {}", p.display(), e));
+        }
+        self.battery_saved = data;
     }
 
     fn pick_file(&mut self, purpose: Purpose, title: &str, exts: Vec<String>, save: bool, default_name: String) {
@@ -1236,6 +1316,12 @@ impl Gui {
                     }
                 }
             }
+            Action::ClearBattery => {
+                self.m.clear_battery();
+                self.store_battery();
+                self.m.reset();
+                self.notify(t("電池で保持する記憶を初期化しました", "Battery-backed memory cleared"));
+            }
             Action::EditDip(name) => {
                 let v = self.m.switch_value(&name).unwrap_or(0);
                 self.dip = Some((name, v));
@@ -1338,6 +1424,7 @@ impl Gui {
         for s in self.m.media_slots() {
             self.write_back(&s.name);
         }
+        self.store_battery();
         if let Some(gl) = &self.gl {
             let sz = gl.window.inner_size();
             let sf = gl.window.scale_factor();
@@ -1407,6 +1494,9 @@ impl Gui {
             }
         }
         self.supervise_audio();
+        if self.battery_check.elapsed() >= Duration::from_secs(1) {
+            self.store_battery();
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(Duration::from_millis(100));
         self.last = now;
@@ -1563,7 +1653,7 @@ impl Gui {
                 .into_iter()
                 .enumerate()
                 {
-                    let on = self.panel.as_ref().is_some_and(|p| *p == panel || p.parent().as_ref() == Some(&panel));
+                    let on = self.panel.as_ref().is_some_and(|p| p.root() == panel);
                     let r = tool_button(ui, w, icon, label, size, on, tsel == Some(i));
                     if r.clicked() {
                         toggle = Some((panel, r.rect.left()));
@@ -1602,7 +1692,7 @@ impl Gui {
             rects.push(b.response.rect);
         }
         if let Some((p, x)) = toggle {
-            let same = self.panel.as_ref().is_some_and(|cur| *cur == p || cur.parent().as_ref() == Some(&p));
+            let same = self.panel.as_ref().is_some_and(|cur| cur.root() == p);
             self.panel = if same { None } else { Some(p) };
             self.panel_x = x;
         }
@@ -2107,29 +2197,11 @@ impl Gui {
             }
             Panel::Settings => {
                 title(ui, t("マシン設定", "Machine settings"));
-                let mut any_reset = false;
-                for sw in self.m.switches() {
-                    let cur = self.m.switch_value(&sw.name).unwrap_or(0);
-                    let mut label = ja_or(&sw.label_ja, &sw.label).to_string();
-                    if sw.reset {
-                        any_reset = true;
-                        label.push_str(" ※");
-                    }
-                    if sw.choices.is_empty() {
-                        if item(ui, "⚙", &format!("{} = {:#04X}…", label, cur)).clicked() {
-                            acts.push(Action::EditDip(sw.name.clone()));
-                            *nav = Some(None);
-                        }
-                    } else {
-                        let k = sw.choices.iter().position(|c| c.1 == cur);
-                        let now = k.map(|k| ja_or(sw.choices_ja.get(k).map(|s| s.as_str()).unwrap_or(""), &sw.choices[k].0).to_string()).unwrap_or_else(|| format!("{}", cur));
-                        if sub(ui, "⚙", &format!("{}: {}", label, now)).clicked() {
-                            *nav = Some(Some(Panel::Choice(sw.name.clone())));
-                        }
-                    }
+                if let Some(row) = emu_ui::switch_rows(ui, &self.m, None, JA.load(Ordering::Relaxed)) {
+                    switch_row(row, None, nav, acts);
                 }
-                if any_reset {
-                    ui.small(t("※ 変更するとリセットされます", "※ changing resets the machine"));
+                if !self.m.battery_items().is_empty() && sub(ui, "🔋", t("電池で保持する記憶", "Battery-backed memory")).clicked() {
+                    *nav = Some(Some(Panel::Battery));
                 }
                 ui.separator();
                 let speed = match self.speed {
@@ -2155,7 +2227,29 @@ impl Gui {
                     }
                 }
             }
-            Panel::Choice(name) => {
+            Panel::Battery => {
+                title(ui, t("電池で保持する記憶", "Battery-backed memory"));
+                for i in self.m.battery_items() {
+                    ui.label(format!("• {}", ja_or(&i.label_ja, &i.label)));
+                }
+                ui.small(t(
+                    "電源を切っても残る内容で、自動的に保存されます。初期化すると、電池を外したときと同じ状態から起動し直します (元には戻せません)",
+                    "Kept while the machine is off, and saved by itself. Clearing it starts the machine over as after its battery was taken out (this cannot be undone)",
+                ));
+                ui.separator();
+                if item(ui, "🗑", t("初期化してリセット", "Clear and reset")).clicked() {
+                    acts.push(Action::ClearBattery);
+                    *nav = Some(None);
+                }
+            }
+            Panel::Group(g) => {
+                let Some(page) = self.m.switch_groups().iter().find(|x| x.name == *g) else { return };
+                title(ui, ja_or(&page.label_ja, &page.label));
+                if let Some(row) = emu_ui::switch_rows(ui, &self.m, Some(g), JA.load(Ordering::Relaxed)) {
+                    switch_row(row, Some(g), nav, acts);
+                }
+            }
+            Panel::Choice(name, _) => {
                 let Some(sw) = self.m.switches().iter().find(|x| x.name == *name) else { return };
                 let (label, reset) = (ja_or(&sw.label_ja, &sw.label).to_string(), sw.reset);
                 let choices: Vec<(String, u32)> = sw
@@ -2169,7 +2263,7 @@ impl Gui {
                 for (cl, cv) in choices {
                     if pick(ui, cur == cv, &cl).clicked() {
                         acts.push(Action::SetSwitch(name.clone(), cv));
-                        *nav = Some(Some(Panel::Settings));
+                        *nav = Some(p.parent());
                     }
                 }
                 if reset {
@@ -2718,11 +2812,90 @@ mod panel_tests {
         tap(&mut g, &ctx, "Settings");
         assert_eq!(g.panel, Some(Panel::Settings));
         tap(&mut g, &ctx, "CPU clock:");
-        assert!(matches!(g.panel, Some(Panel::Choice(_))), "switch choices did not open: {:?}", g.panel);
+        assert!(matches!(g.panel, Some(Panel::Choice(..))), "switch choices did not open: {:?}", g.panel);
         tap(&mut g, &ctx, "System");
         assert_eq!(g.panel, Some(Panel::System));
         tap(&mut g, &ctx, "Machine");
         assert_eq!(g.panel, Some(Panel::Machines));
+    }
+
+    #[test]
+    fn a_group_of_switches_has_its_page() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        g.panel = Some(Panel::Settings);
+        frame(&mut g, &ctx, vec![]);
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(!visible(&out, "Lines per screen"), "listed on its page alone");
+        // further down than this small window shows
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -200.0), modifiers: Default::default() };
+        frame(&mut g, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 300.0)), wheel]);
+        for _ in 0..60 {
+            frame(&mut g, &ctx, vec![]);
+        }
+        tap(&mut g, &ctx, "Start-up settings");
+        let page = Some(Panel::Group("setup".into()));
+        assert_eq!(g.panel, page);
+        tap(&mut g, &ctx, "Lines per screen");
+        assert_eq!(g.panel, Some(Panel::Choice("text_lines".into(), Some("setup".into()))));
+        assert_eq!(g.panel.as_ref().unwrap().root(), Panel::Settings);
+        tap(&mut g, &ctx, "25");
+        assert_eq!(g.panel, page, "back to the page it was on");
+        for a in std::mem::take(&mut g.actions) {
+            g.do_action(a);
+        }
+        assert_eq!(g.m.switch_value("text_lines"), Some(0));
+        tap(&mut g, &ctx, "Back");
+        assert_eq!(g.panel, Some(Panel::Settings));
+
+        // settings saved while they were two DIP switch numbers
+        let path = clean_path(g.machine_path.canonicalize().unwrap());
+        g.settings.machine(&path).switches = [("dipsw2".to_string(), 0x38)].into();
+        g.load_machine(path.clone());
+        assert_eq!((g.m.switch_value("rs_parity"), g.m.switch_value("rs_duplex")), (Some(0), Some(1)));
+        let saved = &g.settings.machine(&path).switches;
+        assert!(saved.contains_key("rs_parity") && !saved.contains_key("dipsw2"));
+    }
+
+    #[test]
+    fn battery_memory_survives_a_change_of_machine_until_cleared() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        let fm7 = PathBuf::from("builtin:fm7_compat.toml");
+        // the clock chip's RAM: block 2, register 5
+        let ram = |g: &mut Gui, v: Option<u8>| {
+            for (port, v) in [(0xFD60, 0x0D), (0xFD61, 0x0A), (0xFD60, 5)].into_iter().chain(v.map(|v| (0xFD61, v))) {
+                g.m.io_write("main_io", port, v);
+            }
+            g.m.io_read("main_io", 0xFD61).unwrap() & 15
+        };
+        g.load_machine(fm7.clone());
+        let file = crate::paths::data_layout().unwrap().battery_file(&g.m.info.name);
+        ram(&mut g, Some(9));
+        assert!(!file.exists());
+        g.load_machine(PathBuf::from("builtin:pc9801vm2_compat.toml"));
+        assert!(file.is_file(), "stored on the way out");
+        g.load_machine(fm7.clone());
+        assert_eq!(ram(&mut g, None), 9);
+
+        g.panel = Some(Panel::Settings);
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "Battery-backed memory");
+        assert_eq!(g.panel, Some(Panel::Battery));
+        tap(&mut g, &ctx, "Clear and reset");
+        for a in std::mem::take(&mut g.actions) {
+            g.do_action(a);
+        }
+        assert_eq!(ram(&mut g, None), 0);
+        g.load_machine(fm7);
+        assert_eq!(ram(&mut g, None), 0, "cleared in the file too");
+
+        // a file that cannot be read is put aside, not written over
+        std::fs::write(&file, b"rubbish").unwrap();
+        g.load_battery();
+        assert_eq!(std::fs::read(file.with_extension("bad")).unwrap(), b"rubbish");
+        let _ = std::fs::remove_file(file.with_extension("bad"));
     }
 
     /// A ROM slot's page opens and ejects: a blank disk, the write protect tab and

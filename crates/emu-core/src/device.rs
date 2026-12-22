@@ -74,6 +74,15 @@ pub trait Device {
     /// Sound devices: generate samples up to `until`.
     fn sound_update(&mut self, _until: Time, _ctx: &mut Ctx) {}
 
+    /// What the device keeps on a battery while the machine is off (a clock chip's
+    /// RAM, the time it was set to): name the fields as in [`state`](Self::state).
+    fn battery(&mut self, _s: &mut crate::state::StateIo) {}
+    /// What the user interface calls that, in English and Japanese, where the
+    /// `[[device]]` has no `battery_label` / `battery_label_ja`.
+    fn battery_label(&self) -> [&'static str; 2] {
+        ["", ""]
+    }
+
     /// Host keyboard event. Return true if consumed.
     fn key_event(&mut self, _key: KeyCode, _down: bool, _ctx: &mut Ctx) -> bool {
         false
@@ -198,6 +207,8 @@ pub struct SwitchInfo {
     pub default: u32,
     pub choices: Vec<(String, u32)>,
     pub choices_ja: Vec<String>,
+    /// The switch of an earlier definition this one was part of (`was`).
+    pub was: Option<crate::config::SwitchWas>,
 }
 
 /// Host-side shortcut declared by the machine definition.
@@ -230,6 +241,7 @@ pub struct World {
     pub audio: Audio,
     pub screens: Vec<Frame>,
     pub switches: Vec<SwitchInfo>,
+    pub switch_groups: Vec<crate::config::SwitchGroupCfg>,
     pub hotkeys: Vec<Hotkey>,
     /// Some keyboard can type host characters (see `Device::char_event`).
     pub char_input: bool,
@@ -252,6 +264,9 @@ pub struct World {
     /// The `[[device]] type` of each device, in the same order as `dev_names`.
     pub dev_types: Vec<String>,
     pub trace_io: bool,
+    /// Memory kept by a battery, and everything so kept (devices too) by name.
+    pub battery: Vec<crate::battery::BatteryRegion>,
+    pub battery_items: Vec<crate::battery::BatteryItem>,
     /// Breakpoints and stepping. Costs nothing while `debug.active` is false.
     pub debug: crate::debug::DebugCtl,
 }

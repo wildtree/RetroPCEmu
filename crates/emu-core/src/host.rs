@@ -26,6 +26,7 @@ pub trait FileSystem {
 ///                      /DISK   floppy images
 ///                      /TAPE   cassette images
 ///                      /SLOT   cartridges and other media
+///                      /battery.dat   what the machine's battery keeps (SRAM, clock)
 /// ```
 ///
 /// The frontend picks `root` for its platform (e.g. `~/.local/share/emu`).
@@ -69,6 +70,11 @@ impl DataLayout {
     /// Where state snapshots of a machine are kept.
     pub fn state_dir(&self, machine: &str) -> PathBuf {
         self.machine_dir(machine).join("STATE")
+    }
+
+    /// The machine's battery-backed memory ([`Machine::save_battery`](crate::Machine::save_battery)).
+    pub fn battery_file(&self, machine: &str) -> PathBuf {
+        self.machine_dir(machine).join("battery.dat")
     }
 
     /// Create the machine's directory tree (ignored when it cannot be created).

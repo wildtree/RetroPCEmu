@@ -1,0 +1,182 @@
+# The start-up settings of a PC-8801, shared by its models: DIP switches SW1 / SW2 up to
+# the FR / MR, the setup menu (PC key + reset) from the FH on, whose names are used here.
+#
+# Every value is the bit software reads (0 = the DIP switch is on):
+#   port 30h  bit 1 boot_mode, 2 text_columns, 3 text_lines, 4 s_param, 5 del_code
+#   port 31h  bit 0 rs_parity, 1 rs_parity_odd, 2 rs_data_bits, 3 rs_stop_bits,
+#             4 x_param, 5 rs_duplex
+#   port 40h  bit 3 boot_from
+#   port 6Fh  rs_baud (FH on; a jumper before)
+# (http://www.maroon.dti.ne.jp/youkan/pc88/iomap.html,
+#  https://www.kiwi-us.com/~ohta/pc88/dipsw.htm). fdd_if = 0 takes the built-in disk
+# unit off the bus: connect it as the disk unit's `attached`.
+#
+# Defaults as shipped, but for 20 lines (the FH's). Use it with
+#   include = ["parts/pc88_setup.toml"]
+# Not here, as what they do to the hardware is not known: the expansion slot type and
+# CMD SING. The serial port is not emulated: its settings are only read back.
+
+[[switch_group]]
+name = "setup"
+label = "Start-up settings"
+label_ja = "初期設定"
+
+[[switch_group]]
+name = "rs232c"
+label = "RS-232C settings"
+label_ja = "RS-232C 設定"
+
+[[switch]]
+name = "boot_mode"
+label = "Start-up mode"
+label_ja = "立ち上げモード"
+group = "setup"
+default = 1
+reset = true
+was = { switch = "dipsw1", shift = 1 }
+choices = [{ label = "Terminal", label_ja = "ターミナル", value = 0 }, { label = "BASIC", value = 1 }]
+
+[[switch]]
+name = "text_columns"
+label = "Characters per line"
+label_ja = "1行あたりの文字数"
+group = "setup"
+default = 0
+reset = true
+was = { switch = "dipsw1", shift = 2 }
+choices = [{ label = "80", label_ja = "80字", value = 0 }, { label = "40", label_ja = "40字", value = 1 }]
+
+[[switch]]
+name = "text_lines"
+label = "Lines per screen"
+label_ja = "1画面あたりの行数"
+group = "setup"
+default = 1
+reset = true
+was = { switch = "dipsw1", shift = 3 }
+choices = [{ label = "25", label_ja = "25行", value = 0 }, { label = "20", label_ja = "20行", value = 1 }]
+
+[[switch]]
+name = "boot_from"
+label = "Start the system from"
+label_ja = "システムの立ち上げ"
+group = "setup"
+default = 0
+reset = true
+choices = [{ label = "Disk", label_ja = "ディスク", value = 0 }, { label = "ROM", value = 1 }]
+
+[[switch]]
+name = "fdd_if"
+label = "Built-in FDD interface"
+label_ja = "内蔵FDD I/F"
+group = "setup"
+default = 1
+reset = true
+choices = [{ label = "Disabled", label_ja = "禁止", value = 0 }, { label = "Enabled", label_ja = "使用", value = 1 }]
+
+[[switch]]
+name = "mem_wait"
+label = "Memory wait"
+label_ja = "メモリウェイト"
+group = "setup"
+default = 0
+choices = [{ label = "Off", label_ja = "なし", value = 0 }, { label = "On", label_ja = "あり", value = 1 }]
+
+[[switch]]
+name = "rs_baud"
+label = "Speed (baud)"
+label_ja = "通信速度 (ボー)"
+group = "rs232c"
+default = 7
+reset = true
+choices = [
+  { label = "75", value = 0 },
+  { label = "150", value = 1 },
+  { label = "300", value = 2 },
+  { label = "600", value = 3 },
+  { label = "1200", value = 4 },
+  { label = "2400", value = 5 },
+  { label = "4800", value = 6 },
+  { label = "9600", value = 7 },
+  { label = "19200", value = 8 },
+]
+
+[[switch]]
+name = "rs_duplex"
+label = "Duplex"
+label_ja = "通信方式"
+group = "rs232c"
+default = 1
+reset = true
+was = { switch = "dipsw2", shift = 5 }
+choices = [{ label = "Half", label_ja = "半二重", value = 0 }, { label = "Full", label_ja = "全二重", value = 1 }]
+
+[[switch]]
+name = "x_param"
+label = "X parameter"
+label_ja = "Xパラメータ"
+group = "rs232c"
+default = 1
+reset = true
+was = { switch = "dipsw2", shift = 4 }
+choices = [{ label = "On", label_ja = "有効", value = 0 }, { label = "Off", label_ja = "無効", value = 1 }]
+
+[[switch]]
+name = "rs_stop_bits"
+label = "Stop bits"
+label_ja = "ストップビット長"
+group = "rs232c"
+default = 1
+reset = true
+was = { switch = "dipsw2", shift = 3 }
+choices = [{ label = "2", label_ja = "2ビット", value = 0 }, { label = "1", label_ja = "1ビット", value = 1 }]
+
+[[switch]]
+name = "rs_data_bits"
+label = "Data bits"
+label_ja = "データビット長"
+group = "rs232c"
+default = 0
+reset = true
+was = { switch = "dipsw2", shift = 2 }
+choices = [{ label = "8", label_ja = "8ビット", value = 0 }, { label = "7", label_ja = "7ビット", value = 1 }]
+
+[[switch]]
+name = "s_param"
+label = "S parameter"
+label_ja = "Sパラメータ"
+group = "rs232c"
+default = 1
+reset = true
+was = { switch = "dipsw1", shift = 4 }
+choices = [{ label = "On", label_ja = "有効", value = 0 }, { label = "Off", label_ja = "無効", value = 1 }]
+
+[[switch]]
+name = "del_code"
+label = "DEL code"
+label_ja = "DELコード"
+group = "rs232c"
+default = 0
+reset = true
+was = { switch = "dipsw1", shift = 5 }
+choices = [{ label = "Processed", label_ja = "有効 (処理する)", value = 0 }, { label = "Ignored", label_ja = "無効 (無視する)", value = 1 }]
+
+[[switch]]
+name = "rs_parity"
+label = "Parity check"
+label_ja = "パリティチェック"
+group = "rs232c"
+default = 1
+reset = true
+was = { switch = "dipsw2", shift = 0 }
+choices = [{ label = "On", label_ja = "有り", value = 0 }, { label = "Off", label_ja = "無し", value = 1 }]
+
+[[switch]]
+name = "rs_parity_odd"
+label = "Parity"
+label_ja = "パリティ"
+group = "rs232c"
+default = 0
+reset = true
+was = { switch = "dipsw2", shift = 1 }
+choices = [{ label = "Even", label_ja = "偶数", value = 0 }, { label = "Odd", label_ja = "奇数", value = 1 }]

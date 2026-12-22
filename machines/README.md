@@ -121,6 +121,8 @@ connect = { host_io = "main_io" }     # モジュール内の名前 → 外側�
 モジュールの内容は本体の後に読み込まれるので、モジュールの `[[map]]` は本体の規則より
 優先されます (拡張ボードが本体のメモリに重なる、という向き)。
 `connect` で本体のスイッチやアドレス空間を渡すこともできます (例: `parts/pcg.toml` の `model`)。
+モジュール自身の `[[signal]]` を、本体が定義している名前につなぐと、本体のものが使われます。つながなければ
+モジュールの式が既定値です (例: `parts/pc80s31.toml` の `attached`)。
 
 ### `include`
 ```toml
@@ -145,7 +147,19 @@ choices = [{ label = "4MHz", value = 0 }, { label = "8MHz", value = 1 }]
 ```toml
 label_ja = "BASICモード"     # 日本語表示用 (choices の各要素にも label_ja を書ける)
 reset = true                  # ROM が起動時にしか読まない設定: 変更するとリセットする
+group = "setup"               # 分類。下の [[switch_group]] があれば、そのページに入る
+was = { switch = "dipsw1", shift = 3 }   # 以前の定義でのスイッチ: 値は (dipsw1 >> 3) & mask (既定 1)
 ```
+`was` を書くと、以前の名前で保存された設定や `--set dipsw1=…` が、分けた後のスイッチに引き継がれます。
+
+設定メニューで、同じ `group` のスイッチを 1 つのページにまとめるには:
+```toml
+[[switch_group]]
+name = "setup"
+label = "Start-up settings"
+label_ja = "初期設定"
+```
+PC-8801 の初期設定と RS-232C 設定は `parts/pc88_setup.toml` にあり、ほかの PC-8801 の定義からも `include` で使えます。
 
 ### `[[gamepad]]` — ゲームパッドをキーボードとして使う割り当て
 ```toml
@@ -211,6 +225,21 @@ fallback = { region = "kanji1", offset = 0x1000 }
 files = [{ file = "CGROM60.66", offset = 0 }, { file = "CGROM66.66", offset = 0x2000, alt = "CGROM60.66" }]
 ```
 `fallback` もないときに `optional = true` なら、`fill` の値のまま進みます。
+
+電池で保持する RAM には `battery` を書きます。終了しても内容が残り、「設定 → 電池で保持する記憶」で初期化すると `fill` に戻ります。
+`label` / `label_ja` は画面での呼び名です。一部だけなら `start` (先頭)、`step` (間隔、既定 1)、`count` (バイト数、既定は末尾まで) で選びます。
+```toml
+[[region]]
+name = "sram"
+size = 0x4000
+battery = { label = "SRAM", label_ja = "SRAM" }
+
+[[region]]
+name = "tvram"     # PC-9801: メモリスイッチ 1〜8 だけが残る
+size = 0x4000
+battery = { label = "Memory switches", label_ja = "メモリスイッチ", start = 0x3FE2, step = 4, count = 8 }
+```
+時計 IC (`rp5c01`・`upd1990`・`x1_sub`) は書かなくても残ります。呼び名は `[[device]]` の `battery_label` / `battery_label_ja` で変えられます。
 
 ROM ファイルは、データ置き場の `<機種名>/ROM`、定義の `rom_dir`、内蔵のもの (`machines/` の下の
 `*.rom` と、`*.asm` をビルド時にアセンブルしたもの。`roms/x/y.asm` は `roms/x/y.rom` として見える) の

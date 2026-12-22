@@ -31,7 +31,8 @@ name = "tvram"
 size = 0x80000
 
 [[region]]
-name = "sram"
+name = "sram"          # kept by a battery: the SWITCH settings
+battery = { label = "SRAM (SWITCH settings)", label_ja = "SRAM (SWITCH の設定)" }
 size = 0x4000
 
 [[region]]

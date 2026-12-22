@@ -8,6 +8,7 @@
 #   file = "parts/pc80s31.toml"
 #   prefix = "disk"
 #   connect = { host_io = "main_io" }
+# (and attached = "<signal>" where the unit can be taken off the bus, 0 = off)
 #
 # Inside the host every name below appears as "disk.<name>" (e.g. device "disk.fdc",
 # media slots fdd0/fdd1). Only `host_io` is connected to the outside.
@@ -50,7 +51,13 @@ expr = "((unit_pc >> 4) & 0x0F) | ((unit_pc << 4) & 0xF0)"
 
 [[signal]]
 name = "to_unit_pc"
-expr = "((host_pc >> 4) & 0x0F) | ((host_pc << 4) & 0xF0)"
+expr = "attached ? ((host_pc >> 4) & 0x0F) | ((host_pc << 4) & 0xF0) : 0"
+
+[[signal]]
+name = "attached"           # unless the host connects a signal of its own
+expr = "1"
+# Off, nothing answers and the host reads 0: N88-BASIC then gives up after its
+# time-outs and counts no drives (FFh would be four of them)
 
 [[device]]
 name = "cpu"
@@ -65,7 +72,7 @@ inputs = { int = "fdc_int" }
 name = "host_ppi"          # sits in the host's I/O space
 type = "i8255"
 io = { space = "host_io", base = 0xFC }
-inputs = { pa = "unit_pb", pb = "unit_pa", pc = "to_host_pc" }
+inputs = { pa = "attached ? unit_pb : 0", pb = "attached ? unit_pa : 0", pc = "attached ? to_host_pc : 0" }
 outputs = { pa = "host_pa", pb = "host_pb", pc = "host_pc" }
 
 [[device]]

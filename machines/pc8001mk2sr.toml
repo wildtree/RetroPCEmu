@@ -60,20 +60,12 @@ choices = [
 ]
 
 [[switch]]
-name = "dsw1"
-label = "DSW1 (bits 1-7)"
-label_ja = "ディップスイッチ1"
-group = "DIP"
-default = 0xFE
-reset = true
-
-[[switch]]
-name = "dsw2"
-label = "DSW2"
-label_ja = "ディップスイッチ2"
-group = "DIP"
-default = 0xFF
-reset = true
+name = "mem_wait"
+label = "Memory wait"
+label_ja = "メモリウェイト"
+group = "DIP"               # SW1-3; the BASIC mode is SW1-1 and 1-2
+default = 1
+choices = [{ label = "Off", label_ja = "なし", value = 0 }, { label = "On", label_ja = "あり", value = 1 }]
 
 [[switch]]
 name = "tape_fast"
@@ -322,7 +314,7 @@ name = "main_io"
 space = "main"
 range = [0x0000, 0xFFFF]
 read = "ram"
-wait = 1
+wait = "mem_wait"
 
 [[map]]
 space = "main"
@@ -334,7 +326,7 @@ space = "main"
 range = [0x0000, 0x5FFF]
 read = "rom"
 when = "!port31[1]"
-wait = 1
+wait = "mem_wait"
 
 [[map]]
 space = "main"
@@ -342,7 +334,7 @@ range = [0x6000, 0x7FFF]
 read = "rom"
 offset = 0x6000
 when = "!port31[1] && port31[0]"
-wait = 1
+wait = "mem_wait"
 comment = "N80-BASIC part of the ROM"
 
 # N-BASIC mode (port 31h bit 0 = 0): 6000h-7FFFh is RAM, as on the mkII
@@ -352,7 +344,7 @@ space = "main"
 range = [0x0000, 0x7FFF]
 read = "srrom"
 when = "!port31[1] && port33[7]"
-wait = 1
+wait = "mem_wait"
 comment = "N80SR-BASIC (port 33h bit 7)"
 
 [[map]]
@@ -361,7 +353,7 @@ range = [0x6000, 0x7FFF]
 read = "srrom"
 offset = 0x8000
 when = "!port31[1] && port33[7] && !port71[0]"
-wait = 1
+wait = "mem_wait"
 comment = "N80SR-BASIC 4th bank (port 71h bit 0 = 0)"
 
 [[map]]
@@ -369,7 +361,7 @@ space = "main"
 range = [0x0000, 0x7FFF]
 read = "ram"
 when = "portE2[0]"
-wait = 1
+wait = "mem_wait"
 comment = "expansion RAM read (port E2h bit 0)"
 
 [[map]]
@@ -378,7 +370,7 @@ range = [0x8000, 0xBFFF]
 read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port33[6] && gvsel != 3"
-wait = 1
+wait = "mem_wait"
 comment = "GVRAM plane (5Ch-5Eh)"
 
 [[map]]
@@ -393,7 +385,7 @@ space = "main"
 range = [0x8000, 0xBFFF]
 read = "@alu"
 when = "port33[6] && port35[7]"
-wait = 1
+wait = "mem_wait"
 comment = "GVRAM through the ALU (port 33h bit 6 GVAM, port 35h bit 7 GAM)"
 
 [[map]]
@@ -414,13 +406,13 @@ write = "port10"
 space = "main_io"
 port = 0x30
 write = "port30"
-read = "(dsw1 & 0xFC) | (basic_mode != 0 ? 1 : 0) | (v2 ? 0 : 2)"
+read = "0xFC | (basic_mode != 0 ? 1 : 0) | (v2 ? 0 : 2)"
 
 [[io]]
 space = "main_io"
 port = 0x31
 write = "port31"
-read = "(dsw2 & 0x7F) | (v2 ? 0 : 0x80)"
+read = "0x7F | (v2 ? 0 : 0x80)"
 
 [[io]]
 space = "main_io"
