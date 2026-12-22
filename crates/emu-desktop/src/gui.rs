@@ -159,6 +159,8 @@ enum Action {
     /// (NewHardDisk) in place of what is in the slot, named in the machine's
     /// TAPE / DISK / HDD folder
     NewMedia(String, MediaCmd),
+    /// attach the slot's hard disk at every start, or no longer
+    Attach(String, bool),
     /// show or hide the debug window (which switches the debugger on and off)
     Debugger(bool),
     SaveStateDialog,
@@ -589,6 +591,11 @@ fn clean_path(p: PathBuf) -> PathBuf {
     }
 }
 
+/// The path from the root: it holds wherever the emulator is started from.
+fn full_path(p: &Path) -> PathBuf {
+    clean_path(std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
 fn ja_or<'a>(ja: &'a str, en: &'a str) -> &'a str {
     if JA.load(Ordering::Relaxed) && !ja.is_empty() { ja } else { en }
 }
@@ -726,9 +733,10 @@ impl Gui {
         g.load_battery();
         g.apply_saved_switches();
         g.pad_mode = g.saved_pad_mode();
-        for (slot, p) in initial_media {
-            g.insert(&slot, &p);
+        for (slot, p) in &initial_media {
+            g.insert(slot, p);
         }
+        g.attach_kept(&initial_media);
         g
     }
 
@@ -910,7 +918,66 @@ impl Gui {
         self.m.reset();
     }
 
-    fn insert(&mut self, slot: &str, path: &Path) {
+    /// Is the slot's hard disk attached at every start? With the slot empty: is
+    /// there one that should be (its file could not be read)?
+    fn attached(&self, slot: &str) -> bool {
+        let Some(kept) = self.attached_path(slot) else { return false };
+        match self.media_paths.get(slot) {
+            Some(p) => full_path(p) == kept,
+            None => !self.m.media_status(slot).is_some_and(|s| s.loaded),
+        }
+    }
+
+    fn attached_path(&self, slot: &str) -> Option<PathBuf> {
+        let m = self.settings.machines.get(&self.machine_path.to_string_lossy().to_string())?;
+        m.attached.get(slot).map(PathBuf::from)
+    }
+
+    /// Attach the slot's hard disk at every start from now on, or no longer (it
+    /// stays in the slot either way).
+    fn set_attached(&mut self, slot: &str, on: bool) {
+        if on {
+            let Some(p) = self.media_paths.get(slot).cloned() else {
+                self.notify(t("先に「別名で保存」で保存してください", "Use Save As first"));
+                return;
+            };
+            // a new disk is in no file until something is written to it
+            if !p.exists() && !self.write_back(slot) {
+                return;
+            }
+            let file = full_path(&p).to_string_lossy().to_string();
+            self.settings.machine(&self.machine_path).attached.insert(slot.to_string(), file);
+        } else {
+            self.settings.machine(&self.machine_path).attached.remove(slot);
+        }
+        self.settings.save();
+    }
+
+    /// Put in the hard disks that stay attached, before the machine starts; not in the
+    /// slots of `given`, the images of the command line. One that cannot be read stays
+    /// in the settings: its drive may only be missing today.
+    fn attach_kept(&mut self, given: &[(String, PathBuf)]) {
+        let kept = self.settings.machine(&self.machine_path).attached.clone();
+        for s in self.m.media_slots() {
+            let Some(file) = kept.get(&s.name) else { continue };
+            if !given.iter().any(|(g, _)| *g == s.name) {
+                self.insert(&s.name, Path::new(file));
+            }
+        }
+        self.note_missing_disks();
+    }
+
+    /// Say which of the hard disks to keep attached could not be opened.
+    fn note_missing_disks(&mut self) {
+        let slots = self.m.media_slots().into_iter().map(|s| s.name);
+        let missing: Vec<String> = slots.filter(|s| self.attached(s) && !self.media_paths.contains_key(s)).filter_map(|s| Some(self.attached_path(&s)?.display().to_string())).collect();
+        if !missing.is_empty() {
+            self.notify(format!("{}: {}", t("接続したままにするハードディスクを開けません", "cannot open the hard disk to keep attached"), missing.join(", ")));
+        }
+    }
+
+    /// Put an image into a slot; false (and a message) when it does not go in.
+    fn insert(&mut self, slot: &str, path: &Path) -> bool {
         match std::fs::read(path) {
             Ok(data) => {
                 // write back whatever was in the slot before
@@ -924,12 +991,14 @@ impl Gui {
                         // a read-only file goes in write-protected: what is written could not be kept
                         let locked = crate::read_only(path) && self.m.protect_all_images(slot).is_ok();
                         self.notify(format!("{} ← {}{}", slot, name, if locked { t(" (読み取り専用: 書き込み禁止)", " (read-only: write-protected)") } else { "" }));
+                        return true;
                     }
                     Err(e) => self.notify(format!("{}: {}", name, e)),
                 }
             }
             Err(e) => self.notify(format!("{}: {}", path.display(), e)),
         }
+        false
     }
 
     /// The name shown for the slot's media: the file it is saved to, when the
@@ -1057,6 +1126,7 @@ impl Gui {
                 self.tex_seq = u64::MAX;
                 let name = self.m.info.name.clone();
                 self.notify(name);
+                self.attach_kept(&[]);
             }
             Err(e) => self.notify(load_error_text(&path, &e)),
         }
@@ -1230,11 +1300,22 @@ impl Gui {
                 let title = format!("{} — {}", slot_label(&self.m.media_slots(), &slot), t("開く", "Open"));
                 self.pick_file(Purpose::Insert(slot), &title, info.extensions, false, String::new());
             }
-            Action::Insert(slot, p) => self.insert(&slot, &p),
+            // (a hard disk that takes the place of one kept attached is kept in turn:
+            // so with a new disk and "Save as" below; ejecting it ends that)
+            Action::Insert(slot, p) => {
+                let keep = self.attached(&slot);
+                if self.insert(&slot, &p) && keep {
+                    self.set_attached(&slot, true);
+                }
+            }
+            Action::Attach(slot, on) => self.set_attached(&slot, on),
             Action::Eject(slot) => {
                 if !self.write_back(&slot) {
                     self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
                     return;
+                }
+                if self.attached(&slot) {
+                    self.set_attached(&slot, false);
                 }
                 self.m.eject_media(&slot);
                 self.media_paths.remove(&slot);
@@ -1254,7 +1335,11 @@ impl Gui {
             Action::SaveAs(slot, p) => match self.m.save_media(&slot) {
                 Some(d) => match std::fs::write(&p, d) {
                     Ok(()) => {
+                        let keep = self.attached(&slot);
                         self.media_paths.insert(slot.clone(), p.clone());
+                        if keep {
+                            self.set_attached(&slot, true);
+                        }
                         self.m.media_saved(&slot);
                         // a disk goes in again under its new name; a tape stays where it is
                         if let Ok(data) = std::fs::read(&p) {
@@ -1284,6 +1369,7 @@ impl Gui {
                 }
             }
             Action::NewMedia(slot, cmd) => {
+                let keep = self.attached(&slot);
                 if self.m.media_status(&slot).is_some_and(|s| s.loaded) {
                     if !self.write_back(&slot) {
                         self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
@@ -1303,6 +1389,9 @@ impl Gui {
                         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         self.media_paths.insert(slot.clone(), p);
                         self.notify(format!("{} ← {} ({})", slot, name, t("書き込むと保存されます", "saved once written")));
+                        if keep {
+                            self.set_attached(&slot, true);
+                        }
                     }
                     None => self.notify(t("保存先のフォルダがありません。「名前を付けて保存」で保存してください", "No folder to save it in: use Save As")),
                 }
@@ -2095,7 +2184,7 @@ impl Gui {
                 }
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
-                    let what = if st.loaded { format!("{}{}{}", if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
+                    let what = if st.loaded { format!("{}{}{}{}", if self.attached(&sl.name) { "📌" } else { "" }, if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
                     if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
@@ -2156,6 +2245,13 @@ impl Gui {
                             if item(ui, "🆕", &format!("{} ({}MB)", t("新しいハードディスク", "New hard disk"), mb)).clicked() {
                                 acts.push(Action::NewMedia(s.clone(), MediaCmd::NewHardDisk(mb)));
                             }
+                        }
+                        let kept = self.attached(&s);
+                        if let Some(p) = self.attached_path(&s).filter(|_| kept && !st.loaded) {
+                            ui.label(format!("{}: {}", t("開けません", "Cannot open"), p.display()));
+                        }
+                        if (st.loaded || kept) && pick_icon(ui, "📌", kept, t("接続したままにする", "Keep attached")).on_hover_text(t("次に起動したときや、この機種に戻したときも接続します", "Attached again at the next start, and on coming back to this machine")).clicked() {
+                            acts.push(Action::Attach(s.clone(), !kept));
                         }
                         if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
                             acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
@@ -2418,6 +2514,7 @@ impl Gui {
         let egui = egui_glow::EguiGlow::new(el, gl.clone(), None, None, true);
         install_fonts(&egui.egui_ctx);
         self.gl = Some(Gl { window, surface, context, gl, egui });
+        self.note_missing_disks(); // again: only now is the language known
         Ok(())
     }
 
@@ -2733,6 +2830,9 @@ fn _assert_event_loop_type(_: EventLoop<()>) {}
 mod panel_tests {
     use super::*;
 
+    /// Held by the tests that save the settings: the file is one for all of them.
+    static SETTINGS_FILE: Mutex<()> = Mutex::new(());
+
     /// A GUI on the stock PC-8801FH (skipped without its ROMs), settings kept apart.
     pub(super) fn gui() -> Option<Gui> {
         let dir = std::env::temp_dir().join(format!("emu-panel-test-{}", std::process::id()));
@@ -2821,6 +2921,7 @@ mod panel_tests {
 
     #[test]
     fn a_group_of_switches_has_its_page() {
+        let _alone = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
         let Some(mut g) = gui() else { return };
         let ctx = egui::Context::default();
         g.panel = Some(Panel::Settings);
@@ -2859,6 +2960,7 @@ mod panel_tests {
 
     #[test]
     fn battery_memory_survives_a_change_of_machine_until_cleared() {
+        let _alone = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
         let Some(mut g) = gui() else { return };
         let ctx = egui::Context::default();
         let fm7 = PathBuf::from("builtin:fm7_compat.toml");
@@ -2896,6 +2998,110 @@ mod panel_tests {
         g.load_battery();
         assert_eq!(std::fs::read(file.with_extension("bad")).unwrap(), b"rubbish");
         let _ = std::fs::remove_file(file.with_extension("bad"));
+    }
+
+    /// The gamepad's use is chosen for each machine, and still is at the next start.
+    #[test]
+    fn the_gamepad_setting_survives_a_restart() {
+        let _alone = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = gui(); // (the settings folder)
+        let path = PathBuf::from("builtin:fm7_compat.toml");
+        let start = || Gui::new(crate::load_machine(&path).unwrap(), path.clone(), vec![], None);
+        let mut g = start();
+        assert!(g.pad_mode != PadMode::Off);
+        g.do_action(Action::Gamepad(PadMode::Off));
+        g.settings.save();
+        let mut g = start();
+        assert!(g.pad_mode == PadMode::Off, "forgotten");
+        g.settings.machine(&path).gamepad = None;
+        g.settings.save();
+    }
+
+    /// "Keep attached": the hard disk is there again when the emulator starts and when
+    /// the machine comes back, follows what takes its place, and ends with an eject.
+    #[test]
+    fn a_hard_disk_kept_attached_comes_back() {
+        let _alone = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = gui(); // (the settings folder)
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("emu-keep-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = clean_path(dir.canonicalize().unwrap()); // (as `main` does)
+        // (a path of its own: the settings of the other tests are apart)
+        let path = dir.join("keep_test.toml");
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../machines/pc9801vm2_compat.toml"), &path).unwrap();
+        let start = |old: Option<Gui>, given: Vec<(String, PathBuf)>| {
+            if let Some(mut g) = old {
+                g.shutdown();
+                g.settings.save();
+            }
+            Gui::new(crate::load_machine(&path).unwrap(), path.clone(), given, None)
+        };
+        let pump = |g: &mut Gui| {
+            for a in std::mem::take(&mut g.actions) {
+                g.do_action(a);
+            }
+        };
+        let loaded = |g: &Gui, slot: &str| g.m.media_status(slot).is_some_and(|s| s.loaded);
+
+        let mut g = start(None, vec![]);
+        let slot = g.m.media_slots().into_iter().find(|s| s.info.kind == MediaKind::HardDisk).unwrap().name;
+        let mb = g.m.media_blank_sizes(&slot)[0];
+        g.do_action(Action::NewMedia(slot.clone(), MediaCmd::NewHardDisk(mb)));
+        let first = g.media_paths[&slot].clone();
+        assert!(!first.exists() && !g.attached(&slot));
+        g.panel = Some(Panel::Slot(slot.clone()));
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "Keep attached");
+        pump(&mut g);
+        assert!(g.attached(&slot) && first.is_file(), "a new disk is written at once");
+
+        // a start, a reset, another machine and back
+        let mut g = start(Some(g), vec![]);
+        assert!(loaded(&g, &slot) && g.attached(&slot));
+        g.do_action(Action::Reset);
+        assert!(loaded(&g, &slot));
+        g.load_machine(PathBuf::from("builtin:fm7_compat.toml"));
+        assert!(!g.attached(&slot));
+        g.load_machine(path.clone());
+        assert!(loaded(&g, &slot) && g.attached(&slot));
+
+        // another image in its place is the one kept, and so is a new one
+        let second = dir.join("second.hdi");
+        std::fs::copy(&first, &second).unwrap();
+        g.do_action(Action::Insert(slot.clone(), second.clone()));
+        let mut g = start(Some(g), vec![]);
+        assert_eq!(g.media_paths[&slot], second);
+        g.do_action(Action::NewMedia(slot.clone(), MediaCmd::NewHardDisk(mb)));
+        let third = g.media_paths[&slot].clone();
+        assert!(third.is_file() && third != second);
+
+        // the command line's image is for this once, ejected or not
+        let mut g = start(Some(g), vec![(slot.clone(), second.clone())]);
+        assert!(g.media_paths[&slot] == second && !g.attached(&slot));
+        g.do_action(Action::Eject(slot.clone()));
+        let g = start(Some(g), vec![]);
+        assert_eq!(g.media_paths[&slot], third);
+
+        // a file that is missing is waited for, and can be given up
+        let away = third.with_extension("away");
+        std::fs::rename(&third, &away).unwrap();
+        let g = start(Some(g), vec![]);
+        assert!(!loaded(&g, &slot) && g.attached(&slot));
+        assert!(g.message.as_ref().unwrap().0.contains("cannot open"));
+        std::fs::rename(&away, &third).unwrap();
+        let mut g = start(Some(g), vec![]);
+        assert!(loaded(&g, &slot));
+
+        // unticked it stays in for now; ejected it does not come back
+        g.do_action(Action::Attach(slot.clone(), false));
+        assert!(loaded(&g, &slot) && !g.attached(&slot));
+        g.do_action(Action::Attach(slot.clone(), true));
+        g.do_action(Action::Eject(slot.clone()));
+        let g = start(Some(g), vec![]);
+        assert!(!loaded(&g, &slot) && !g.attached(&slot));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A ROM slot's page opens and ejects: a blank disk, the write protect tab and

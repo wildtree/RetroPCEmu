@@ -18,6 +18,8 @@ pub struct MachineSettings {
     pub gamepad: Option<String>,
     /// media kind ("floppy", "tape") -> recently used files, newest first
     pub recent: BTreeMap<String, Vec<String>>,
+    /// hard disk slot -> the image attached at every start ("Keep attached")
+    pub attached: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -64,10 +66,16 @@ impl Settings {
         let old = std::mem::take(&mut s.machines);
         for (k, v) in old {
             let e = s.machines.entry(strip(&k)).or_default();
-            for (sw, val) in v.switches {
+            // (named one by one: a setting added later cannot be left behind here)
+            let MachineSettings { switches, gamepad, recent, attached } = v;
+            e.gamepad = e.gamepad.take().or(gamepad);
+            for (sw, val) in switches {
                 e.switches.entry(sw).or_insert(val);
             }
-            for (kind, list) in v.recent {
+            for (slot, file) in attached {
+                e.attached.entry(slot).or_insert(file);
+            }
+            for (kind, list) in recent {
                 let dst = e.recent.entry(kind).or_default();
                 for f in list {
                     if !dst.contains(&f) {

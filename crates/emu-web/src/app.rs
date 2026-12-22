@@ -180,6 +180,8 @@ enum Action {
     Save(String),
     Download(String),
     Media(String, MediaCmd),
+    /// attach the slot's hard disk every time the machine starts, or no longer
+    Attach(String, bool),
     SetSwitch(String, u32),
     /// forget what the machine's battery keeps, and reset
     ClearBattery,
@@ -284,6 +286,19 @@ fn server_folder(kind: MediaKind) -> &'static str {
     }
 }
 
+/// The machine's hard disks that stay attached: slot and file name, a line each.
+fn attached_disks(machine: &str) -> Vec<(String, String)> {
+    let list = glue::pref_get(&format!("attached.{}", machine)).unwrap_or_default();
+    list.lines().filter_map(|l| l.split_once('\t')).map(|(s, n)| (s.to_string(), n.to_string())).collect()
+}
+
+/// Where the site has the hard disk `name` for `slot` (FOLDER/file).
+fn site_disk(sm: &emu_modules::ServerMedia, slot: &str, name: &str) -> Option<String> {
+    let preset = sm.insert.iter().find(|(s, p)| s == slot && p.rsplit('/').next() == Some(name));
+    let folder = server_folder(MediaKind::HardDisk);
+    preset.map(|(_, p)| p.clone()).or_else(|| sm.in_folder(folder).any(|n| n == name).then(|| format!("{}/{}", folder, name)))
+}
+
 /// Keep the hash of the site's version a browser copy comes from.
 fn put_base(machine: &str, name: &str, h: u64) {
     let k = base_key(machine, name);
@@ -345,6 +360,8 @@ pub struct WebApp {
     tex_filter: Option<Scale>,
     leds: HashMap<String, (u64, Instant)>,
     stored: HashMap<String, Stored>,
+    /// the hard disks attached every time the machine starts (slot, file name)
+    attached: Vec<(String, String)>,
     library: Vec<String>,
     /// the site's media for the current machine
     server: emu_modules::ServerMedia,
@@ -508,6 +525,7 @@ impl WebApp {
             tex_filter: None,
             leds: HashMap::new(),
             stored: HashMap::new(),
+            attached: vec![],
             library: vec![],
             server: Default::default(),
             server_ready: false,
@@ -703,6 +721,7 @@ impl WebApp {
                 self.soft_pad = 0;
                 self.pad_mode = self.saved_pad_mode();
                 self.stored.clear();
+                self.attached = attached_disks(&name);
                 self.leds.clear();
                 self.tex_seq = u64::MAX;
                 self.load_error = None;
@@ -789,11 +808,13 @@ impl WebApp {
 
     /// What the site offers for the machine (data/<machine>/media.toml, files.txt or
     /// the folders' listings), and the files to put in at start: a file of the same
-    /// name kept in the browser takes the place of the site's.
+    /// name kept in the browser takes the place of the site's. The hard disks the
+    /// visitor keeps attached go in too, in place of the site's for the same slot.
     fn fetch_server_media(&mut self, machine: String) {
         self.server = Default::default();
         self.server_ready = false;
         let inbox = self.inbox.clone();
+        let mut kept = attached_disks(&machine);
         spawn(async move {
             let mut sm = match loader::media_config(&machine).await {
                 Some(Ok(m)) => m,
@@ -818,9 +839,21 @@ impl WebApp {
                     }
                 }
             }
+            if sm.lock_media {
+                kept.retain(|(slot, name)| site_disk(&sm, slot, name).is_some());
+            }
             let mut pre = vec![];
-            for (slot, path) in sm.insert.clone() {
-                pre.push(server_item(&machine, slot, &path, true).await);
+            for (slot, path) in sm.insert.iter().filter(|(s, _)| !kept.iter().any(|(k, _)| k == s)) {
+                pre.push(server_item(&machine, slot.clone(), path, true).await);
+            }
+            for (slot, name) in kept {
+                pre.push(match site_disk(&sm, &slot, &name) {
+                    Some(path) => server_item(&machine, slot, &path, true).await,
+                    None => {
+                        let local = glue::db_get(&media_key(&machine, &name)).await;
+                        ServerItem { slot, name, local, base: None, server: None, preset: true }
+                    }
+                });
             }
             inbox.borrow_mut().push(Done::ServerMedia(machine, sm, pre));
         });
@@ -849,6 +882,18 @@ impl WebApp {
     }
 
     // ------------------------------------------------------------ media
+
+    /// Is the slot's hard disk attached every time the machine starts?
+    fn attached(&self, slot: &str) -> bool {
+        self.attached.iter().any(|(s, _)| s == slot)
+    }
+
+    fn set_attached(&mut self, slot: &str, name: Option<&str>) {
+        self.attached.retain(|(s, _)| s != slot);
+        self.attached.extend(name.map(|n| (slot.to_string(), n.to_string())));
+        let list = self.attached.iter().map(|(s, n)| format!("{}\t{}", s, n)).collect::<Vec<_>>().join("\n");
+        glue::pref_set(&format!("attached.{}", self.machine_name()), &list);
+    }
 
     fn insert_data(&mut self, slot: &str, name: &str, data: Vec<u8>, store: bool) {
         self.insert_from(slot, name, data, store, None);
@@ -943,6 +988,10 @@ impl WebApp {
                         self.library.sort_by_key(|s| s.to_lowercase());
                     }
                 }
+                // what takes the place of a hard disk kept attached is kept in turn
+                if self.attached(slot) {
+                    self.set_attached(slot, Some(name));
+                }
                 self.notify(format!("{} ← {}", slot, name));
             }
             Err(e) => self.notify(format!("{}: {}", name, e)),
@@ -959,9 +1008,12 @@ impl WebApp {
         let Some(data) = m.save_media(slot) else { return };
         let machine = m.info.name.clone();
         let ext = m.media_slots().into_iter().find(|s| s.name == slot).and_then(|s| s.info.extensions.first().cloned()).unwrap_or_default();
+        // no name yet: made here (a new disk or tape). It gets one of its own, not
+        // the drive's word for it ("(blank)"), which the next one would have too
         let entry = self.stored.entry(slot.to_string()).or_insert_with(|| {
-            let base = if st.name.is_empty() { format!("untitled-{}", js_sys::Date::now() as u64 / 1000) } else { st.name.clone() };
-            let name = if ext_of(&base).is_empty() && !ext.is_empty() { format!("{}.{}", base, ext) } else { base };
+            let base = format!("untitled-{}", js_sys::Date::now() as u64 / 1000);
+            let mut names = (1..).map(|i| if i == 1 { format!("{}.{}", base, ext) } else { format!("{}-{}.{}", base, i, ext) });
+            let name = names.find(|n| !self.library.contains(n)).unwrap_or_default();
             Stored { name, hash: 0, activity: 0, base: None }
         });
         entry.activity = st.activity;
@@ -1153,6 +1205,9 @@ impl WebApp {
                     m.eject_media(&slot);
                 }
                 self.stored.remove(&slot);
+                if self.attached(&slot) {
+                    self.set_attached(&slot, None);
+                }
             }
             Action::Save(slot) => {
                 self.write_back(&slot);
@@ -1178,12 +1233,27 @@ impl WebApp {
             }
             Action::Media(slot, cmd) => {
                 let blank = matches!(cmd, MediaCmd::NewBlank | MediaCmd::NewHardDisk(_));
+                if blank {
+                    self.write_back(&slot);
+                }
                 if let Some(m) = &mut self.m {
                     if let Err(e) = m.media_command(&slot, cmd) {
                         self.notify(e);
                     } else if blank {
                         self.stored.remove(&slot);
+                        if self.attached(&slot) {
+                            self.do_action(Action::Attach(slot, true));
+                        }
                     }
+                }
+            }
+            Action::Attach(slot, on) => {
+                // (a disk made just now goes to the browser's storage first, and gets its name)
+                self.write_back(&slot);
+                let name = self.stored.get(&slot).map(|s| s.name.clone());
+                match name.filter(|_| on) {
+                    Some(n) => self.set_attached(&slot, Some(&n)),
+                    None => self.set_attached(&slot, None),
                 }
             }
             Action::SetSwitch(name, v) => {
@@ -2469,7 +2539,7 @@ impl WebApp {
                 }
                 for sl in slots {
                     let st = status.iter().find(|x| x.0 == sl.name).map(|x| x.1.clone()).unwrap_or_default();
-                    let what = if st.loaded { format!("{}{}{}", if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
+                    let what = if st.loaded { format!("{}{}{}{}", if self.attached(&sl.name) { "📌" } else { "" }, if st.write_protected { "🔒" } else { "" }, st.name, if st.modified { " *" } else { "" }) } else { t("(空)", "(empty)").to_string() };
                     if sub(ui, emu_ui::media_icon(sl.info.kind), &format!("{}: {}", slot_label(slots, &sl.name), what)).clicked() {
                         *nav = Some(Some(Panel::Slot(sl.name.clone())));
                     }
@@ -2531,11 +2601,17 @@ impl WebApp {
                     MediaKind::HardDisk => {
                         for mb in self.m.as_ref().map(|m| m.media_blank_sizes(&s)).unwrap_or_default() {
                             if item(ui, "🆕", &format!("{} ({}MB)", t("新しいハードディスク", "New hard disk"), mb)).clicked() {
-                                if st.loaded {
-                                    acts.push(Action::Eject(s.clone()));
-                                }
                                 acts.push(Action::Media(s.clone(), MediaCmd::NewHardDisk(mb)));
                             }
+                        }
+                        let kept = self.attached.iter().find(|(k, _)| *k == s).map(|(_, n)| n);
+                        if let Some(n) = kept.filter(|_| !st.loaded && self.server_ready) {
+                            ui.label(format!("{}: {}", t("開けません", "Cannot open"), n));
+                        }
+                        // (with the media locked, only one of the site's comes back)
+                        let ours = !locked || self.stored.get(&s).is_some_and(|x| site_disk(&self.server, &s, &x.name).is_some());
+                        if (kept.is_some() || st.loaded && ours) && pick_icon(ui, "📌", kept.is_some(), t("接続したままにする", "Keep attached")).clicked() {
+                            acts.push(Action::Attach(s.clone(), kept.is_none()));
                         }
                         if st.loaded && pick_icon(ui, "🔒", st.write_protected, t("書き込み禁止", "Write protect")).clicked() {
                             acts.push(Action::Media(s.clone(), MediaCmd::WriteProtect(!st.write_protected)));
