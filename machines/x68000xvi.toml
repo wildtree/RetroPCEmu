@@ -22,7 +22,7 @@ include = ["parts/x68000_hw.toml"]
 name = "X68000 XVI"
 description = "SHARP X68000 XVI: MC68000 16.7MHz / 10MHz, 2MB (up to 12MB), 768x512 text / graphics / sprites, OPM, ADPCM, 2HD floppy"
 rom_dir = "../ROM/X68000"
-keyboard = "generic_keyboard.toml"
+keyboard = "x68000_keyboard.toml"
 
 [[region]]
 name = "ipl"

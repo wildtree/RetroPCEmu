@@ -62,7 +62,7 @@ fn every_key_is_in_the_keymap() {
             .collect();
         assert_eq!(keymaps.len(), 1, "{}: one keymap", file);
         let keys = table(&keymaps[0])["keys"].as_table().unwrap().clone();
-        for p in &layout.page {
+        for p in layout.page.iter().chain(layout.wide.iter().flat_map(|w| &w.page)) {
             for k in p.rows.iter().flatten() {
                 let k = k.full();
                 if k.goto.is_empty() {
@@ -73,6 +73,28 @@ fn every_key_is_in_the_keymap() {
         checked += 1;
     }
     assert!(checked >= 6);
+}
+
+/// The X68000's on-screen keyboard has all 113 keys, on the whole keyboard once
+/// each and on the narrow window's two pages together.
+#[test]
+fn the_x68000_keyboard_is_complete() {
+    let layout = emu_modules::emu_core::config::KeyboardLayout::parse(std::str::from_utf8(builtin_file("x68000_keyboard.toml").unwrap()).unwrap()).unwrap();
+    let keys = table("x68000_keymap.toml")["keys"].as_table().unwrap().clone();
+    let codes = |l: &emu_modules::emu_core::config::KeyboardLayout| -> Vec<i64> {
+        let all = l.page.iter().flat_map(|p| p.rows.iter().flatten()).map(|k| k.full()).filter(|k| k.goto.is_empty());
+        let mut v: Vec<i64> = all.map(|k| keys[&k.key].as_integer().unwrap()).collect();
+        v.sort();
+        v
+    };
+    // 01h-6Ch, SHIFT (two of them), CTRL, OPT.1 and OPT.2
+    let mut real: Vec<i64> = (0x01..=0x6C).chain([0x70, 0x70, 0x71, 0x72, 0x73]).collect();
+    assert_eq!(real.len(), 113);
+    assert_eq!(codes(layout.wide.as_ref().unwrap()), real);
+    let mut pages = codes(&layout);
+    pages.dedup();
+    real.dedup();
+    assert_eq!(pages, real);
 }
 
 #[test]
@@ -89,7 +111,7 @@ fn soft_keyboards_line_up() {
     let mut bad = vec![];
     for f in files {
         let layout = emu_modules::emu_core::config::KeyboardLayout::parse(std::str::from_utf8(builtin_file(f).unwrap()).unwrap()).unwrap();
-        for p in &layout.page {
+        for p in layout.page.iter().chain(layout.wide.iter().flat_map(|w| &w.page)) {
             // (row, left, right) of each host key
             let mut pos: std::collections::HashMap<String, Vec<(usize, f32, f32)>> = Default::default();
             let mut widths = vec![];

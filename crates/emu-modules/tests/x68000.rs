@@ -274,6 +274,39 @@ fn keys_reach_the_mfp_usart() {
     assert_eq!(rd(&mut m, 0xE8802F), 0x9E);
 }
 
+/// The right Ctrl key is CTRL until a key of the keymap's `[right_ctrl]` goes down
+/// with it: that one is sent instead, without CTRL, and comes up whichever of the
+/// two is let go first. Print Screen, which Windows tells of only when it comes up,
+/// is COPY pressed and let go.
+#[test]
+fn right_ctrl_has_the_keys_the_host_lacks() {
+    let mut m = machine(IDLE, &[]);
+    wr(&mut m, 0xE8802B, 0x01); // RSR: receiver on
+    let mut keys = |list: &[(&str, bool)]| -> Vec<u8> {
+        for (k, down) in list {
+            m.key_event(key_code(k).unwrap(), *down);
+        }
+        let mut got = vec![];
+        for _ in 0..40 {
+            m.run_for(MS);
+            if rd(&mut m, 0xE8802B) & 0x80 != 0 {
+                got.push(rd(&mut m, 0xE8802F));
+            }
+        }
+        got
+    };
+    let (r, l) = ("ControlRight", "ControlLeft");
+    // XF1, then BREAK let go after the right Ctrl key
+    assert_eq!(keys(&[(r, true), ("Digit1", true), ("Digit1", false), ("Backspace", true), (r, false), ("Backspace", false)]), [0x71, 0xF1, 0x55, 0xD5, 0x61, 0xE1]);
+    // CTRL + C with it, and with the left one
+    assert_eq!(keys(&[(r, true), ("KeyC", true), ("KeyC", false), (r, false)]), [0x71, 0x2C, 0xAC, 0xF1]);
+    assert_eq!(keys(&[(l, true), ("Digit1", true), ("Digit1", false), (l, false)]), [0x71, 0x02, 0x82, 0xF1]);
+    // with the left one held too, CTRL stays down
+    assert_eq!(keys(&[(l, true), (r, true), ("Digit5", true), ("Digit5", false), (r, false), (l, false)]), [0x71, 0x59, 0xD9, 0xF1]);
+    assert_eq!(keys(&[("PrintScreen", false)]), [0x62, 0xE2]);
+    assert_eq!(keys(&[("PrintScreen", true), ("PrintScreen", false)]), [0x62, 0xE2]);
+}
+
 /// Character input: a US keyboard's Shift+2 ("@") is the X68000's @ key without
 /// SHIFT, its Shift+; (":") the : key; Shift+' ('"') is Shift+2. Letters go by
 /// key position. SHIFT goes back to how the host holds it.
@@ -447,13 +480,47 @@ fn row_starts_with(m: &mut Machine, text: &str) -> Option<u32> {
 /// the I/O of second n, X68K_PPM=<file> saves the screen.
 #[test]
 fn human68k_boots_to_the_prompt() {
-    boots_to_the_prompt("x68000.toml", "IPLROM.DAT");
+    let Some(mut m) = boots_to_the_prompt("x68000.toml", "IPLROM.DAT") else { return };
+    // every key of the on-screen keyboard, in the IOCS's table of the keys down
+    // (800h: a bit for each code); COPY last, as it prints the screen
+    let wide = m.keyboard().unwrap().wide.clone().unwrap();
+    let mut keys: Vec<_> = wide.page[0].rows.iter().flatten().map(|k| k.full()).filter(|k| k.goto.is_empty()).collect();
+    keys.sort_by_key(|k| k.key == "PrintScreen");
+    let down = |m: &Machine| -> Vec<u32> { (0..0x80).filter(|c| m.peek("main", 0x800 + c / 8).unwrap() >> (c % 8) & 1 != 0).collect() };
+    let mut seen = vec![];
+    for k in &keys {
+        let before = m.keyboard_lamps();
+        m.key_event(key_code(&k.key).unwrap(), true);
+        m.run_for(60 * MS);
+        let d = down(&m);
+        assert_eq!(d.len(), 1, "{:?} ({}): {:X?}", k.label, k.key, d);
+        seen.push(d[0]);
+        // a key with a lamp turns it on, and off again
+        if k.led.is_some_and(|b| b < 7) {
+            m.key_event(key_code(&k.key).unwrap(), false);
+            m.run_for(60 * MS);
+            let lit = m.keyboard_lamps();
+            assert_eq!(lit ^ before, 1 << k.led.unwrap(), "{:?}: lamps {:02X}, {:02X} before", k.label, lit, before);
+            m.key_event(key_code(&k.key).unwrap(), true);
+            m.run_for(60 * MS);
+        }
+        m.key_event(key_code(&k.key).unwrap(), false);
+        m.run_for(60 * MS);
+        // (the screen's printing waits for a printer there is none of)
+        assert!(k.key == "PrintScreen" || down(&m).is_empty(), "{:?} let go", k.label);
+        if k.led.is_some() {
+            assert_eq!(m.keyboard_lamps(), before, "{:?} pressed twice", k.label);
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!((keys.len(), seen.len()), (113, 112), "two SHIFT keys of one code");
 }
 
 /// The same on the XVI, with its own IPL ROM and 2MB.
 #[test]
 fn xvi_boots_human68k_to_the_prompt() {
-    boots_to_the_prompt("x68000xvi.toml", "IPLROMXV.DAT");
+    let _ = boots_to_the_prompt("x68000xvi.toml", "IPLROMXV.DAT");
 }
 
 /// E8E00Bh tells the IPL the MPU and its clock: the XVI's 16MHz or 10MHz.
@@ -474,14 +541,14 @@ fn the_xvi_reports_its_clock() {
     assert_eq!(rd(&mut m, 0xE8E00B), 0xFF);
 }
 
-fn boots_to_the_prompt(file: &str, rom: &str) {
+fn boots_to_the_prompt(file: &str, rom: &str) -> Option<Machine> {
     if !root().join(ROM_DIR.trim_start_matches("../")).join(rom).exists() {
         eprintln!("skipped: no {}", rom);
-        return;
+        return None;
     }
     let Some(disk) = system_disk() else {
         eprintln!("skipped: no system disk (X68K_SYSTEM_DISK)");
-        return;
+        return None;
     };
     let mut m = build_file(file, HashMap::new(), true);
     if let Some(mb) = std::env::var("X68K_RAM_MB").ok().and_then(|v| v.parse().ok()) {
@@ -522,6 +589,7 @@ fn boots_to_the_prompt(file: &str, rom: &str) {
         }
     }
     assert!(prompt.is_some(), "no A> on the screen after {} s", secs);
+    Some(m)
 }
 
 // ------------------------------------------------------------------ hard disks

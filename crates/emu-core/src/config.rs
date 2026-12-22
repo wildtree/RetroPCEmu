@@ -98,6 +98,10 @@ pub const PAD_PAGE: &str = "pad";
 #[serde(deny_unknown_fields)]
 pub struct KeyboardLayout {
     pub page: Vec<KeyboardPage>,
+    /// The keyboard for a window wide enough (`[[wide.page]]`): the whole keyboard,
+    /// with its cursor keys and ten-key pad, where the pages above have them apart
+    #[serde(default)]
+    pub wide: Option<Box<KeyboardLayout>>,
     /// No keys at all, only the gamepad (`[machine] keyboard = "pad"`)
     #[serde(skip)]
     pub pad_only: bool,
@@ -132,12 +136,22 @@ pub struct SoftKeyCfg {
     /// The shifted legend, drawn small in the corner
     #[serde(default)]
     pub shift: String,
+    /// The kana legend, drawn small in the lower corner (where the font has kana)
+    #[serde(default)]
+    pub kana: String,
+    /// The key has a lamp: its bit in the keyboard's `lamps`
+    #[serde(default)]
+    pub led: Option<u32>,
     /// Host key sent (W3C code, as in the keymap)
     #[serde(default)]
     pub key: String,
     /// Width in key widths (default 1)
     #[serde(default)]
     pub w: Option<f32>,
+    /// Height in rows (default 1): a key of 2 reaches over the row below, which
+    /// leaves the room with `gap`
+    #[serde(default)]
+    pub h: Option<f32>,
     /// Blank space before the key, in key widths
     #[serde(default)]
     pub gap: f32,
@@ -177,13 +191,22 @@ impl KeyboardLayout {
     /// The soft keyboard of a machine played with the gamepad alone
     /// (`[machine] keyboard = "pad"`): no keys, no way to any.
     pub fn pad_only() -> KeyboardLayout {
-        KeyboardLayout { page: vec![], pad_only: true }
+        KeyboardLayout { pad_only: true, ..Default::default() }
     }
 
     /// Read a layout file and check it: every key sends a known host key or goes
     /// to a page that exists.
     pub fn parse(text: &str) -> Result<KeyboardLayout, String> {
         let k: KeyboardLayout = toml::from_str(text).map_err(|e| e.to_string())?;
+        k.check()?;
+        if let Some(w) = &k.wide {
+            w.check()?;
+        }
+        Ok(k)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let k = self;
         if k.page.is_empty() {
             return Err("no [[page]]".into());
         }
@@ -202,7 +225,7 @@ impl KeyboardLayout {
                 }
             }
         }
-        Ok(k)
+        Ok(())
     }
 }
 

@@ -312,6 +312,12 @@ impl Machine {
         self.w.keyboard.as_ref()
     }
 
+    /// The keyboard's lamps that are lit, a bit each (`led` of the on-screen
+    /// keyboard's keys); 0 for a keyboard that tells of none.
+    pub fn keyboard_lamps(&self) -> u32 {
+        self.devs.iter().filter_map(|d| d.try_borrow().ok()?.query("lamps")).next().unwrap_or(0) as u32
+    }
+
     /// True when some keyboard has a character table (character input is useful).
     pub fn has_char_input(&self) -> bool {
         self.w.char_input

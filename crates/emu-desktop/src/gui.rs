@@ -1883,7 +1883,9 @@ impl Gui {
         if self.settings.soft_keyboard.unwrap_or(false) {
             let layout = self.m.keyboard().unwrap_or(&self.generic_kbd);
             let max_h = ctx.screen_rect().height() * 0.5;
+            let (layout, _) = emu_ui::fitting(layout, ctx.available_rect().size(), 4.0 / 3.0, max_h, emu_ui::KbdPlace::Below);
             let kbd = &mut self.soft_kbd;
+            kbd.lamps = self.m.keyboard_lamps();
             let (name, ja) = (&self.m.info.name, JA.load(Ordering::Relaxed));
             let ev = egui::TopBottomPanel::bottom("soft_keyboard")
                 .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill).inner_margin(2.0))

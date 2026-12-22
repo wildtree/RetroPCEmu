@@ -35,7 +35,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml`, `pc98_keymap.toml`, `x68000_keymap.toml` | キー配列 |
-| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml`, `x1_keyboard.toml` | 画面キーボード (タッチパネル用) |
+| `pc88_keyboard.toml`, `pc8001_keyboard.toml`, `mz700_keyboard.toml`, `p6_keyboard.toml`, `msx_keyboard.toml`, `x1_keyboard.toml`, `x68000_keyboard.toml` | 画面キーボード (タッチパネル用) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
 ```
@@ -410,7 +410,7 @@ layers = [                      # 奥から手前へ
 | `msm6258` | MSM6258 ADPCM (再生)。レジスタ 0 コマンド / ステータス, 1 データ | `volume`; in: `rate` (Hz の式), `left`, `right`; out: `req` (DMA の要求) |
 | `x68k_video` | X68000 の画面 (CRTC、ビデオコントローラ、グラフィック VRAM、テキスト VRAM の同時アクセスとマスク、ラスタコピー、スプライト / BG)。画面はフレームの表示期間の終わりにまとめて描く (ラスタ単位の効果は出ない) | `tvram`; out: `vdisp`, `cirq`, `hsync`, `vsync`, `tx_access` |
 | `x68k_ioc` | X68000 の I/O コントローラ (FDC・FDD・HDD・プリンタの割り込みをレベル 1 で) と FDD のポート E94005h / E94007h | `fdc`, `drives`, `spin_up_ms` (500); in: `fdc`, `hdd`, `prn`; out: `int`, `ready` (アクセスドライブにディスクがありモーターが回りきると 0Fh) |
-| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED。キーマップに `[chars]` があれば文字入力: US 配列の記号もキートップどおり) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
+| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED。キーマップに `[chars]` があれば文字入力: US 配列の記号もキートップどおり。`[right_ctrl]` は右 Ctrl を押しながらのキー: ホストに無いキー用) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
 | `x68k_sasi` | X68000 の SASI ポート (E96001h データ、E96003h 読み: MSG・C/D・I/O・BSY・REQ / 書き: SEL オフ、E96005h リセット、E96007h 選択)。ドライブはスロット n が ID n/2 の LUN n%2。イメージは HDF (256 バイトブロックのベタ。10MB 40788 ブロック・20MB 81048・40MB 162096) か `.hdi`・`.nhd`。新しいディスク: 10 / 20 / 40MB の HDF。ターゲット側は `emu-chips` の `sasi.rs` | `slot_prefix` (`hdd`), `drives` (4、16 まで); out: `int` (ステータスフェーズ: IOC の HDD 割り込み), `drq` (データフェーズ: DMA チャネル 1) |
 | `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源。32KB を超える ROM はファイル名に `ASCII16` / `ASCII8` とあればそれに従う) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
 | `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |
@@ -503,12 +503,17 @@ rows = [                      # 上の段から。各段はキーの並び
 ` で 2 行) |
 | `label_en` | 日本語フォントが無いとき (英語表示) の刻印 |
 | `shift` | SHIFT 時の刻印 (左上に小さく。幅の狭いキーでは省略) |
+| `kana` | かなの刻印 (右下に小さく。幅の狭いキーと英語表示では省略) |
+| `led` | ランプのあるキー: キーボードのランプ (デバイスの `lamps`。いまは `x68k_keyboard` だけ) のビット番号。点いていれば赤く出す |
 | `key` | 送るホストのキー。英字・数字 1 文字だけの `"Q"` `"7"` は `KeyQ` `Digit7` を送るキー |
 | `w` / `gap` | キーの幅と、キーの前の空き (キー 1 個分を 1 とする) |
+| `h` | キーの高さ (段の数、既定 1)。2 なら下の段まで届く (下の段は `gap` で場所を空ける) |
 | `mode` | `"sticky"`: 1 回押すと次のキー 1 つの間押されたまま、2 回で固定 (SHIFT・CTRL など)。`"lock"`: 押すたびにロック / 解除 (カナ・CAPS) |
 | `goto` | キーを送らず、その名前のページに切り替える。`"pad"` は (その名前のページが無ければ) 組み込みのゲームパッド (方向キーと A・B・SELECT・START。⌨ キーで戻る) |
 | `split` | `true` で、キーボードを左右に分けて出すとき (Web 版の横長の画面)、その段の右半分をこのキーから始める。書かなければ、1 の段は 7、Q の段は Y、A の段は H、Z の段は N から右 (送るキーの位置で判断)。それらの無い段は、その線 (無いページはページの中央) に合わせて、キーの間 (空きがあればそこを優先) で分け、線にかかる幅 3 以上のキー (スペース) は 2 つに切って両側に置く |
 
 ページはいちばん大きいページと同じキーの大きさで描かれます (ページを切り替えても高さが変わらない)。
+`[[page]]` のほかに `[[wide.page]]` (書式は同じ) を書くと、画面の下に置いてキーが十分な大きさ (幅 26 ポイント以上) に
+なる広いウィンドウでは、そちらを出します。カーソルキーやテンキーまで並べたキーボード全体用です (例: `x68000_keyboard.toml`)。
 読み込み時に、`key` が知らないホストのキーや、存在しないページへの `goto` はエラーになります。
 同梱の配列は、どれも最初のページのいちばん下の段の右端を `{ label = "🎮", label_en = "PAD", goto = "pad" }` にしています。

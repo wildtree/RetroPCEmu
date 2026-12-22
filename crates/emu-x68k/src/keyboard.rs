@@ -7,11 +7,16 @@
 //!          interval (70h-7Fh))
 //! outputs: tx (a byte to the MFP: bits 7-0, bits 8 and up count the bytes)
 //! params:  keymap (the file of `[keys]`: host key name = key code, as
-//!          machines/x68000_keymap.toml, and `[chars]` for character input),
+//!          machines/x68000_keymap.toml, `[right_ctrl]` for the keys pressed with
+//!          the right Ctrl key held, and `[chars]` for character input),
 //!          byte_us (the time a byte takes, 2000)
 //!
 //! The lock keys (CAPS, かな, INS and the rest) are ordinary keys here: the
 //! computer keeps their state and lights the LEDs.
+//!
+//! The right Ctrl key is CTRL like the left one until a key of `[right_ctrl]` goes
+//! down with it: then CTRL comes up and that key's code is sent instead, for the
+//! keys the host's keyboard has none for (XF1-XF5, かな, BREAK ...).
 //!
 //! Character input (a US keyboard's symbols as their key tops say): `[chars]`
 //! gives a character the host layout made the key and whether it needs SHIFT;
@@ -26,19 +31,33 @@ use std::collections::{HashMap, VecDeque};
 const EV_BYTE: u32 = 0;
 const EV_REPEAT: u32 = 1;
 const SHIFT: u8 = 0x70;
+const CTRL: u8 = 0x71;
+const COPY: u8 = 0x62;
 
-/// Host key -> key code; character -> (key code, with SHIFT).
-type Keymap = (HashMap<KeyCode, u8>, HashMap<char, (u8, bool)>);
+struct Keymap {
+    /// host key -> key code
+    keys: HashMap<KeyCode, u8>,
+    /// the same with the right Ctrl key held
+    right_ctrl: HashMap<KeyCode, u8>,
+    /// character -> (key code, with SHIFT)
+    chars: HashMap<char, (u8, bool)>,
+}
 
 fn load_keymap(bc: &BuildCtx, path: &str) -> Result<Keymap, String> {
     let text = String::from_utf8(bc.load_file(path)?).map_err(|_| format!("{}: not UTF-8", path))?;
     let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
-    let keys = t.get("keys").and_then(|v| v.as_table()).ok_or_else(|| format!("{}: missing [keys]", path))?;
-    let mut m = HashMap::new();
-    for (name, v) in keys {
-        let code = key_code(name).ok_or_else(|| format!("{}: unknown host key '{}'", path, name))?;
-        let n = v.as_integer().filter(|n| (1..0x80).contains(n)).ok_or_else(|| format!("{}: '{}': expected a key code", path, name))?;
-        m.insert(code, n as u8);
+    let codes = |table: &str| -> Result<HashMap<KeyCode, u8>, String> {
+        let mut m = HashMap::new();
+        for (name, v) in t.get(table).and_then(|v| v.as_table()).into_iter().flatten() {
+            let code = key_code(name).ok_or_else(|| format!("{}: unknown host key '{}'", path, name))?;
+            let n = v.as_integer().filter(|n| (1..0x80).contains(n)).ok_or_else(|| format!("{}: '{}': expected a key code", path, name))?;
+            m.insert(code, n as u8);
+        }
+        Ok(m)
+    };
+    let m = codes("keys")?;
+    if m.is_empty() {
+        return Err(format!("{}: missing [keys]", path));
     }
     let mut chars = HashMap::new();
     for (ch, v) in t.get("chars").and_then(|v| v.as_table()).into_iter().flatten() {
@@ -54,7 +73,7 @@ fn load_keymap(bc: &BuildCtx, path: &str) -> Result<Keymap, String> {
         let code = key_code(name).and_then(|k| m.get(&k)).ok_or_else(|| format!("{}: [chars] '{}': key '{}' is not in [keys]", path, ch, name))?;
         chars.insert(c, (*code, sh));
     }
-    Ok((m, chars))
+    Ok(Keymap { right_ctrl: codes("right_ctrl")?, keys: m, chars })
 }
 
 pub struct X68kKeyboard {
@@ -62,7 +81,16 @@ pub struct X68kKeyboard {
     ready: SigId,
     tx_out: SigId,
     keys: HashMap<KeyCode, u8>,
+    right_ctrl: HashMap<KeyCode, u8>,
     chars: HashMap<char, (u8, bool)>,
+    /// the host's Ctrl keys held down, and the right one's use as CTRL ended by a
+    /// key of `right_ctrl` (until it comes up)
+    ctrl_held: [bool; 2],
+    ctrl_taken: bool,
+    /// CTRL as the computer has been told
+    ctrl_sent: bool,
+    /// keys held by `right_ctrl`: (host key, key code)
+    combo_held: Vec<(KeyCode, u8)>,
     /// the host's SHIFT keys held down
     host_shift: Vec<KeyCode>,
     /// SHIFT as the computer has been told
@@ -83,7 +111,7 @@ pub struct X68kKeyboard {
 impl X68kKeyboard {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let path = bc.str("keymap").ok_or("x68k_keyboard: no keymap")?.to_string();
-        let (keys, chars) = load_keymap(bc, &path)?;
+        let Keymap { keys, right_ctrl, chars } = load_keymap(bc, &path)?;
         if !chars.is_empty() {
             bc.w.char_input = true;
         }
@@ -93,7 +121,12 @@ impl X68kKeyboard {
             ready: bc.input_listen("ready", 0, 0),
             tx_out: bc.output("tx"),
             keys,
+            right_ctrl,
             chars,
+            ctrl_held: [false; 2],
+            ctrl_taken: false,
+            ctrl_sent: false,
+            combo_held: vec![],
             host_shift: vec![],
             shift_sent: false,
             char_held: vec![],
@@ -135,6 +168,27 @@ impl X68kKeyboard {
         }
     }
 
+    fn sync_ctrl(&mut self, ctx: &mut Ctx) {
+        let want = self.ctrl_held[0] || self.ctrl_held[1] && !self.ctrl_taken;
+        if want != self.ctrl_sent {
+            self.ctrl_sent = want;
+            self.send(if want { CTRL } else { CTRL | 0x80 }, ctx);
+        }
+    }
+
+    /// A key other than SHIFT and CTRL goes down (once) or comes up.
+    fn key(&mut self, code: u8, down: bool, ctx: &mut Ctx) {
+        if down {
+            if !self.held.contains(&code) {
+                self.held.push(code);
+                self.press(code, ctx);
+            }
+        } else {
+            self.held.retain(|&c| c != code);
+            self.release(code, ctx);
+        }
+    }
+
     fn press(&mut self, code: u8, ctx: &mut Ctx) {
         self.send(code, ctx);
         if code < 0x70 {
@@ -161,12 +215,38 @@ impl Device for X68kKeyboard {
         self.host_shift.clear();
         self.shift_sent = false;
         self.char_held.clear();
+        self.ctrl_held = [false; 2];
+        self.ctrl_taken = false;
+        self.ctrl_sent = false;
+        self.combo_held.clear();
         ctx.cancel(self.id, EV_BYTE);
         ctx.cancel(self.id, EV_REPEAT);
     }
 
     fn key_event(&mut self, key: KeyCode, down: bool, ctx: &mut Ctx) -> bool {
+        // a key of the right Ctrl key's, up again whichever of the two is let go first
+        if down && self.ctrl_held[1] {
+            if let Some(&code) = self.right_ctrl.get(&key) {
+                self.ctrl_taken = true;
+                self.sync_ctrl(ctx);
+                self.combo_held.push((key, code));
+                self.key(code, true, ctx);
+                return true;
+            }
+        }
+        if let Some(i) = self.combo_held.iter().position(|h| !down && h.0 == key) {
+            let (_, code) = self.combo_held.remove(i);
+            self.key(code, false, ctx);
+            return true;
+        }
         let Some(&code) = self.keys.get(&key) else { return false };
+        if code == CTRL {
+            let right = Some(key) == key_code("ControlRight");
+            self.ctrl_held[right as usize] = down;
+            self.ctrl_taken &= !right;
+            self.sync_ctrl(ctx);
+            return true;
+        }
         if code == SHIFT {
             // either SHIFT key: the computer sees one, down while any is held
             self.host_shift.retain(|&k| k != key);
@@ -176,16 +256,11 @@ impl Device for X68kKeyboard {
             self.sync_shift(ctx);
             return true;
         }
-        if down {
-            if self.held.contains(&code) {
-                return true;
-            }
-            self.held.push(code);
-            self.press(code, ctx);
-        } else {
-            self.held.retain(|&c| c != code);
-            self.release(code, ctx);
+        // Windows tells of Print Screen only when it comes up
+        if !down && code == COPY && !self.held.contains(&code) {
+            self.key(code, true, ctx);
         }
+        self.key(code, down, ctx);
         true
     }
 
@@ -252,6 +327,9 @@ impl Device for X68kKeyboard {
         match key {
             "queued" => Some(self.queue.len() as i64),
             "leds" => Some(self.leds as i64),
+            // the lamps that are lit (a bit is 0 for on): かな, ローマ字, コード入力,
+            // CAPS, INS, ひらがな, 全角
+            "lamps" => Some((!self.leds & 0x7F) as i64),
             _ => None,
         }
     }

@@ -19,6 +19,9 @@
 //!   it ([`SoftKeyboard::show_split`]: a window wider than tall, where the screen
 //!   leaves room at its sides). [`placement`] says which, and how wide the halves
 //!   are; a key marked `split` starts a row's right half.
+//! * A layout may have the whole keyboard besides (`[[wide.page]]`), shown where
+//!   the window is wide enough for its keys ([`fitting`]).
+//! * Keys with a lamp (`led`) show it as [`SoftKeyboard::lamps`] says.
 
 use crate::pad::{Geom, SoftPad};
 use egui::{Color32, Event, FontId, Painter, Pos2, Rect, Sense, TouchPhase, Ui, Vec2};
@@ -50,6 +53,13 @@ const SPLIT_KEY_ASPECT: f32 = 1.4;
 /// A key at least this wide across a row's middle (the space bar) is cut in two
 /// when the keyboard is split, a piece in each half.
 const CUT_W: f32 = 3.0;
+/// Narrowest key of a layout's `wide` keyboard (points): in a window with no room
+/// for that, its ordinary pages are shown.
+const WIDE_MIN_UNIT: f32 = 26.0;
+/// A window lower than this has the ordinary pages too (a phone on its side).
+const WIDE_MIN_ROOM: f32 = 500.0;
+/// Keys narrower than this show no kana legend (points).
+const MIN_KANA_W: f32 = 32.0;
 /// Margin around the keyboard in its panel (points, each side): the front ends
 /// give their panels this much.
 pub const MARGIN: f32 = 2.0;
@@ -126,6 +136,9 @@ pub struct SoftKeyboard {
     /// the gamepad is shown instead of the keys (`goto = "pad"`)
     on_pad: bool,
     pad: SoftPad,
+    /// the keyboard's lamps that are lit (a bit each, `led` of a key): the front end
+    /// sets it before drawing
+    pub lamps: u32,
 }
 
 /// Keys of a page in reading order, with their places in key widths:
@@ -375,6 +388,19 @@ pub fn placement(layout: &KeyboardLayout, room: Vec2, aspect: f32, below_h: f32,
     }
 }
 
+/// The layout to show in `room` (as for [`placement`]) and its place there: the
+/// whole keyboard (`wide`) below the screen, unless it is to be split, when its keys
+/// come out large enough; else the layout itself.
+pub fn fitting(layout: &KeyboardLayout, room: Vec2, aspect: f32, below_h: f32, want: KbdPlace) -> (&KeyboardLayout, Placement) {
+    if let Some(w) = layout.wide.as_deref().filter(|_| want != KbdPlace::Split && room.y >= WIDE_MIN_ROOM) {
+        let (units, rows) = extent(w);
+        if below_size(units, rows, room.x - 2.0 * MARGIN, below_h).0 >= WIDE_MIN_UNIT {
+            return (w, Placement::Below);
+        }
+    }
+    (layout, placement(layout, room, aspect, below_h, want))
+}
+
 /// `s` with the characters the font lacks replaced by ones it has (egui's own
 /// fonts, used when no Japanese font was found, have no ← or ･).
 fn drawable(ctx: &egui::Context, s: &str) -> String {
@@ -421,10 +447,14 @@ impl SoftKeyboard {
         if self.on_pad { self.pad.state } else { 0 }
     }
 
-    /// Start afresh for another layout (machine); keep the page in range.
-    fn prepare(&mut self, layout: &KeyboardLayout, layout_id: &str) {
-        if self.id != layout_id {
-            *self = SoftKeyboard { id: layout_id.to_string(), ..Default::default() };
+    /// Start afresh for another layout (machine, or the whole keyboard and the pages
+    /// of one); keep the page in range. Returns the releases of what was still down.
+    fn prepare(&mut self, layout: &KeyboardLayout, layout_id: &str) -> Vec<(String, bool)> {
+        let id = format!("{}/{}", layout_id, layout.page.first().map_or("", |p| &p.name));
+        let mut ups = vec![];
+        if self.id != id {
+            ups = self.release_all();
+            *self = SoftKeyboard { id, lamps: self.lamps, ..Default::default() };
         }
         if self.page >= layout.page.len() {
             self.page = 0;
@@ -432,6 +462,7 @@ impl SoftKeyboard {
         if layout.pad_only {
             self.on_pad = true;
         }
+        ups
     }
 
     /// Draw the keyboard across the width of `ui`, at most `max_h` points high, and
@@ -440,13 +471,14 @@ impl SoftKeyboard {
     /// `label_en` is used where a key has one). Returns key events: (host key,
     /// down).
     pub fn show(&mut self, ui: &mut Ui, layout: &KeyboardLayout, layout_id: &str, cjk: bool, max_h: f32) -> Vec<(String, bool)> {
-        self.prepare(layout, layout_id);
+        let mut out = self.prepare(layout, layout_id);
         let (units, rows) = extent(layout);
         let avail = ui.available_width();
         let (unit, key_h) = below_size(units, rows, avail, max_h);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, key_h * rows as f32), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        self.run(ui, &painter, layout, cjk, Arrange::Whole { rect, unit, key_h })
+        out.extend(self.run(ui, &painter, layout, cjk, Arrange::Whole { rect, unit, key_h }));
+        out
     }
 
     /// Draw the keyboard split in two, its left half in `left` and its right half
@@ -456,7 +488,7 @@ impl SoftKeyboard {
     /// rooms, at their outer edges. `ui`: one on the layer of both rooms (it
     /// draws outside its own rectangle).
     pub fn show_split(&mut self, ui: &mut Ui, left: Rect, right: Rect, layout: &KeyboardLayout, layout_id: &str, cjk: bool) -> Vec<(String, bool)> {
-        self.prepare(layout, layout_id);
+        let mut out = self.prepare(layout, layout_id);
         let (lw, rw, rows) = split_extent(layout);
         let unit = (left.width() / lw).min(right.width() / rw).min(MAX_UNIT).max(1.0);
         let key_h = (left.height().min(right.height()) / rows as f32).min((unit * SPLIT_KEY_ASPECT).max(MIN_KEY_H));
@@ -464,7 +496,8 @@ impl SoftKeyboard {
         let left = Rect::from_min_max(Pos2::new(left.left(), left.bottom() - h), left.right_bottom());
         let right = Rect::from_min_max(Pos2::new(right.left(), right.bottom() - h), right.right_bottom());
         let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(left.union(right));
-        self.run(ui, &painter, layout, cjk, Arrange::Split { left, right, unit, key_h })
+        out.extend(self.run(ui, &painter, layout, cjk, Arrange::Split { left, right, unit, key_h }));
+        out
     }
 
     /// The keyboard (or its gamepad page) placed as `arr` says: input, then drawing
@@ -506,6 +539,7 @@ impl SoftKeyboard {
         }
 
         let keys = keys_of(layout, self.page);
+        let height = |i: usize| keys[i].0.h.unwrap_or(1.0);
         // each key's rectangle (a cut key has two): (key, rectangle)
         let placed: Vec<(usize, Rect)> = match arr {
             Arrange::Whole { rect, unit, key_h } => {
@@ -514,7 +548,7 @@ impl SoftKeyboard {
                 let origin = Pos2::new(rect.center().x - unit * page_w / 2.0, rect.top());
                 keys.iter()
                     .enumerate()
-                    .map(|(i, (_, x, r, w))| (i, Rect::from_min_size(origin + egui::vec2(x * unit, *r as f32 * key_h), egui::vec2(w * unit, key_h))))
+                    .map(|(i, (_, x, r, w))| (i, Rect::from_min_size(origin + egui::vec2(x * unit, *r as f32 * key_h), egui::vec2(w * unit, height(i) * key_h))))
                     .collect()
             }
             Arrange::Split { left, right, unit, key_h } => {
@@ -525,7 +559,7 @@ impl SoftKeyboard {
                     .map(|&(i, half, x, w)| {
                         let x0 = if half == 0 { left.left() } else { right.right() - page_rw * unit };
                         let top = if half == 0 { left.top() } else { right.top() };
-                        (i, Rect::from_min_size(Pos2::new(x0 + x * unit, top + keys[i].2 as f32 * key_h), egui::vec2(w * unit, key_h)))
+                        (i, Rect::from_min_size(Pos2::new(x0 + x * unit, top + keys[i].2 as f32 * key_h), egui::vec2(w * unit, height(i) * key_h)))
                     })
                     .collect()
             }
@@ -574,7 +608,7 @@ impl SoftKeyboard {
             let lines: Vec<&str> = label.lines().collect();
             let n = lines.len().max(1) as f32;
             let shift = if r.width() < MIN_SHIFT_W { "" } else { k.shift.as_str() };
-            let mut size = (key_h.min(r.width() * 1.2) * if shift.is_empty() { 0.42 } else { 0.36 } / n.sqrt()).clamp(8.0, 22.0);
+            let mut size = (key_h.min(r.width() * 1.2) * if shift.is_empty() && k.led.is_none() { 0.42 } else { 0.36 } / n.sqrt()).clamp(8.0, 22.0);
             // smaller until the widest line fits the key
             let widest = |size: f32| {
                 lines.iter().map(|l| painter.layout_no_wrap(l.to_string(), FontId::proportional(size), text).size().x).fold(0.0, f32::max)
@@ -582,13 +616,26 @@ impl SoftKeyboard {
             while widest(size) > r.width() - 2.0 && size > 6.0 {
                 size -= 1.0;
             }
-            let c = if shift.is_empty() {
-                r.center()
-            } else {
-                let small = FontId::proportional((size * 0.75).max(7.0));
+            let small = FontId::proportional((size * 0.75).max(7.0));
+            // (with kana: the legends down the left side, the kana in the lower right)
+            let kana = if cjk && r.width() >= MIN_KANA_W { k.kana.as_str() } else { "" };
+            let side = if kana.is_empty() { 0.12 } else { -0.2 };
+            kp.text(r.right_bottom() - egui::vec2(3.0, 1.0), egui::Align2::RIGHT_BOTTOM, kana, small.clone(), text.gamma_multiply(0.75));
+            let c = if !shift.is_empty() {
                 kp.text(r.left_top() + egui::vec2(3.0, 1.0), egui::Align2::LEFT_TOP, shift, small, text.gamma_multiply(0.75));
-                egui::pos2(r.center().x + r.width() * 0.12, r.center().y + key_h * 0.12)
+                egui::pos2(r.center().x + r.width() * side, r.center().y + key_h * 0.12)
+            } else if !kana.is_empty() {
+                egui::pos2(r.center().x + r.width() * side, r.center().y - key_h * 0.08)
+            } else {
+                r.center()
             };
+            // (the legend clear of the lamp)
+            let c = c + egui::vec2(0.0, if k.led.is_some() { 3.0 } else { 0.0 });
+            if let Some(bit) = k.led {
+                let lit = self.lamps >> bit & 1 != 0;
+                let at = egui::pos2(r.center().x, r.top() + 4.0);
+                painter.circle_filled(at, 2.0, if lit { Color32::from_rgb(255, 80, 60) } else { text.gamma_multiply(0.25) });
+            }
             // each line centred
             let line_h = size * 1.15;
             for (i, l) in lines.iter().enumerate() {
@@ -959,7 +1006,7 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
     }
 
     /// Every bundled layout, by file name.
-    const BUNDLED: [(&str, &str); 8] = [
+    const BUNDLED: [(&str, &str); 9] = [
         ("fm7", include_str!("../../../machines/fm7_keyboard.toml")),
         ("generic", include_str!("../../../machines/generic_keyboard.toml")),
         ("msx", include_str!("../../../machines/msx_keyboard.toml")),
@@ -968,6 +1015,7 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
         ("pc8001", include_str!("../../../machines/pc8001_keyboard.toml")),
         ("pc88", include_str!("../../../machines/pc88_keyboard.toml")),
         ("x1", include_str!("../../../machines/x1_keyboard.toml")),
+        ("x68000", include_str!("../../../machines/x68000_keyboard.toml")),
     ];
 
     /// Split in two, every bundled layout's pages keep each key whole (the space
@@ -1064,6 +1112,36 @@ rows = [
             Placement::Split(wl, _) => assert!(wl <= split_extent(&l).0 * MAX_UNIT + 2.0 * MARGIN + 1e-3),
             p => panic!("{:?}", p),
         }
+    }
+
+    /// The X68000's whole keyboard where there is room for it, else its two pages;
+    /// a key locked down is let go when one takes the other's place.
+    #[test]
+    fn a_wide_window_shows_the_whole_keyboard() {
+        let l = KeyboardLayout::parse(BUNDLED.iter().find(|b| b.0 == "x68000").unwrap().1).unwrap();
+        let wide = |w: f32, h: f32, want: KbdPlace| std::ptr::eq(fitting(&l, Vec2::new(w, h), 4.0 / 3.0, h * 0.5, want).0, l.wide.as_deref().unwrap());
+        assert!(wide(960.0, 700.0, KbdPlace::Below) && wide(768.0, 940.0, KbdPlace::Auto) && wide(1024.0, 720.0, KbdPlace::Auto));
+        assert!(!wide(1024.0, 720.0, KbdPlace::Split), "asked to split");
+        assert!(!wide(390.0, 700.0, KbdPlace::Auto), "a phone");
+        assert!(!wide(844.0, 330.0, KbdPlace::Below) && !wide(844.0, 330.0, KbdPlace::Auto), "on its side");
+        // no two of its keys overlap, the tall ones counted in both rows
+        let w = l.wide.as_deref().unwrap();
+        let keys = keys_of(w, 0);
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                let rows = |k: &(SoftKeyCfg, f32, usize, f32)| (k.2 as f32, k.2 as f32 + k.0.h.unwrap_or(1.0));
+                let (ra, rb) = (rows(a), rows(b));
+                assert!(ra.1 <= rb.0 || rb.1 <= ra.0 || a.1 + a.3 <= b.1 + 1e-4 || b.1 + b.3 <= a.1 + 1e-4, "'{}' and '{}' overlap", a.0.label, b.0.label);
+            }
+        }
+
+        let mut s = SoftKeyboard::default();
+        assert!(s.prepare(w, "x").is_empty());
+        let shift = keys.iter().position(|k| k.0.key == "ShiftLeft").unwrap();
+        tap(&mut s, w, 1, shift);
+        s.pump(0.0);
+        assert_eq!(s.prepare(&l, "x"), ev(&[("ShiftLeft", false)]));
+        assert!(s.prepare(&l, "x").is_empty());
     }
 
     #[test]

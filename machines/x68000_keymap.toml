@@ -1,8 +1,11 @@
 # SHARP X68000 keyboard: host key (W3C KeyboardEvent.code) = the X68000's key
 # code (what the keyboard sends to the MFP when the key goes down; + 80h when
-# it comes up). Keys the host has no match for: HELP on Scroll Lock, XF1-XF5 on
-# the left Alt, 無変換, 変換, the right Alt and the menu key, 全角 on the
-# 半角/全角 key, BREAK on Pause, COPY on Print Screen, OPT.1 / OPT.2 on F11 / F12.
+# it comes up). Keys the host has no match for: HELP on Scroll Lock, XF1-XF4 on
+# the left Alt, 無変換, 変換 and the right Alt, 全角 on the 半角/全角 key, BREAK
+# on Pause, COPY on Print Screen, OPT.1 / OPT.2 on F11 / F12. Those and the ones
+# with no key left for them are on [right_ctrl] too. The menu key (XF5) and the
+# keys of a Mac or of few keyboards at all (Lang1, F13 ...) are what the on-screen
+# keyboard sends: the emulator keeps a real menu key for its own menu.
 # Laid out for a Japanese 106/109 keyboard, as the X68000's own (JIS) is.
 
 [keys]
@@ -87,15 +90,21 @@ NumpadEnter = 0x4E      # ENTER (テンキー)
 Numpad0 = 0x4F
 NumpadComma = 0x50      # , (テンキー)
 NumpadDecimal = 0x51    # . (テンキー)
+F13 = 0x52              # 記号入力
+F14 = 0x53              # 登録
 ScrollLock = 0x54       # HELP
+Help = 0x54             # HELP
 AltLeft = 0x55          # XF1
 NonConvert = 0x56       # XF2
 Convert = 0x57          # XF3
 AltRight = 0x58         # XF4
 ContextMenu = 0x59      # XF5
 KanaMode = 0x5A         # かな
+Lang2 = 0x5B            # ローマ字
+F15 = 0x5C              # コード入力
 CapsLock = 0x5D         # CAPS
 Insert = 0x5E           # INS
+Lang1 = 0x5F            # ひらがな
 Backquote = 0x60        # 全角
 Pause = 0x61            # BREAK
 PrintScreen = 0x62      # COPY
@@ -115,6 +124,28 @@ ControlLeft = 0x71      # CTRL
 ControlRight = 0x71     # CTRL
 F11 = 0x72              # OPT.1
 F12 = 0x73              # OPT.2
+
+# With the right Ctrl key held (which is CTRL too, until one of these is pressed):
+# the keys a US keyboard, a notebook or a browser has no key for.
+[right_ctrl]
+Digit1 = 0x55           # XF1
+Digit2 = 0x56           # XF2
+Digit3 = 0x57           # XF3
+Digit4 = 0x58           # XF4
+Digit5 = 0x59           # XF5
+Digit6 = 0x5A           # かな
+Digit7 = 0x5B           # ローマ字
+Digit8 = 0x5C           # コード入力
+Digit9 = 0x52           # 記号入力
+Digit0 = 0x53           # 登録
+Minus = 0x5F            # ひらがな
+Equal = 0x60            # 全角
+Backspace = 0x61        # BREAK
+Insert = 0x62           # COPY
+Delete = 0x3F           # CLR
+Slash = 0x54            # HELP
+BracketLeft = 0x72      # OPT.1
+BracketRight = 0x73     # OPT.2
 
 # Character input (menu 設定 > キー入力 > 文字): the character the host keyboard
 # produced -> key of this keyboard (a name from [keys]). "Shift+" sends SHIFT

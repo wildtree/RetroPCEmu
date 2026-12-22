@@ -2045,7 +2045,9 @@ impl WebApp {
                 // the screen's shape: the machine's (its first screen), else 4:3
                 let aspect = m.screen(0).map(|f| if f.aspect > 0.0 { f.aspect } else { f.width as f32 / f.height.max(1) as f32 }).unwrap_or(4.0 / 3.0);
                 let max_h = ctx.screen_rect().height() * 0.5;
-                let ev = match emu_ui::placement(layout, ctx.available_rect().size(), aspect, max_h, self.kbd_place) {
+                let (layout, place) = emu_ui::fitting(layout, ctx.available_rect().size(), aspect, max_h, self.kbd_place);
+                kbd.lamps = m.keyboard_lamps();
+                let ev = match place {
                     emu_ui::Placement::Split(wl, wr) => {
                         // the right room first (the left one draws both halves, after it)
                         let side = |p: egui::SidePanel, w: f32| p.resizable(false).show_separator_line(false).exact_width(w).frame(frame);
