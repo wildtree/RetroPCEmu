@@ -357,6 +357,86 @@ impl Device for BlankWait {
     }
 }
 
+// ====================================================================== line_wait
+
+/// A bus the display takes for the first part of every line it shows: an access that
+/// comes then waits until the rest of the line, which is the CPU's. Name it in the
+/// map rule or, for every access of a space, in the space: `hold = "<name>"`.
+///
+/// params:  clock (the CPU's clock domain), cpu
+/// inputs:  vrtc (1 in the vertical blanking, when nothing waits; its end starts the
+///          first line), line_hz, rows (lines displayed; nothing waits after them),
+///          held (the display's part of a line, in 1/1000)
+///
+/// The CPU reports one time for all the accesses of an instruction, so the later ones
+/// are placed as a Z80 makes them: 4 clocks for the first (the opcode), 3 for each other.
+pub struct LineWait {
+    clock: emu_core::ClockId,
+    cpu: DevId,
+    vrtc: SigId,
+    line_hz: SigId,
+    rows: SigId,
+    held: SigId,
+    /// when the first line began
+    frame_start: Time,
+    /// start of the instruction asked about last, and clocks from there to its next access
+    insn: Time,
+    offset: u64,
+}
+
+impl LineWait {
+    pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
+        Ok(LineWait {
+            clock: bc.clock()?,
+            cpu: bc.device("cpu")?.ok_or("line_wait: 'cpu' is required")?,
+            vrtc: bc.input_listen("vrtc", 0, 0),
+            line_hz: bc.input("line_hz", 15734),
+            rows: bc.input("rows", 200),
+            held: bc.input("held", 750),
+            frame_start: 0,
+            insn: Time::MAX,
+            offset: 0,
+        })
+    }
+}
+
+impl Device for LineWait {
+    fn reset(&mut self, _ctx: &mut Ctx) {
+        self.insn = Time::MAX;
+    }
+    fn on_signal(&mut self, _input: u32, value: u32, ctx: &mut Ctx) {
+        if value == 0 {
+            self.frame_start = ctx.now();
+        }
+    }
+    fn bus_hold(&mut self, ctx: &mut Ctx) {
+        if ctx.signal(self.vrtc) != 0 {
+            return;
+        }
+        let line = SEC / ctx.signal(self.line_hz).max(100) as u64;
+        let held = line * ctx.signal(self.held).min(1000) as u64 / 1000;
+        let f = ctx.clock_freq(self.clock);
+        let now = ctx.now();
+        if now != self.insn {
+            (self.insn, self.offset) = (now, 0);
+        }
+        // the instruction's earlier accesses may have waited already
+        let at = now + f.cycles_to_time(self.offset + ctx.wait as u64);
+        self.offset += if self.offset == 0 { 4 } else { 3 };
+        let dt = at.saturating_sub(self.frame_start);
+        let phase = dt % line;
+        if phase < held && dt / line < ctx.signal(self.rows) as u64 {
+            ctx.stall_cpu(self.cpu, f.time_to_cycles_ceil(held - phase));
+        }
+    }
+
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.frame_start);
+        s.f(&mut self.insn);
+        s.f(&mut self.offset);
+    }
+}
+
 // ====================================================================== vram_snow
 
 /// Display noise from CPU accesses that collide with the display's own fetches

@@ -310,10 +310,10 @@ name = "main_io"
 
 # ---- main address space. Later rules override earlier ones.
 #
-# Wait states after CSCP (ePC-8801MA): main memory +1 at 8MHz, +1 more with the
-# memory wait DIP switch (at 4MHz on reads only); high-speed text VRAM at 8MHz +2 on
-# reads, +1 on writes; GVRAM while graphics are shown +2 (8MHz +5; +0 / +3 in the
-# vertical blanking).
+# Wait states as measured on a PC-8801FH (see pc8801fh.toml): main memory +1 at 8MHz,
+# +1 more with the memory wait switch (at 4MHz on reads only); high-speed text VRAM at
+# 8MHz +2 on reads, +1 on writes; GVRAM while a line of graphics is displayed +2, at
+# 8MHz +5 (+6 with 400 lines), otherwise as main memory at 4MHz and +3 at 8MHz.
 
 [[map]]
 space = "main"
@@ -391,7 +391,7 @@ range = [0xC000, 0xFFFF]
 read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
-wait = "port31[3] ? (clock8m ? (vrtc ? 3 : 5) : (vrtc ? 0 : 2)) : (clock8m ? 3 : mem_wait)"
+wait = "(port31[3] && !vrtc) ? (clock8m ? ((monitor24k && (port31 & 0x11) == 0) ? 6 : 5) : 2) : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM plane (independent access mode)"
 
 [[map]]
@@ -400,14 +400,14 @@ range = [0xC000, 0xFFFF]
 write = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
-wait = "port31[3] ? (clock8m ? (vrtc ? 3 : 5) : (vrtc ? 0 : 2)) : (clock8m ? 3 : 0)"
+wait = "(port31[3] && !vrtc) ? (clock8m ? ((monitor24k && (port31 & 0x11) == 0) ? 6 : 5) : 2) : (clock8m ? 3 : 0)"
 
 [[map]]
 space = "main"
 range = [0xC000, 0xFFFF]
 read = "@alu"
 when = "port32[6] && port35[7]"
-wait = "port31[3] ? (clock8m ? (vrtc ? 3 : 5) : (vrtc ? 0 : 2)) : (clock8m ? 3 : mem_wait)"
+wait = "(port31[3] && !vrtc) ? (clock8m ? ((monitor24k && (port31 & 0x11) == 0) ? 6 : 5) : 2) : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM through the ALU (expanded access mode)"
 
 [[map]]
@@ -415,7 +415,7 @@ space = "main"
 range = [0xC000, 0xFFFF]
 write = "@alu"
 when = "port32[6] && port35[7]"
-wait = "port31[3] ? (clock8m ? (vrtc ? 3 : 5) : (vrtc ? 0 : 2)) : (clock8m ? 3 : 0)"
+wait = "(port31[3] && !vrtc) ? (clock8m ? ((monitor24k && (port31 & 0x11) == 0) ? 6 : 5) : 2) : (clock8m ? 3 : 0)"
 
 # ---- text DMA view
 
@@ -649,7 +649,7 @@ io = { space = "main_io", base = 0x50 }
 # no text DMA hold: V2 fetches text from the separate high-speed VRAM
 cpu = "maincpu"
 dmac = "dmac"
-inputs = { line_hz = "monitor24k ? 24830 : 15980", lines = "monitor24k ? 448 : 262", vrtc_lines = "monitor24k ? 48 : 62", busreq_x100 = "clock8m ? 1058 : 595", busreq_on = "0" }
+inputs = { line_hz = "monitor24k ? 24826 : 15980", lines = "monitor24k ? 448 : 256", vrtc_lines = "monitor24k ? 48 : 56", busreq_x100 = "clock8m ? 1058 : 600", busreq_on = "0" }
 outputs = { vrtc = "vrtc", display = "crtc_display" }
 
 [[device]]

@@ -7,8 +7,14 @@ use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
 
 // ---------------------------------------------------------------- uPD3301
 
-/// inputs:  line_hz (24830), lines (448), vrtc_lines (48)   – expressions allowed
+/// inputs:  line_hz (24826), lines (448), vrtc_lines (48)   – expressions allowed
 /// outputs: vrtc, display (1 while the display is started)
+///
+/// A frame is as long as the reset command's parameters make it: (rows + rows of
+/// vertical blanking) x lines per row. That gives the rates measured on a PC-8801FH
+/// (http://www7b.biglobe.ne.jp/~crazyunit/pc88.html): 24kHz 55.416 Hz with 25 rows
+/// and 56.424 with 20, 15kHz 62.422 and 61.462. `lines` and `vrtc_lines` only count
+/// until the chip has been programmed.
 ///
 /// Text DMA bus request (optional): params `cpu` (the CPU to hold) and `dmac` (the
 /// 8257); inputs `busreq_x100` (CPU clocks per transferred byte x 100, 0 = off) and
@@ -40,6 +46,8 @@ pub struct Upd3301 {
     busreq_on: SigId,
     /// displayed lines left in this frame (bus request events)
     lines_left: u64,
+    /// lines of a frame and of its vertical blanking, as programmed (0 = not yet)
+    frame_lines: [u32; 2],
 }
 
 const EV_VRTC_START: u32 = 0;
@@ -52,7 +60,7 @@ impl Upd3301 {
             id: bc.id,
             vrtc: bc.output("vrtc"),
             display_out: bc.output("display"),
-            line_hz: bc.input("line_hz", 24830),
+            line_hz: bc.input("line_hz", 24826),
             lines: bc.input("lines", 448),
             vrtc_lines: bc.input("vrtc_lines", 48),
             cmd: 0,
@@ -71,7 +79,18 @@ impl Upd3301 {
             busreq_x100: bc.input("busreq_x100", 0),
             busreq_on: bc.input("busreq_on", 1),
             lines_left: 0,
+            frame_lines: [0; 2],
         })
+    }
+
+    /// Lines of a frame, and those of its vertical blanking.
+    fn frame(&self, ctx: &Ctx) -> (u64, u64) {
+        let [mut total, mut blank] = self.frame_lines;
+        if total == 0 {
+            (total, blank) = (ctx.signal(self.lines), ctx.signal(self.vrtc_lines));
+        }
+        let total = total.max(2) as u64;
+        (total, (blank as u64).clamp(1, total - 1))
     }
 
     /// Hold the CPU for this line's share of the text DMA.
@@ -82,8 +101,8 @@ impl Upd3301 {
             return;
         }
         let count = ctx.query(dmac, "ch2.count").unwrap_or(0) as u64 + 1;
-        let total = ctx.signal(self.lines).max(2) as u64;
-        let disp = total - (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+        let (total, blank) = self.frame(ctx);
+        let disp = total - blank;
         let clocks = (count * k as u64 + disp * 50) / (disp * 100);
         ctx.stall_cpu(cpu, clocks);
     }
@@ -95,8 +114,7 @@ impl Upd3301 {
 
     fn schedule_next(&self, ctx: &mut Ctx) {
         let lt = self.line_time(ctx);
-        let total = ctx.signal(self.lines).max(2) as u64;
-        let vr = (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+        let (total, vr) = self.frame(ctx);
         if self.in_vrtc {
             ctx.schedule_in(self.id, EV_VRTC_END, lt * vr);
         } else {
@@ -137,6 +155,12 @@ impl Upd3301 {
                 _ => {}
             }
             self.nparam += 1;
+            if self.cmd == 0 && self.nparam == 5 {
+                let p = &self.params;
+                let char_lines = (p[2] & 0x1F) as u32 + 1;
+                let blank = ((p[3] >> 5) as u32 + 1) * char_lines;
+                self.frame_lines = [((p[1] & 0x3F) as u32 + 1) * char_lines + blank, blank];
+            }
         }
     }
 }
@@ -146,6 +170,7 @@ impl Device for Upd3301 {
         self.display = false;
         self.status = 0;
         self.in_vrtc = false;
+        self.frame_lines = [0; 2];
         ctx.set_signal(self.vrtc, 0);
         self.schedule_next(ctx);
     }
@@ -177,8 +202,8 @@ impl Device for Upd3301 {
                 self.in_vrtc = false;
                 ctx.set_signal(self.vrtc, 0);
                 if self.cpu.is_some() {
-                    let total = ctx.signal(self.lines).max(2) as u64;
-                    self.lines_left = total - (ctx.signal(self.vrtc_lines) as u64).clamp(1, total - 1);
+                    let (total, blank) = self.frame(ctx);
+                    self.lines_left = total - blank;
                     ctx.schedule_in(self.id, EV_LINE, 0);
                 }
             }
@@ -205,6 +230,7 @@ impl Device for Upd3301 {
             "rows" => ((p[1] & 0x3F) + 1) as i64,
             "blink" => (p[1] >> 6) as i64,
             "char_lines" => ((p[2] & 0x1F) + 1) as i64,
+            "vrtc_rows" => ((p[3] >> 5) + 1) as i64,
             "cursor_mode" => ((p[2] >> 5) & 3) as i64,
             "skip_line" => (p[2] >> 7) as i64,
             "attrs" => ((p[4] & 0x1F) + 1) as i64,
@@ -235,6 +261,7 @@ impl Device for Upd3301 {
         s.f(&mut self.in_vrtc);
         s.f(&mut self.frame);
         s.f(&mut self.lines_left);
+        s.f(&mut self.frame_lines);
     }
 }
 

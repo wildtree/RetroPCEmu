@@ -416,6 +416,12 @@ pub struct SpaceCfg {
     /// the display reads memory)
     #[serde(default)]
     pub wait: Option<NumExpr>,
+    /// Device asked before every access whether the CPU must wait, as `[[map]] hold`
+    /// is for some pages, and the condition for asking it (expression; always)
+    #[serde(default)]
+    pub hold: Option<String>,
+    #[serde(default)]
+    pub hold_when: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]

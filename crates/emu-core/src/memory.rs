@@ -104,6 +104,11 @@ pub struct Space {
     /// wait states added to every access (`[[space]] wait`), and its current value
     pub bus_wait: Option<Expr>,
     pub bus_wait_val: u32,
+    /// device asked before every access (`[[space]] hold`), + 1; while its condition
+    /// holds `bus_hold` is the same number, else 0
+    pub hold_dev: u16,
+    pub hold_when: Option<Expr>,
+    pub bus_hold: u16,
     /// The debugger has a read or write breakpoint in this space. Kept here, beside
     /// the page table, so that looking at it on every access is free.
     pub watched: bool,
@@ -123,13 +128,18 @@ impl Space {
             page_rules: vec![vec![]; n],
             bus_wait: None,
             bus_wait_val: 0,
+            hold_dev: 0,
+            hold_when: None,
+            bus_hold: 0,
             watched: false,
         }
     }
 
-    /// Re-evaluate the space-wide wait.
+    /// Re-evaluate the space-wide wait and hold.
     pub fn eval_bus_wait(&mut self, sig: &[u32]) {
         self.bus_wait_val = self.bus_wait.as_ref().map(|e| e.eval(sig, &crate::expr::NO_VARS).max(0) as u32).unwrap_or(0);
+        let on = self.hold_when.as_ref().is_none_or(|e| e.eval(sig, &crate::expr::NO_VARS) != 0);
+        self.bus_hold = if on { self.hold_dev } else { 0 };
     }
 
     pub fn page_size(&self) -> u32 {

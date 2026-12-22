@@ -108,7 +108,7 @@ impl M68kBus for Bus<'_, '_> {
         let sp = &self.ctx.w.spaces[self.space as usize];
         let a = addr & sp.addr_mask;
         let pg = sp.rpages[(a >> sp.page_bits) as usize];
-        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 {
+        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 {
             let off = (pg.base + (a & ((1 << sp.page_bits) - 1))) as usize;
             let d = &self.ctx.w.mem.data;
             return u16::from_be_bytes([d[off], d[off + 1]]);
@@ -120,7 +120,7 @@ impl M68kBus for Bus<'_, '_> {
         let sp = &self.ctx.w.spaces[self.space as usize];
         let a = addr & sp.addr_mask;
         let pg = sp.wpages[(a >> sp.page_bits) as usize];
-        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 {
+        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 {
             let off = (pg.base + (a & ((1 << sp.page_bits) - 1))) as usize;
             self.ctx.w.mem.data[off..off + 2].copy_from_slice(&v.to_be_bytes());
             return;

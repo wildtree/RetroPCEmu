@@ -44,8 +44,9 @@ pub trait Device {
     /// The device's clock domain changed frequency.
     fn on_clock_change(&mut self, _ctx: &mut Ctx) {}
 
-    /// Called before an access to pages mapped with `hold = "<this device>"`: the
-    /// device may hold the CPU (`Ctx::stall_cpu`), e.g. until the display blanks.
+    /// Called before an access to pages mapped with `hold = "<this device>"`, or to a
+    /// space with it: the device may hold the CPU (`Ctx::stall_cpu`), e.g. until the
+    /// display blanks.
     fn bus_hold(&mut self, _ctx: &mut Ctx) {}
 
     /// Interrupt acknowledge cycle (interrupt controllers return the vector/opcode).
@@ -528,7 +529,11 @@ impl<'a> Ctx<'a> {
         // whether the debugger is watching this space, from the same cache line as
         // the rest of it: the flag costs nothing when no watchpoint is set
         let watched = sp.watched;
+        let hold = sp.bus_hold;
         self.wait += pg.wait as u32 + sp.bus_wait_val;
+        if hold != 0 {
+            self.bus_hold(hold);
+        }
         if pg.hold != 0 {
             self.bus_hold(pg.hold);
         }
@@ -557,7 +562,11 @@ impl<'a> Ctx<'a> {
         let pg = sp.wpages[(a >> sp.page_bits) as usize];
         let off = a & ((1 << sp.page_bits) - 1);
         let watched = sp.watched;
+        let hold = sp.bus_hold;
         self.wait += pg.wait as u32 + sp.bus_wait_val;
+        if hold != 0 {
+            self.bus_hold(hold);
+        }
         if pg.hold != 0 {
             self.bus_hold(pg.hold);
         }

@@ -233,6 +233,18 @@ reset = 0x1FF
 # bit each of G, R and B). The border colour in its bits 2-0 is wired to black on
 # everything but the first PC-8801, so it is not drawn.
 [[signal]]
+name = "v1s"        # V1S and N: text in main memory, M1 wait at 4MHz, slow GVRAM
+expr = "basic_mode == 0 || basic_mode == 3"
+
+[[signal]]
+name = "gv_shown"   # a line of graphics may be on the screen
+expr = "port31[3] && !vrtc"
+
+[[signal]]
+name = "gv_wait"    # waits of a GVRAM access then
+expr = "gv_shown ? (clock8m ? ((monitor24k && (port31 & 0x11) == 0) ? 6 : 5) : 2) : 0"
+
+[[signal]]
 name = "backdrop"
 expr = """
   port31[4]
@@ -324,12 +336,11 @@ read = "font"
 
 [[space]]
 name = "main"
-# V1S / N: while a GVRAM plane is selected (ports 5Ch-5Eh), every memory access
-# waits as a GVRAM access does, not only those to C000h-FFFFh (a test loop in main
-# RAM takes 22 s against 6 s on the real machine,
-# https://mydocuments.g2.xrea.com/html/p8/vraminfo.html); the GVRAM rules below
-# leave their own wait to this then
-wait = "((basic_mode == 0 || basic_mode == 3) && gvsel != 3 && !port32[6]) ? (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)) : 0"
+# V1S / N without high-speed drawing (port 40h bit 4): while a GVRAM plane is selected
+# and graphics are shown, the display has the bus for most of every line, and every
+# access waits for its end, not only those to C000h-FFFFh. See the device.
+hold = "gvwait"
+hold_when = "v1s && gv_shown && !port40[4] && (port32[6] ? port35[7] : gvsel != 3)"
 
 [[space]]
 name = "textdma"   # what the DMA controller sees when it fetches text VRAM
@@ -339,11 +350,13 @@ name = "main_io"
 
 # ---- main address space. Later rules override earlier ones.
 #
-# Wait states after CSCP (ePC-8801MA): main memory +1 at 8MHz, +1 more with the
-# memory wait DIP switch (at 4MHz on reads only); high-speed text VRAM at 8MHz +2 on
-# reads, +1 on writes; GVRAM while graphics are shown: V1S/N without high-speed
-# drawing (port 40h bit 4) +68 (8MHz +90, 400 lines +114/+141) outside the vertical
-# blanking, otherwise +2 (8MHz +5; +0 / +3 in the vertical blanking).
+# Wait states as measured on a PC-8801FH (crazyunit's test-prog2,
+# http://www7b.biglobe.ne.jp/~crazyunit/pc88.html; crates/emu-modules/tests/
+# pc88_timing.rs repeats the measurement). Main memory: none at 4MHz and +1 at 8MHz,
+# +1 more with the memory wait switch (at 4MHz on reads only). High-speed text VRAM at
+# 8MHz: +2 on reads, +1 on writes, whatever the switch. GVRAM: +2 at 4MHz and +5 at
+# 8MHz while a line is displayed (+6 in 24kHz 400-line graphics), otherwise as main
+# memory at 4MHz and +3 at 8MHz. V1S / N adds the hold above.
 
 [[map]]
 space = "main"
@@ -439,7 +452,7 @@ read = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
 hold = "gvsnow"
-wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait))"
+wait = "gv_wait ? gv_wait : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM plane (independent access mode)"
 
 [[map]]
@@ -449,7 +462,7 @@ write = "gvram"
 offset = "gvsel * 0x4000"
 when = "!port32[6] && gvsel != 3"
 hold = "gvsnow"
-wait = "(basic_mode == 0 || basic_mode == 3) ? 0 : (port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0))"
+wait = "gv_wait ? gv_wait : (clock8m ? 3 : 0)"
 
 [[map]]
 space = "main"
@@ -457,7 +470,7 @@ range = [0xC000, 0xFFFF]
 read = "@alu"
 when = "port32[6] && port35[7]"
 hold = "gvsnow"
-wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : mem_wait)"
+wait = "gv_wait ? gv_wait : (clock8m ? 3 : mem_wait)"
 comment = "GVRAM through the ALU (expanded access mode)"
 
 [[map]]
@@ -466,7 +479,7 @@ range = [0xC000, 0xFFFF]
 write = "@alu"
 when = "port32[6] && port35[7]"
 hold = "gvsnow"
-wait = "port31[3] ? (clock8m ? (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 141 : 90) : (vrtc ? 3 : 5)) : (((basic_mode == 0 || basic_mode == 3) && !port40[4] && !vrtc) ? (monitor24k ? 114 : 68) : (vrtc ? 0 : 2))) : (clock8m ? 3 : 0)"
+wait = "gv_wait ? gv_wait : (clock8m ? 3 : 0)"
 
 # ---- text DMA view
 
@@ -614,8 +627,8 @@ clock = "cpu"
 space = "main"
 iospace = "main_io"
 int_ack = "intc"
-# M1 wait: V1S/N at 4MHz without the memory wait switch (CSCP)
-inputs = { int = "main_int", m1_wait = "(basic_mode == 0 || basic_mode == 3) && !mem_wait && !clock8m" }
+# M1 wait: V1S/N at 4MHz without the memory wait switch
+inputs = { int = "main_int", m1_wait = "v1s && !mem_wait && !clock8m" }
 
 [[device]]
 name = "intc"
@@ -709,7 +722,17 @@ inputs = { enable = "port40[5]", direct = "port40[7]" }
 name = "gvsnow"   # V1S / N high-speed drawing (port 40h bit 4): GVRAM touched while a
                   # line is displayed shows black dashes (SCREEN ,1 on N88-BASIC)
 type = "vram_snow"
-inputs = { on = "(basic_mode == 0 || basic_mode == 3) && port40[4] && port31[3]", vrtc = "vrtc", line_hz = "monitor24k ? 24830 : 15980", rows = "monitor24k ? 400 : 200", visible_permille = "monitor24k ? 760 : 700" }
+inputs = { on = "v1s && port40[4] && port31[3]", vrtc = "vrtc", line_hz = "monitor24k ? 24826 : 15980", rows = "monitor24k ? 400 : 200", visible_permille = "monitor24k ? 760 : 700" }
+
+[[device]]
+name = "gvwait"   # V1S / N: the part of a displayed line in which the CPU cannot use the
+                  # bus while a GVRAM plane is selected: more than its 640 dots. One value
+                  # for each monitor gives the real counts at 4 and 8MHz, with and
+                  # without the memory wait
+type = "line_wait"
+clock = "cpu"
+cpu = "maincpu"
+inputs = { vrtc = "vrtc", line_hz = "monitor24k ? 24826 : 15980", rows = "monitor24k ? 400 : 200", held = "monitor24k ? 867 : 805" }
 
 [[device]]
 name = "crtc"
@@ -718,7 +741,7 @@ io = { space = "main_io", base = 0x50 }
 # text DMA holds the Z80 in V1S/N (V1H/V2 fetch text from the separate high-speed VRAM)
 cpu = "maincpu"
 dmac = "dmac"
-inputs = { line_hz = "monitor24k ? 24830 : 15980", lines = "monitor24k ? 448 : 262", vrtc_lines = "monitor24k ? 48 : 62", busreq_x100 = "clock8m ? 1058 : 595", busreq_on = "(basic_mode == 0 || basic_mode == 3)" }
+inputs = { line_hz = "monitor24k ? 24826 : 15980", lines = "monitor24k ? 448 : 256", vrtc_lines = "monitor24k ? 48 : 56", busreq_x100 = "clock8m ? 1058 : 600", busreq_on = "v1s" }
 outputs = { vrtc = "vrtc", display = "crtc_display" }
 
 [[device]]

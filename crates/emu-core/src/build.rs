@@ -714,6 +714,18 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             }
             w.spaces[i].bus_wait = Some(e);
         }
+        if let Some(n) = &s.hold {
+            let d = *dev_ids.get(n.as_str()).ok_or_else(|| format!("space '{}': hold: unknown device '{}'", s.name, n))?;
+            w.spaces[i].hold_dev = d as u16 + 1;
+        }
+        if let Some(src) = &s.hold_when {
+            let k = compile(&mut w, src, &[]).map_err(|e| format!("space '{}': hold_when: {}", s.name, e))?;
+            let e = w.exprs[k as usize].clone();
+            for d in e.deps.iter().copied() {
+                w.signals.listen(d, Listener::SpaceWait(i as u32));
+            }
+            w.spaces[i].hold_when = Some(e);
+        }
     }
     for (i, s) in cfg.iospace.iter().enumerate() {
         if let Some(h) = &s.hook {

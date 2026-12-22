@@ -275,6 +275,9 @@ mask = 0xFF        # ポートアドレスのデコード幅
 * `[[map]]` の `hold = "部品名"`: そのページへのアクセスの前に部品に問い合わせ、部品が CPU を待たせる
   (`blank_wait`: 表示中のアクセスは次の水平帰線まで WAIT。MZ-700 の VRAM。
   `vram_snow`: 待たせずに、表示中のアクセスの位置に黒い線を出す。PC-8801 V1S の高速描画)
+* `[[space]]` の `hold = "部品名"`: 命令フェッチも含め、その空間へのすべてのアクセスの前に問い合わせる。
+  `hold_when` に式を書くと、それが 0 でない間だけ (`line_wait`: 各ラインの決まった部分では CPU がバスを使えない。
+  PC-8801 V1S で GVRAM を選んでいる間)
 * `upd3301` の `cpu` / `dmac` / `busreq_x100`: テキスト DMA が表示ラインごとに CPU を止める (PC-8001 / PC-8801)
 
 ```toml
@@ -374,7 +377,7 @@ layers = [                      # 奥から手前へ
 | `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可。`remote` をつなぐと MZ の M-ON: 立ち上がりごとにモーターのフリップフロップが入り切りし (電源投入時は切)、入っている間だけテープが動く | `short_us`, `long_us`; in: `motor`, `wdata`, `remote`; out: `rdata`, `sense` (PLAY / RECORD が押されている), `motor_on` (押されていてモーターも入っている。MZ の PC4) |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |
-| `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines`; out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
+| `upd3301` | CRTC + フレームタイミング | in: `line_hz`, `lines`, `vrtc_lines` (この 2 つは CRTC が設定されるまでの値。その後の 1 画面のライン数は、設定された (行数 + 帰線の行数) × 文字の高さ); out: `vrtc`, `display`; テキスト DMA のバス占有: `cpu`, `dmac`, in: `busreq_x100` (転送 1 バイトあたりの CPU クロック x100、0 = なし), `busreq_on` |
 | `p66_disk` | PC-6601 の内蔵ドライブ: uPD765A と 1KB の DMA バッファ。レジスタ 0-3 バッファ (D0h〜D3h。位置はポートの上位アドレス)、4 D4h、5 D6h、6 D8h、7 DAh (転送量 (0Fh - n) x 256)、8 DCh (FDC ステータス)、9 DDh (FDC データ)、10 DEh、11 B1h (bit 2: 外付け)、12 B2h (FDC 割り込み中 FFh)、13 B3h。`dd = 1` で PC-6601SR の 80 トラック (1DD) ドライブ: 1DD のディスク (D88 のメディア種別 10h) はシリンダ n がトラック 2n、1D のディスクは PC6001VX と同じくシリンダ n がイメージのトラック n (1D のトラック t は 2t にあるので、プログラムがダブルステップする)。新規ディスクは 1DD (トラック 18 に 1D のディスク BASIC のディレクトリ) | `drives`, `slot_prefix`, `sector_gap_us`, `dd` |
 | `upd765` | FDC + D88 ドライブ (MSX の 720KB / 360KB `.dsk` も、X68000 の XDF・DIM も)。SENSE DRIVE STATUS は INT を出さない。SENSE INTERRUPT STATUS はシークの終了を、ディスクの出し入れによるレディ変化より先に返す。書き込み禁止 (D88 ヘッダの 1Ah = 10h か読み取り専用のファイルで入り、メニューで切り替え) は ST3 の bit 6 で見え、WRITE DATA / WRITE DELETED DATA / FORMAT TRACK は異常終了 + ST1 NW | `drives`, `slot_prefix`, `byte_us`, `gap3`, `seek_without_disk` (1: ディスクのないドライブでも SEEK / RECALIBRATE が正常終了。既定 0 はノットレディで異常終了。どちらでも `drives` を超えるつながっていないドライブの RECALIBRATE は異常終了 + EC。PC-80S31 の ROM は正常終了したドライブを数える), `check_density` (1: セクタの記録密度 (FM/MFM) がコマンドの MF と合わないと読めない); in: `tc` (立ち上がりでターミナルカウント), `hd_mode` (つないだとき: bit n = 1 でドライブ n が 2HD モード。密度の違うディスクは読めず、フォーマットでその密度になる), `ready` (つないだとき: bit n がユニット n の READY。ディスクの有無は見ない。コマンドの合間に見て、変わると INT を出し、SENSE INTERRUPT STATUS が C0h + ユニット (ノットレディになったときは C8h + ユニット) を 1 つずつ返す。X68000 は 4 ユニットに同じ 1 本をつなぐ); out: `int`, `drq` (`dma = true`) |
 | `pc98_sasi` | PC-9801-27 相当の SASI ハードディスクインターフェイス。レジスタ 0 データ (80h)、1 制御 OCR (82h 書き: CHEN・NRDSW・SEL・RST・DMAE・INTE) / 状態 ISR (82h 読み: NRDSW = 1 で REQ・BSY・MSG・C/D・I/O・INT、0 でドライブ種別 5MB 000 / 10MB 001 / 20MB 100 / 40MB 110 / なし 111)、2 DMA 応答。ドライブ #1・#2 は ID 0 のコントローラの LUN 0・1 (スロット `hdd0`・`hdd1`)。DMAE: データフェーズの間 DRQ、TC 以後は DMAE を書き直すまで止まる。INTE: ステータスフェーズ (と DMA を使わないデータフェーズ) で INT。イメージ: `.hdi`・`.nhd`・`.thd`・ベタ (256 バイトセクタ)。新しいディスク: 5 / 10 / 20 / 40MB の `.hdi`。ターゲット側 (SASI コマンド: TEST UNIT READY・REZERO・REQUEST SENSE・FORMAT・READ(6)・WRITE(6)・SEEK ほか) は `emu-chips` の `sasi.rs`、イメージ形式は `hdimage.rs` で、ほかの機種と共用 | `slot_prefix` (`hdd`); in: `tc`, `connected` (0: ボードなし。既定 1); out: `irq`, `drq` |
@@ -438,6 +441,7 @@ layers = [                      # 奥から手前へ
 | `upd3301_text` | uPD3301 方式のテキスト画面。PC-8801 の 640x200 白黒グラフィックも描く (各ドットはその位置の文字のアトリビュート色) | `crtc`, `dmac`, `text_space`, `font` または `font_space`, `palette`, `gfx_region`, `gfx_planes`, `gfx_planes320` (320x200 版のプレーン: 1 ライン 40 バイト、ドットは横 2 倍。PC-8001mkIISR の 6 プレーンのアトリビュートグラフィック), `gfx_palette` (ドットの色をこのパレットから。無ければ `palette`); in: `cols80`, `mono`, `text_on`, `gfx_on`, `gfx_mask`, `gfx320` (`gfx_planes320` を使う), `gfx_over` (ドットを文字の上に) |
 | `video_timing` | 同期タイミング | `hblank` (水平帰線の割合); in: `line_hz`, `lines`, `vblank_lines`, `hblank_permille` (帰線の割合を式で、千分率); out: `vblank`, `hblank` |
 | `blank_wait` | 水平帰線の間だけ触れるメモリ (`[[map]]` の `hold` に指定。表示中のアクセスは次の帰線開始まで CPU を待たせる) | `clock` (CPU のクロック), `cpu`; in: `hblank`, `line_hz` |
+| `line_wait` | 表示がライン先頭から一定の割合だけバスを占有する (`[[space]]` か `[[map]]` の `hold` に指定。その間のアクセスは残りの部分まで CPU を待たせる。帰線中は待たない) | `clock` (CPU のクロック), `cpu`; in: `vrtc`, `line_hz`, `rows` (表示ライン数), `held` (占有する割合、千分率) |
 | `vram_snow` | 表示と競合したアクセスのノイズ (`[[map]]` の `hold` に指定し、screen のレイヤーにも置く。表示中のアクセスごとに、そのときのビーム位置に黒い線を描く。帰線中と水平帰線の部分は出ない) | `width` (640), `dots` (線の長さ、8); in: `on`, `vrtc`, `line_hz`, `rows` (表示ライン数), `visible_permille` (1 ラインのうち表示部分の割合、千分率) |
 | `pc88_alu` | PC-88 GVRAM ALU (専用ゲートアレイ) | `gvram`; in: `ctrl1`, `ctrl2` |
 
