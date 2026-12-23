@@ -19,6 +19,8 @@ mod gui;
 mod pads;
 mod paths;
 mod png;
+#[cfg(windows)]
+mod rawmouse;
 mod settings;
 
 use emu_modules::emu_core::{self, key_code, Machine, MS, SEC, US};
@@ -379,6 +381,11 @@ fn headless(mut m: Machine, a: &Args) -> Result<(), String> {
 /// Create the event loop, optionally forcing the Linux display backend.
 pub(crate) fn make_event_loop(backend: Option<&str>) -> Result<winit::event_loop::EventLoop<()>, String> {
     let mut b = winit::event_loop::EventLoop::builder();
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        b.with_msg_hook(rawmouse::hook);
+    }
     match backend {
         None => {}
         #[cfg(all(unix, not(target_os = "macos")))]

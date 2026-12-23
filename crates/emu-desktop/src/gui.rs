@@ -2754,6 +2754,12 @@ impl ApplicationHandler for Gui {
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
         // raw motion: it keeps coming with the cursor held at the window's edge
         if let DeviceEvent::MouseMotion { delta } = ev {
+            // on Windows winit takes a remote pointer's positions for motion: our own reading
+            #[cfg(windows)]
+            let delta = {
+                let _ = delta;
+                crate::rawmouse::take()
+            };
             if self.mouse_grab {
                 self.mouse_d.0 += delta.0;
                 self.mouse_d.1 += delta.1;
