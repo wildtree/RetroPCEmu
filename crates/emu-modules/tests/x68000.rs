@@ -592,6 +592,23 @@ fn boots_to_the_prompt(file: &str, rom: &str) -> Option<Machine> {
     Some(m)
 }
 
+/// A disk opened over the one in the drive, without taking that out first: Human68k
+/// notices, and DIR lists the new disk (it keeps the directory it has read until it
+/// has seen the drive empty).
+#[test]
+fn human68k_notices_a_disk_opened_over_another() {
+    let Some(mut m) = boots_to_the_prompt("x68000.toml", "IPLROM.DAT") else { return };
+    // the system disk again with one of its files renamed
+    let mut disk = system_disk().unwrap();
+    let at = disk.windows(11).position(|w| w == b"AUTOEXECBAT").expect("AUTOEXEC.BAT on the system disk");
+    for name in ["ZZSWAP01", "ZZSWAP02"] {
+        disk[at..at + 8].copy_from_slice(name.as_bytes());
+        m.insert_media("fdd0", disk.clone(), "other.xdf").unwrap();
+        run_script(&mut m, "t:cls;k:Enter;wait:1;t:dir;k:Enter;wait:8");
+        assert!(row_starts_with(&mut m, name).is_some(), "DIR does not list {}:\n{}", name, text_rows(&mut m, 32));
+    }
+}
+
 // ------------------------------------------------------------------ hard disks
 
 /// A 10MB SASI disk (the blocks alone): block n holds n's low byte.

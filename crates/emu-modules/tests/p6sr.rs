@@ -487,9 +487,12 @@ fn pc6601sr_drive_is_80_tracks_and_double_steps_1d_disks() {
     assert_eq!(id_at(&mut m, 79), Some(79));
     // a 1D disk (track t at entry 2t): found at cylinder 2t
     m.insert_media("fdd0", d88_at(0x00, &[(0, 0), (2, 1)]), "1d.d88").unwrap();
+    // (a drive stands empty for a moment while its disk is changed)
+    m.run_for(250 * MS);
     assert_eq!(id_at(&mut m, 1), None, "odd cylinder: between 1D tracks");
     assert_eq!(id_at(&mut m, 2), Some(1));
     // the blank disk is 1DD, formatted to cylinder 79
     m.media_command("fdd0", emu_core::MediaCmd::NewBlank).unwrap();
+    m.run_for(250 * MS);
     assert_eq!(id_at(&mut m, 79), Some(79));
 }

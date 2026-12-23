@@ -601,10 +601,11 @@ impl Device for Pc6031 {
                 d.cur = i;
             }
             MediaCmd::WriteProtect(on) => {
-                if let Some(x) = d.disk_mut() {
+                if let Some(x) = d.disks.get_mut(d.cur) {
                     x.write_protect = on;
                 }
             }
+            MediaCmd::WriteProtectAll(on) => d.disks.iter_mut().for_each(|x| x.write_protect = on),
             MediaCmd::NewBlank => {
                 // the SR unit takes 1DD disks too: give it one it can use either way
                 let mut x = if sr { blank_1dd_basic() } else { blank_basic() };

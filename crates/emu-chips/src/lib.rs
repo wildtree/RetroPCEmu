@@ -29,6 +29,7 @@ pub mod cartridge;
 pub mod p6cart;
 pub mod p66disk;
 pub mod p6sr;
+pub mod swap;
 pub mod tape;
 pub mod t77;
 pub mod upd765;

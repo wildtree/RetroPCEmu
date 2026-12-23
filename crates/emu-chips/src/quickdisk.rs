@@ -25,6 +25,7 @@
 //!
 //! regs:    0 = ch A data, 1 = ch B data, 2 = ch A control, 3 = ch B control
 
+use crate::swap;
 use emu_core::state::StateField;
 use emu_core::{BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, StateIo, Time, SEC, US};
 use std::collections::VecDeque;
@@ -94,6 +95,8 @@ pub struct QuickDisk {
     // ---- the disk
     track: Vec<u16>,
     loaded: bool,
+    /// the machine finds the drive empty: the disk has just been changed (`swap`)
+    empty: bool,
     name: String,
     format: Format,
     modified: bool,
@@ -118,6 +121,7 @@ impl QuickDisk {
             ch: Default::default(),
             track: vec![],
             loaded: false,
+            empty: false,
             name: String::new(),
             format: Format::Qdf,
             modified: false,
@@ -147,10 +151,10 @@ impl QuickDisk {
                     v |= 0x04;
                 }
                 if c == 0 {
-                    if self.loaded {
+                    if self.present() {
                         v |= 0x08;
                     }
-                    if !(self.loaded && self.protect) {
+                    if !(self.present() && self.protect) {
                         v |= 0x20;
                     }
                     // waiting at a gap with no hunt: what the SIO sees as a break
@@ -274,13 +278,18 @@ impl QuickDisk {
 
     // ------------------------------------------------------------ drive
 
+    /// The machine finds a disk in the drive.
+    fn present(&self) -> bool {
+        self.loaded && !self.empty
+    }
+
     fn waiting_at_gap(&self) -> bool {
         self.motor && !self.writing && self.on_track && self.track.get(self.pos) == Some(&GAP)
     }
 
     /// Hand bytes to the receiver until it is full or the head reaches a gap.
     fn pump(&mut self, ctx: &mut Ctx) {
-        if !self.motor || self.writing || !self.on_track || !self.loaded {
+        if !self.motor || self.writing || !self.on_track || !self.present() {
             return;
         }
         let mut moved = false;
@@ -410,6 +419,7 @@ impl Device for QuickDisk {
             c.reset();
         }
         ctx.cancel(self.id, EV_TX);
+        self.empty = swap::after_reset(self.empty, self.id, 0, ctx);
     }
     fn io_regs(&self) -> u32 {
         4
@@ -447,6 +457,7 @@ impl Device for QuickDisk {
                 }
             }
             EV_TX => self.ch[0].tx_busy = false,
+            swap::EV_SWAP => self.empty = false,
             _ => {}
         }
     }
@@ -465,6 +476,10 @@ impl Device for QuickDisk {
             (mzt_to_track(&data)?, Format::Mzt)
         };
         self.stop(ctx);
+        // in the place of another disk (not the same again, under a new name)
+        if self.loaded && self.track != track {
+            self.empty = swap::begin(self.id, 0, ctx);
+        }
         self.track = track;
         self.format = format;
         self.loaded = true;
@@ -475,6 +490,9 @@ impl Device for QuickDisk {
     fn media_eject(&mut self, _slot: usize, ctx: &mut Ctx) -> Option<Vec<u8>> {
         self.stop(ctx);
         let out = if self.loaded && self.modified { self.media_save(0) } else { None };
+        if self.loaded {
+            self.empty = swap::begin(self.id, 0, ctx);
+        }
         self.loaded = false;
         self.track.clear();
         self.name.clear();
@@ -508,6 +526,9 @@ impl Device for QuickDisk {
             MediaCmd::WriteProtect(on) => self.protect = on,
             MediaCmd::NewBlank => {
                 self.stop(ctx);
+                if self.loaded {
+                    self.empty = swap::begin(self.id, 0, ctx);
+                }
                 self.track.clear();
                 self.format = Format::Qdf;
                 self.loaded = true;
@@ -546,6 +567,9 @@ impl Device for QuickDisk {
         s.f(&mut self.first_byte);
         s.f(&mut self.write_end);
         s.f(&mut self.activity);
+        if s.loading() {
+            self.empty = false;
+        }
     }
 }
 

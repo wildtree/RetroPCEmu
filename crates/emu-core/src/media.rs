@@ -84,6 +84,8 @@ pub enum MediaCmd {
     /// Set or clear the current image's write-protect tab; the controller then
     /// reports it to the software and refuses writes and formats.
     WriteProtect(bool),
+    /// The tabs of all the disks of a multi-disk image.
+    WriteProtectAll(bool),
     /// Insert a blank (unformatted) medium.
     NewBlank,
     /// Insert a new, empty hard disk of this many megabytes (one of the device's

@@ -455,11 +455,7 @@ impl Machine {
         if st.images.len() <= 1 {
             return self.media_command(slot, MediaCmd::WriteProtect(true));
         }
-        for i in 0..st.images.len() {
-            self.media_command(slot, MediaCmd::SelectImage(i))?;
-            self.media_command(slot, MediaCmd::WriteProtect(true))?;
-        }
-        self.media_command(slot, MediaCmd::SelectImage(st.current_image))
+        self.media_command(slot, MediaCmd::WriteProtectAll(true))
     }
 
     /// The sizes (MB) of the new hard disks the slot can make (`MediaCmd::NewHardDisk`).

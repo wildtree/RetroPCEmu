@@ -20,6 +20,7 @@
 //!          of a type I command; the X1 gives it 2MHz)
 
 use crate::d88::{Disk, Sector};
+use crate::swap;
 use emu_core::state::StateField;
 use emu_core::{state_enum, BuildCtx, Ctx, DevId, Device, MediaCmd, MediaInfo, MediaKind, MediaStatus, SigId, StateIo, Time, MS, US};
 
@@ -118,14 +119,17 @@ struct Drive {
     activity: u64,
     /// sector index the next read address returns
     next_id: usize,
+    /// the machine finds the drive empty: the disk has just been changed (`swap`)
+    empty: bool,
 }
 
 impl Drive {
+    /// The disk the machine finds in the drive.
     fn disk(&self) -> Option<&Disk> {
-        self.disks.get(self.cur)
+        self.disks.get(self.cur).filter(|_| !self.empty)
     }
     fn disk_mut(&mut self) -> Option<&mut Disk> {
-        self.disks.get_mut(self.cur)
+        self.disks.get_mut(self.cur).filter(|_| !self.empty)
     }
 }
 
@@ -146,6 +150,9 @@ impl StateField for Drive {
         s.f(&mut self.cyl);
         s.f(&mut self.activity);
         s.f(&mut self.next_id);
+        if s.loading() {
+            self.empty = false;
+        }
     }
 }
 
@@ -718,6 +725,9 @@ impl Device for Mb8877 {
         for t in [EV_TYPE1, EV_SEARCH, EV_BYTE, EV_RNF, EV_LOST] {
             ctx.cancel(self.id, t);
         }
+        for (i, d) in self.drives.iter_mut().enumerate() {
+            d.empty = swap::after_reset(d.empty, self.id, i, ctx);
+        }
         self.status = 0;
         self.cmd = Cmd::None;
         self.command = 0;
@@ -789,6 +799,12 @@ impl Device for Mb8877 {
             EV_RNF => self.finish(ST_RNF, ctx),
             EV_LOST => self.lost(ctx),
             EV_MOTOR => self.spinning = ctx.signal(self.in_motor) != 0,
+            t if t >= swap::EV_SWAP => {
+                // the disk that was put in is in the drive now
+                if let Some(d) = self.drives.get_mut((t - swap::EV_SWAP) as usize) {
+                    d.empty = false;
+                }
+            }
             _ => {}
         }
     }
@@ -799,20 +815,28 @@ impl Device for Mb8877 {
     fn media_info(&self, slot: usize) -> MediaInfo {
         MediaInfo { kind: MediaKind::Floppy, label: format!("Drive {}", slot + 1), extensions: vec!["d88".into(), "d77".into(), "2d".into()] }
     }
-    fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, _ctx: &mut Ctx) -> Result<(), String> {
+    fn media_insert(&mut self, slot: usize, data: Vec<u8>, name: &str, ctx: &mut Ctx) -> Result<(), String> {
         let raw = Disk::parse_d88(&data).is_err();
         let disks = Disk::load(&data)?;
+        let old = self.media_save(slot);
         let d = self.drives.get_mut(slot).ok_or("no such drive")?;
         d.disks = disks;
-        d.cur = 0;
+        let first = std::mem::take(&mut d.cur) == 0;
         d.name = name.to_string();
         d.raw = raw;
+        // in the place of another disk (not the same again, under a new name)
+        if old.is_some() && !(first && old == self.media_save(slot)) {
+            self.drives[slot].empty = swap::begin(self.id, slot, ctx);
+        }
         Ok(())
     }
-    fn media_eject(&mut self, slot: usize, _ctx: &mut Ctx) -> Option<Vec<u8>> {
+    fn media_eject(&mut self, slot: usize, ctx: &mut Ctx) -> Option<Vec<u8>> {
         let dirty = self.drives.get(slot)?.disks.iter().any(|x| x.dirty);
         let out = if dirty { self.media_save(slot) } else { None };
         let d = self.drives.get_mut(slot)?;
+        if !d.disks.is_empty() {
+            d.empty = swap::begin(self.id, slot, ctx);
+        }
         d.disks.clear();
         d.name.clear();
         out
@@ -844,28 +868,35 @@ impl Device for Mb8877 {
             },
             current_image: d.cur,
             modified: d.disks.iter().any(|x| x.dirty),
-            write_protected: d.disk().is_some_and(|x| x.write_protect),
+            write_protected: d.disks.get(d.cur).is_some_and(|x| x.write_protect),
             activity: d.activity,
             tape: None,
         }
     }
-    fn media_command(&mut self, slot: usize, cmd: MediaCmd, _ctx: &mut Ctx) -> Result<(), String> {
+    fn media_command(&mut self, slot: usize, cmd: MediaCmd, ctx: &mut Ctx) -> Result<(), String> {
         let d = self.drives.get_mut(slot).ok_or("no such drive")?;
         match cmd {
             MediaCmd::SelectImage(i) => {
                 if i >= d.disks.len() {
                     return Err("no such image".into());
                 }
+                if i != d.cur {
+                    d.empty = swap::begin(self.id, slot, ctx);
+                }
                 d.cur = i;
             }
             MediaCmd::WriteProtect(on) => {
-                if let Some(x) = d.disk_mut() {
+                if let Some(x) = d.disks.get_mut(d.cur) {
                     x.write_protect = on;
                 }
             }
+            MediaCmd::WriteProtectAll(on) => d.disks.iter_mut().for_each(|x| x.write_protect = on),
             MediaCmd::NewBlank => {
                 let mut x = Disk::blank(0x00);
                 x.dirty = true;
+                if !d.disks.is_empty() {
+                    d.empty = swap::begin(self.id, slot, ctx);
+                }
                 d.disks = vec![x];
                 d.cur = 0;
                 d.name = "(blank)".into();
