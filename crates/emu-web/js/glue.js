@@ -41,11 +41,14 @@ export function setup(canvasId) {
     // the buttons are the machine's, and egui sees none of them
     const onMouse = (e) => {
         if (document.pointerLockElement !== canvas) return;
-        // pointer events only (a stopped pointerdown also drops the mouse events)
-        if (e.type === 'pointermove') {
-            mouseDx += e.movementX;
-            mouseDy += e.movementY;
+        // pointer events (a stopped pointerdown also drops the mouse events)
+        // for the buttons; the motion too, but not every browser puts it in them: then
+        // it is in the mousemove that follows
+        if (e.type === 'pointermove' || (e.type === 'mousemove' && !pointerMoved)) {
+            mouseDx += e.movementX || 0;
+            mouseDy += e.movementY || 0;
         }
+        if (e.type === 'pointermove') pointerMoved = !!(e.movementX || e.movementY);
         if (e.type.startsWith('pointer')) mouseButtons = e.buttons & 7;
         e.stopPropagation();
         e.preventDefault();
@@ -62,6 +65,7 @@ export function setup(canvasId) {
 let mouseDx = 0;
 let mouseDy = 0;
 let mouseButtons = 0;
+let pointerMoved = false;
 
 /** Ask for the pointer lock on the canvas (after a click: the browser wants one). */
 export function mouseLock() {

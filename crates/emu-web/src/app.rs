@@ -396,6 +396,8 @@ pub struct WebApp {
     /// the canvas holds the pointer lock: the mouse drives the machine's (a click on
     /// the screen of a machine that has one; Esc, the menu key or Ctrl+F10 ends it)
     mouse_locked: bool,
+    /// its motion not sent yet (less than a pixel)
+    mouse_d: (f64, f64),
     mouse_buttons: u32,
     pads: Vec<glue::PadEv>,
     held: HashSet<String>,
@@ -548,6 +550,7 @@ impl WebApp {
             pad_sent: HashMap::new(),
             soft_pad: 0,
             mouse_locked: false,
+            mouse_d: (0.0, 0.0),
             mouse_buttons: 0,
             pads: vec![],
             held: HashSet::new(),
@@ -645,13 +648,21 @@ impl WebApp {
     fn mouse(&mut self) {
         let locked = glue::mouse_locked();
         let (dx, dy, buttons) = glue::take_mouse();
+        // whole pixels to the machine; the rest waits for the next frame (with the
+        // page zoomed or the display scaled, a slow motion is less than one a frame)
+        self.mouse_d.0 += dx;
+        self.mouse_d.1 += dy;
         if locked != self.mouse_locked {
             self.mouse_locked = locked;
+            self.mouse_d = (0.0, 0.0);
             if locked {
                 self.notify(t("マウスをこの機種で使います (Esc かメニューキーで解放)", "The mouse now drives the machine (Esc or the menu key lets it go)"));
             }
         }
         let buttons = if locked { buttons } else { 0 };
+        let (dx, dy) = (self.mouse_d.0.trunc(), self.mouse_d.1.trunc());
+        self.mouse_d.0 -= dx;
+        self.mouse_d.1 -= dy;
         if let Some(m) = &mut self.m {
             if dx != 0.0 || dy != 0.0 || buttons != self.mouse_buttons {
                 m.mouse(dx as i32, dy as i32, buttons);
