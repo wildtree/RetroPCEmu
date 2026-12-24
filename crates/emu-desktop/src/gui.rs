@@ -135,6 +135,8 @@ enum Action {
     Save(String),
     SaveAsDialog(String),
     SaveAs(String, PathBuf),
+    /// do what waits in `unsaved`, dropping the changes
+    Discard,
     Media(String, MediaCmd),
     SetSwitch(String, u32),
     /// forget what the machine's battery keeps, and reset
@@ -436,7 +438,9 @@ pub struct Gui {
     /// the panel page drawn last frame (a page's first frame only sizes it, and
     /// its buttons cannot take the focus then)
     panel_drawn: Option<Panel>,
-    confirm_quit: bool,
+    /// What was asked for (quit, another machine, another disk) while these slots'
+    /// changes could not be written to their files: it waits for the user's word.
+    unsaved: Option<(Action, Vec<String>)>,
     /// the battery-backed memory as it is in its file, and when it was last compared
     battery_saved: Vec<u8>,
     battery_check: Instant,
@@ -684,7 +688,7 @@ impl Gui {
             tab_again: false,
             tool_sel: 0,
             panel_drawn: None,
-            confirm_quit: false,
+            unsaved: None,
             battery_saved: vec![],
             battery_check: Instant::now(),
             message: None,
@@ -978,10 +982,12 @@ impl Gui {
 
     /// Put an image into a slot; false (and a message) when it does not go in.
     fn insert(&mut self, slot: &str, path: &Path) -> bool {
+        // write back whatever was in the slot before reading the file: it may be the same one
+        if !self.saved_or_ask(vec![slot.to_string()], || Action::Insert(slot.to_string(), path.to_path_buf())) {
+            return false;
+        }
         match std::fs::read(path) {
             Ok(data) => {
-                // write back whatever was in the slot before
-                self.write_back(slot);
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 match self.m.insert_media(slot, data, &name) {
                     Ok(()) => {
@@ -1071,13 +1077,22 @@ impl Gui {
         }
     }
 
-    fn unsaved_media(&self) -> Vec<String> {
-        self.m
-            .media_slots()
-            .into_iter()
-            .filter(|s| self.m.media_status(&s.name).is_some_and(|st| st.loaded && st.modified) && self.write_back_path(&s.name).is_none())
-            .map(|s| s.name)
-            .collect()
+    /// Write the slots' changes to their files before `next` takes them away. If some
+    /// cannot be saved, false: the user is asked first, and `next` is done after that.
+    fn saved_or_ask(&mut self, slots: Vec<String>, next: impl FnOnce() -> Action) -> bool {
+        let failed: Vec<String> = slots.into_iter().filter(|s| !self.write_back(s)).collect();
+        if failed.is_empty() {
+            return true;
+        }
+        self.unsaved = Some((next(), failed));
+        if self.mouse_grab {
+            self.grab_req = Some(false); // the question needs the pointer
+        }
+        false
+    }
+
+    fn all_slots(&self) -> Vec<String> {
+        self.m.media_slots().into_iter().map(|s| s.name).collect()
     }
 
     /// Key events from the on-screen keyboard: the machine's own keys, by position
@@ -1104,9 +1119,10 @@ impl Gui {
         let built = crate::load_machine(&path);
         match built {
             Ok(m) => {
-                for s in self.m.media_slots() {
-                    self.write_back(&s.name);
+                if !self.saved_or_ask(self.all_slots(), || Action::LoadMachine(path.clone())) {
+                    return;
                 }
+                self.unsaved = None;
                 self.store_battery();
                 self.release_pads();
                 let _ = self.soft_kbd.release_all();
@@ -1310,8 +1326,7 @@ impl Gui {
             }
             Action::Attach(slot, on) => self.set_attached(&slot, on),
             Action::Eject(slot) => {
-                if !self.write_back(&slot) {
-                    self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
+                if !self.saved_or_ask(vec![slot.clone()], || Action::Eject(slot.clone())) {
                     return;
                 }
                 if self.attached(&slot) {
@@ -1352,11 +1367,25 @@ impl Gui {
                         let kind = self.slot_info(&slot).map(|i| kind_key(i.kind)).unwrap_or("other");
                         self.settings.machine(&self.machine_path).add_recent(kind, &p);
                         self.notify(format!("{} → {}", slot, p.display()));
+                        // on with what waited for this (or the question again, for another slot)
+                        if self.unsaved.as_ref().is_some_and(|(_, slots)| slots.contains(&slot)) {
+                            if let Some((next, _)) = self.unsaved.take() {
+                                self.actions.push(next);
+                            }
+                        }
                     }
                     Err(e) => self.notify(format!("{}: {}", p.display(), e)),
                 },
                 None => self.notify(t("保存する内容がありません", "Nothing to save")),
             },
+            Action::Discard => {
+                if let Some((next, slots)) = self.unsaved.take() {
+                    for s in &slots {
+                        self.m.media_saved(s);
+                    }
+                    self.do_action(next);
+                }
+            }
             Action::Media(slot, cmd) => {
                 // changes made before the tab goes on are saved first: a protected
                 // disk is not written back afterwards
@@ -1371,8 +1400,7 @@ impl Gui {
             Action::NewMedia(slot, cmd) => {
                 let keep = self.attached(&slot);
                 if self.m.media_status(&slot).is_some_and(|s| s.loaded) {
-                    if !self.write_back(&slot) {
-                        self.notify(t("変更が保存されていません。「名前を付けて保存」してから取り出してください", "Unsaved changes: use Save As before ejecting"));
+                    if !self.saved_or_ask(vec![slot.clone()], || Action::NewMedia(slot.clone(), cmd.clone())) {
                         return;
                     }
                     self.m.eject_media(&slot);
@@ -1501,11 +1529,8 @@ impl Gui {
     }
 
     fn request_quit(&mut self) {
-        let unsaved = self.unsaved_media();
-        if unsaved.is_empty() || self.confirm_quit {
+        if self.saved_or_ask(self.all_slots(), || Action::Quit) {
             self.quit = true;
-        } else {
-            self.confirm_quit = true;
         }
     }
 
@@ -2007,21 +2032,8 @@ impl Gui {
             });
             self.about = open;
         }
-        if self.confirm_quit {
-            egui::Window::new(t("終了の確認", "Quit?")).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.label(t("保存されていないメディアがあります:", "Unsaved media:"));
-                for s in self.unsaved_media() {
-                    ui.label(format!("  {}", s));
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(t("保存せずに終了", "Quit without saving")).clicked() {
-                        acts.push(Action::Quit);
-                    }
-                    if ui.button(t("キャンセル", "Cancel")).clicked() {
-                        self.confirm_quit = false;
-                    }
-                });
-            });
+        if self.unsaved.is_some() && !self.browser.open {
+            self.ask_unsaved(ctx, &mut acts);
         }
         let labels = BrowserLabels { up: t("上へ", "Up"), file_name: t("ファイル名", "File name"), open: t("開く", "Open"), save: t("保存", "Save"), cancel: t("キャンセル", "Cancel") };
         match self.browser.show(ctx, &labels) {
@@ -2035,6 +2047,46 @@ impl Gui {
         }
         self.hover.set_rects(rects);
         self.actions.extend(acts);
+    }
+
+    /// The changes that could not be saved, and what to do about them.
+    fn ask_unsaved(&mut self, ctx: &egui::Context, acts: &mut Vec<Action>) {
+        let Some((next, slots)) = &self.unsaved else { return };
+        let all = self.m.media_slots();
+        let left: Vec<(String, String)> = slots
+            .iter()
+            .filter_map(|s| {
+                let st = self.m.media_status(s).filter(|st| st.loaded && st.modified)?;
+                Some((s.clone(), format!("{}: {}", slot_label(&all, s), self.shown_name(s, &st))))
+            })
+            .collect();
+        let go_on = if matches!(next, Action::Quit) { t("保存せずに終了", "Quit without saving") } else { t("保存せずに続ける", "Go on without saving") };
+        let mut cancel = left.is_empty(); // saved in the meantime by other means
+        if !cancel {
+            egui::Window::new(t("変更を保存できません", "Changes not saved")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+                ui.label(t("次のメディアへの書き込みを、元のファイルに保存できませんでした。", "What was written to these media could not be saved in their files."));
+                for (slot, name) in left {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        if ui.button(t("別名で保存", "Save as")).clicked() {
+                            acts.push(Action::SaveAsDialog(slot));
+                        }
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(go_on).clicked() {
+                        acts.push(Action::Discard);
+                    }
+                    if ui.button(t("キャンセル", "Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        }
+        if cancel {
+            self.unsaved = None;
+        }
     }
 
     /// In either full screen (or, on the web, with the bars hidden where the
@@ -2052,7 +2104,7 @@ impl Gui {
     /// No panel or dialog is up for Tab to move about in: it is the machine's key
     /// (or, in the keyboard menu's toolbar, nobody's).
     fn machine_has_tab(&self) -> bool {
-        self.panel.is_none() && self.dip.is_none() && !self.about && !self.confirm_quit && !self.browser.open
+        self.panel.is_none() && self.dip.is_none() && !self.about && self.unsaved.is_none() && !self.browser.open
     }
 
     /// The menu key: start working the menu from the keyboard (a toolbar button
@@ -3209,6 +3261,99 @@ mod panel_tests {
         let out = frame(&mut g, &ctx, vec![]);
         assert!(find(&out, "(modified)").is_none(), "still marked after Save");
         assert!(g.write_back("fdd0") && !path.exists(), "saved again with nothing changed");
+    }
+
+    /// What the buttons and dialogs asked for, until nothing more comes of it.
+    fn run_actions(g: &mut Gui) {
+        while !g.actions.is_empty() {
+            for a in std::mem::take(&mut g.actions) {
+                g.do_action(a);
+            }
+        }
+    }
+
+    /// Changes that cannot be written to their file are not lost without a word:
+    /// quitting, another machine, another disk and ejecting all wait for an answer.
+    #[test]
+    fn changes_that_cannot_be_saved_are_asked_about() {
+        let _one = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("emu-unsaved-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a new disk (modified: in no file yet) whose folder is gone
+        let lose = |g: &mut Gui| {
+            g.m.media_command("fdd0", MediaCmd::NewBlank).unwrap();
+            g.media_paths.insert("fdd0".into(), dir.join("gone").join("a.d88"));
+        };
+        let modified = |g: &Gui| g.m.media_status("fdd0").is_some_and(|s| s.loaded && s.modified);
+        lose(&mut g);
+        let blank = g.m.save_media("fdd0").unwrap();
+        let other = dir.join("other.d88");
+        std::fs::write(&other, &blank).unwrap();
+        let (machine, fm7) = (g.machine_path.clone(), PathBuf::from("builtin:fm7_compat.toml"));
+
+        // each of them asks, and Cancel leaves everything as it was
+        for a in [Action::Quit, Action::LoadMachine(fm7.clone()), Action::Insert("fdd0".into(), other.clone()), Action::Eject("fdd0".into()), Action::NewMedia("fdd0".into(), MediaCmd::NewBlank)] {
+            g.do_action(a);
+            assert!(g.unsaved.is_some() && !g.quit && g.machine_path == machine && modified(&g));
+            frame(&mut g, &ctx, vec![]); // the window's first frame only measures it
+            assert!(find(&frame(&mut g, &ctx, vec![]), "Changes not saved").is_some());
+            tap(&mut g, &ctx, "Cancel");
+            run_actions(&mut g);
+            assert!(g.unsaved.is_none() && !g.quit && g.machine_path == machine && modified(&g));
+        }
+
+        // closing the window twice is no answer
+        g.request_quit();
+        g.request_quit();
+        assert!(!g.quit);
+        // saved under another name, it goes on by itself
+        let kept = dir.join("kept.d88");
+        g.do_action(Action::SaveAs("fdd0".into(), kept.clone()));
+        run_actions(&mut g);
+        assert!(g.quit && g.unsaved.is_none());
+        assert_eq!(std::fs::read(&kept).unwrap(), blank);
+
+        // or it goes on without: the disk asked for is in, the old one's file never made
+        g.quit = false;
+        lose(&mut g);
+        g.do_action(Action::Insert("fdd0".into(), other.clone()));
+        frame(&mut g, &ctx, vec![]);
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "Go on without saving");
+        run_actions(&mut g);
+        assert!(g.unsaved.is_none() && !modified(&g) && g.media_paths["fdd0"] == other);
+        assert!(!dir.join("gone").exists());
+
+        // another machine, too
+        lose(&mut g);
+        g.do_action(Action::LoadMachine(fm7.clone()));
+        g.do_action(Action::Discard);
+        assert!(g.unsaved.is_none() && g.machine_path == fm7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opening the file that is in the drive already keeps what was written to it.
+    #[test]
+    fn the_same_file_opened_again_has_the_changes() {
+        let _one = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut g) = gui() else { return };
+        let path = std::env::temp_dir().join(format!("emu-again-test-{}.d88", std::process::id()));
+        g.m.media_command("fdd0", MediaCmd::NewBlank).unwrap();
+        let new = g.m.save_media("fdd0").unwrap();
+        // the file holds an older disk than the drive
+        let mut old = new.clone();
+        old[0] = b'O';
+        std::fs::write(&path, &old).unwrap();
+        g.media_paths.insert("fdd0".into(), path.clone());
+        assert!(g.insert("fdd0", &path));
+        let now = (std::fs::read(&path).unwrap(), g.m.save_media("fdd0").unwrap());
+        for p in [path.clone(), path.with_extension("d88.bak")] {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(now.0 == new && now.1 == new, "the old contents came back");
     }
 }
 
