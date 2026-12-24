@@ -20,6 +20,8 @@
 //!
 //! Notes from building machines go to stderr; stdout carries only the protocol.
 
+mod typing;
+
 use base64::Engine;
 use emu_modules::emu_core::host::{self, key_code};
 use emu_modules::emu_core::{self, Bp, BpKind, DataLayout, FileSystem, Machine, MediaCmd, StateHeader, StepAction, MS};
@@ -29,9 +31,6 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const PROTOCOL: &str = "2025-06-18";
-
-/// type_text: how long before a character's key SHIFT or CAPS changes for it.
-const SHIFT_LEAD: emu_core::Time = 150 * MS;
 
 // ====================================================================== files
 
@@ -95,6 +94,8 @@ struct Server {
     current: String,
     /// snapshots kept in memory, as checkpoints to come back to
     slots: HashMap<String, Vec<u8>>,
+    /// keys that `key` holds down
+    keys_down: Vec<host::KeyCode>,
 }
 
 type ToolResult = Result<Vec<Value>, String>;
@@ -184,6 +185,7 @@ impl Server {
         m.set_audio_rate(48000.0);
         m.reset();
         self.m = Some(m);
+        self.keys_down.clear();
         self.current = want.to_string();
         Ok(file)
     }
@@ -438,57 +440,12 @@ impl Server {
                 let go = self.thaw()?;
                 let hold = arg_u64(a, "hold_ms").unwrap_or(50) * MS;
                 let gap = arg_u64(a, "gap_ms").unwrap_or(50) * MS;
+                let keys_down = self.keys_down.clone();
                 let m = self.machine()?;
-                let any = key_code("KeyA").unwrap();
-                let mut skipped = String::new();
-                for c in s.chars() {
-                    // SHIFT and CAPS go where the character needs them ahead of its key,
-                    // as a person does it (the PC-8001 loses SHIFT or the key when they
-                    // come together), and stay there while the next ones need the same
-                    if m.char_ahead(Some(c).filter(|c| !c.is_control())) {
-                        m.run_for(SHIFT_LEAD);
-                    }
-                    let special = match c {
-                        '\n' | '\r' => Some("Enter"),
-                        '\t' => Some("Tab"),
-                        '\u{8}' => Some("Backspace"),
-                        '\u{1b}' => Some("Escape"),
-                        _ => None,
-                    };
-                    // letters, digits and space also have a key by position: a keyboard
-                    // whose character table leaves them out (they "go by key position")
-                    // falls back to that key, so it must be the real one, not `any`
-                    let by_pos = match c {
-                        'a'..='z' | 'A'..='Z' => key_code(&format!("Key{}", c.to_ascii_uppercase())),
-                        '0'..='9' => key_code(&format!("Digit{}", c)),
-                        ' ' => key_code("Space"),
-                        _ => None,
-                    };
-                    if let Some(k) = special {
-                        let k = key_code(k).unwrap();
-                        m.key_event(k, true);
-                        m.run_for(hold);
-                        m.key_event(k, false);
-                    } else if m.has_char_input() {
-                        let k = by_pos.unwrap_or(any);
-                        m.char_event(k, Some(c), true);
-                        m.run_for(hold);
-                        m.char_event(k, None, false);
-                    } else {
-                        let Some(k) = by_pos else {
-                            skipped.push(c);
-                            continue;
-                        };
-                        m.key_event(k, true);
-                        m.run_for(hold);
-                        m.key_event(k, false);
-                    }
-                    m.run_for(gap);
-                }
-                m.char_ahead(None);
-                let mut msg = format!("{}typed {} characters", go, s.chars().count());
-                if !skipped.is_empty() {
-                    msg += &format!("; skipped (no character input on this machine): {:?}", skipped);
+                let r = typing::type_text(m, &keys_down, &s, hold, gap);
+                let mut msg = format!("{}typed {} characters", go, r.count);
+                if !r.skipped.is_empty() {
+                    msg += &format!("; skipped (this machine's keyboard cannot type them{}): {:?}", if r.kana_stuck { ", or its kana key does nothing now" } else { "" }, r.skipped);
                 }
                 if m.debug_stopped() {
                     msg += &format!("; the debugger stopped the machine part-way ({}), so the rest went in with time frozen", held(m));
@@ -500,6 +457,10 @@ impl Server {
                 let action = arg_str(a, "action").unwrap_or("tap");
                 let hold = arg_u64(a, "hold_ms").unwrap_or(80) * MS;
                 let go = self.thaw()?;
+                self.keys_down.retain(|k| !keys.contains(k));
+                if action == "down" {
+                    self.keys_down.extend(&keys);
+                }
                 let m = self.machine()?;
                 match action {
                     "down" => keys.iter().for_each(|k| m.key_event(*k, true)),
@@ -1155,7 +1116,7 @@ fn tools() -> Value {
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),
-        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS.",
+        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Characters the keyboard cannot type (kanji, graphics) are skipped and named in the result.",
           json!({ "text": { "type": "string" }, "hold_ms": { "type": "integer", "description": "default 50" }, "gap_ms": { "type": "integer", "description": "default 50" }, "screenshot": shot }), &["text"]),
         t("key", "Press keys by position (host key names: KeyA, Digit1, Enter, Space, ShiftLeft, ControlLeft, AltLeft, F1, ArrowUp, Numpad5...). tap: press together, hold, release.",
           json!({ "keys": { "description": "key names: a list, or one string joined with +", "type": ["array", "string"], "items": { "type": "string" } },
@@ -1260,7 +1221,7 @@ fn main() {
             }
         }
     }
-    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new(), slots: HashMap::new() };
+    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![] };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -1341,7 +1302,7 @@ iospace = "io"
     }
 
     fn server() -> Server {
-        Server { machines_dir: None, data: None, m: None, current: String::new(), slots: HashMap::new() }
+        Server { machines_dir: None, data: None, m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![] }
     }
 
     /// A server with the plain machine running and the program in its memory.
@@ -1388,6 +1349,62 @@ iospace = "io"
         }
     }
 
+    /// A character code as the machines have it: ASCII and half-width kana.
+    fn jis(v: u8) -> char {
+        match v {
+            0x20..=0x7E => v as char,
+            0xA1..=0xDF => char::from_u32(0xFF61 + v as u32 - 0xA1).unwrap(),
+            _ => ' ',
+        }
+    }
+
+    /// Katakana as the machines show them, and nothing for a kanji.
+    fn half_width(s: &str) -> String {
+        s.chars().map(|c| typing::half_width(c)).collect()
+    }
+
+    /// The PC-98 has no table of characters: kana, symbols and the kana key all come from
+    /// the on-screen keyboard's legends. The compatible BIOS puts each key on the screen.
+    #[test]
+    fn type_text_finds_kana_and_symbols_on_the_keyboard() {
+        let mut srv = server();
+        srv.machines_dir = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines"));
+        let r = out(srv.call("start", &json!({ "machine": "pc9801vm2_compat" })));
+        assert!(r.starts_with("started"), "{}", r);
+        // STI; ES = A000h; DI = 0; loop: AH = 0; INT 18h; AH = 0; STOSW; JMP loop
+        let mut disk = vec![0xFB, 0xB8, 0x00, 0xA0, 0x8E, 0xC0, 0x33, 0xFF, 0x32, 0xE4, 0xCD, 0x18, 0x32, 0xE4, 0xAB, 0xEB, 0xF7];
+        disk.resize(77 * 2 * 8 * 1024, 0);
+        srv.machine().unwrap().insert_media("fdd0", disk, "keys.hdm").unwrap();
+        srv.call("run", &json!({ "ms": 9000 })).unwrap();
+        let mut from = 0;
+        let mut check = |srv: &mut Server, typed: &str, shown: &str, says: &str| {
+            let r = out(srv.call("type_text", &json!({ "text": typed })));
+            assert!(r.ends_with(says), "{}: {}", typed, r);
+            srv.call("run", &json!({ "ms": 300 })).unwrap();
+            let m = srv.machine().unwrap();
+            let n = shown.chars().count() as u32;
+            let s: String = (from..from + n).map(|i| jis(m.peek("main", 0xA0000 + i * 2).unwrap())).collect();
+            assert_eq!(s, shown, "{}", typed);
+            // and nothing after it
+            assert_eq!(m.peek("main", 0xA0000 + (from + n) * 2), Some(0), "{}", typed);
+            from += n;
+        };
+        check(&mut srv, "1#$%&@[]^-=+*;:,./<>()!?", "1#$%&@[]^-=+*;:,./<>()!?", "typed 24 characters");
+        check(&mut srv, "{|}~_`\\a", "{|}~_`\\a", "typed 8 characters");
+        check(&mut srv, "アガパヴッャュョを「」、。・ー", "ｱｶﾞﾊﾟｳﾞｯｬｭｮｦ｢｣､｡･ｰ", "typed 15 characters");
+        check(&mut srv, "あガa1ｱｶﾞ#", "ｱｶﾞa1ｱｶﾞ#", "typed 8 characters");
+        check(&mut srv, "x漢y♠", "xy", "typed 2 characters; skipped (this machine's keyboard cannot type them): \"漢♠\"");
+        assert_eq!(srv.machine().unwrap().keyboard_lamps() & 2, 0, "kana off again");
+        // left on by the user: letters are letters, and kana are on again after them
+        srv.call("key", &json!({ "keys": "KanaMode" })).unwrap();
+        assert_eq!(srv.machine().unwrap().keyboard_lamps() & 2, 2);
+        check(&mut srv, "z1ン", "z1ﾝ", "typed 3 characters");
+        assert_eq!(srv.machine().unwrap().keyboard_lamps() & 2, 2, "kana still on");
+        // SHIFT held by the user does not get into them
+        srv.call("key", &json!({ "keys": "ShiftLeft", "action": "down" })).unwrap();
+        check(&mut srv, "ツ;ァ", "ﾂ;ｧ", "typed 3 characters");
+    }
+
     /// BASIC gets just what type_text was given: capitals, small letters and the
     /// characters with SHIFT, none lost on the way, also while the user holds SHIFT or
     /// has CAPS on. Needs ROM/<machine>; machines without their ROMs are skipped.
@@ -1404,7 +1421,7 @@ iospace = "io"
                 }
                 _ => (0xE000u32..0x10000).step_by(step).map(|a| m.peek(space, a).unwrap()).collect(),
             };
-            v.iter().map(|&v| if (0x20..0x7F).contains(&v) { v as char } else { ' ' }).collect()
+            v.iter().map(|&v| jis(v)).collect()
         };
         let slow = json!({ "basic_mode": 0, "mem_wait": 1, "clock8m": 0 });
         for (file, rom, switches, boot_ms, enter, space, step) in [
@@ -1438,7 +1455,8 @@ iospace = "io"
                     srv.call("key", &json!({ "keys": held, "action": "down" })).unwrap();
                     srv.call("run", &json!({ "ms": 200 })).unwrap();
                 }
-                srv.call("type_text", &json!({ "text": format!("?\"{}\"", t) })).unwrap();
+                let r = out(srv.call("type_text", &json!({ "text": format!("?\"{}\"", t) })));
+                assert_eq!(r.contains("skipped"), t.contains('漢'), "{}: {}", what, r);
                 if !held.is_empty() {
                     srv.call("key", &json!({ "keys": held, "action": "up" })).unwrap();
                     srv.call("run", &json!({ "ms": 200 })).unwrap();
@@ -1446,6 +1464,7 @@ iospace = "io"
                 srv.call("type_text", &json!({ "text": "\n" })).unwrap();
                 srv.call("run", &json!({ "ms": 800 })).unwrap();
                 let s = shown(&mut srv, space, step);
+                let t = &half_width(t);
                 // printed: without the quotes it has in the line and BASIC's buffers
                 assert!(s.match_indices(t).any(|(i, _)| !s[..i].ends_with('"')), "{}, holding {:?}: {}", what, held, s.split_whitespace().collect::<Vec<_>>().join(" "));
             };
@@ -1453,6 +1472,13 @@ iospace = "io"
             check("((==++A!!a**<<??", "");
             check("Caps XyZ=1", "CapsLock");
             check("Shift xYz-2", "ShiftLeft");
+            check("アイウ aB ガパ ッャョ", "");
+            check("「テスト」、。・ー#1", "");
+            check("aア漢b", "");
+            check("カナ Ab", "ShiftLeft");
+            if file.starts_with("pc88") {
+                check("ab カナ 1", "KanaMode");
+            }
         }
     }
 

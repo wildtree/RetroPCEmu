@@ -5,6 +5,8 @@
 # key; see pc88_keyboard.toml and machines/README.md "画面キーボード".
 # CAP and かな: the software locks them, and their lamps (`led`) show it.
 
+katakana = { key = "CapsLock", led = 0 }   # CAP on: katakana
+
 [[wide.page]]
 name = "full"
 rows = [

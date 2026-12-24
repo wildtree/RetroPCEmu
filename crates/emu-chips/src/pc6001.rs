@@ -739,8 +739,8 @@ impl Device for P6Sub {
         Ok(())
     }
     fn query(&self, key: &str) -> Option<i64> {
-        // the lamp beside かな
-        (key == "lamps").then_some(self.kana as i64)
+        // the lamp beside かな; bit 1, which no keyboard shows, is katakana
+        (key == "lamps").then_some(self.kana as i64 | (self.katakana as i64) << 1)
     }
     fn debug_state(&self) -> String {
         format!(

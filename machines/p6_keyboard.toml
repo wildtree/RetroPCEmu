@@ -5,6 +5,8 @@
 # かな switches kana input in the keyboard's sub-CPU: an ordinary key with a lamp. Its
 # kana are hiragana or katakana (SHIFT + the page key changes that).
 
+katakana = { key = "PageDown", shift = true, led = 1 }   # (no lamp of its own)
+
 [[wide.page]]
 name = "full"
 rows = [

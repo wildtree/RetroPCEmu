@@ -627,6 +627,8 @@ impl SoftKeyboard {
             // a legend too long for a narrow key is cut, not run into the next
             let kp = painter.with_clip_rect(*r);
             let label = if !cjk && !k.label_en.is_empty() { &k.label_en } else { &k.label };
+            // (a key with nothing but a SHIFT legend, PC-98's _, keeps it when narrow)
+            let label = if label.is_empty() && r.width() < MIN_SHIFT_W { &k.shift } else { label };
             let label = &drawable(ui.ctx(), label);
             let lines: Vec<&str> = label.lines().collect();
             let n = lines.len().max(1) as f32;

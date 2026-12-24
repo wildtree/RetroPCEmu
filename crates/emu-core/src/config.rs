@@ -102,9 +102,26 @@ pub struct KeyboardLayout {
     /// with its cursor keys and ten-key pad, where the pages above have them apart
     #[serde(default)]
     pub wide: Option<Box<KeyboardLayout>>,
+    /// Where the keyboard has hiragana and katakana: the key that changes between them
+    #[serde(default)]
+    pub katakana: Option<KatakanaKey>,
     /// No keys at all, only the gamepad (`[machine] keyboard = "pad"`)
     #[serde(skip)]
     pub pad_only: bool,
+}
+
+/// `katakana = { key = "CapsLock", led = 0 }`: with kana on they are katakana while
+/// that lamp is lit, else hiragana. For scripts that type text (emu-mcp).
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct KatakanaKey {
+    /// Host key that changes it (W3C code)
+    pub key: String,
+    /// The key is pressed with SHIFT
+    #[serde(default)]
+    pub shift: bool,
+    /// The bit in the keyboard's `lamps`
+    pub led: u32,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -217,6 +234,9 @@ impl KeyboardLayout {
         let k = self;
         if k.page.is_empty() {
             return Err("no [[page]]".into());
+        }
+        if let Some(c) = k.katakana.as_ref().filter(|c| crate::host::key_code(&c.key).is_none()) {
+            return Err(format!("katakana: unknown host key '{}'", c.key));
         }
         for p in &k.page {
             for key in p.rows.iter().flatten() {

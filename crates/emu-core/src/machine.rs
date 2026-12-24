@@ -211,6 +211,14 @@ impl Machine {
     /// (None on release). A keyboard with a `[chars]` table types that character;
     /// otherwise this is the same as [`key_event`](Self::key_event).
     pub fn char_event(&mut self, key: KeyCode, ch: Option<char>, down: bool) {
+        if !self.char_typed(key, ch, down) {
+            self.key_event(key, down);
+        }
+    }
+
+    /// [`char_event`](Self::char_event) for a character alone: false, and nothing is
+    /// pressed, when no keyboard can type it.
+    pub fn char_typed(&mut self, key: KeyCode, ch: Option<char>, down: bool) -> bool {
         let devs = &self.devs[..];
         let mut ctx = Ctx::new(&mut self.w, devs);
         let mut done = false;
@@ -223,9 +231,7 @@ impl Machine {
             }
         }
         ctx.flush_pending();
-        if !done {
-            self.key_event(key, down);
-        }
+        done
     }
 
     /// Set SHIFT and CAPS for the character a script types next (see
