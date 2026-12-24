@@ -289,6 +289,44 @@ fn keys_reach_the_mfp_usart() {
     assert_eq!(rd(&mut m, 0xE8802F), 0x9E);
 }
 
+/// A script's characters have SHIFT put where they need it ahead of the key: letters
+/// as the CAPS lamp says, whatever the user holds.
+#[test]
+fn a_script_gets_its_capitals() {
+    let mut m = machine(IDLE, &[]);
+    keys_on(&mut m);
+    wr(&mut m, 0xE8802D, 0x01); // TSR: transmitter on
+    fn got(m: &mut Machine) -> Vec<u8> {
+        let mut v = vec![];
+        for _ in 0..30 {
+            m.run_for(MS);
+            if rd(m, 0xE8802B) & 0x80 != 0 {
+                v.push(rd(m, 0xE8802F));
+            }
+        }
+        v
+    }
+    assert!(m.char_ahead(Some('A')));
+    assert_eq!(got(&mut m), [0x70]);
+    assert!(!m.char_ahead(Some('!')));
+    assert!(m.char_ahead(Some('a')));
+    assert_eq!(got(&mut m), [0xF0]);
+    // CAPS on (its bit 0): the other way round
+    wr(&mut m, 0xE8802F, 0xF7);
+    m.run_for(10 * MS);
+    assert_eq!(m.keyboard_lamps(), 0x08);
+    assert!(!m.char_ahead(Some('A')));
+    assert!(m.char_ahead(Some('a')));
+    assert_eq!(got(&mut m), [0x70]);
+    assert!(m.char_ahead(Some('1')));
+    assert_eq!(got(&mut m), [0xF0]);
+    // the user's SHIFT waits until the text is typed
+    m.key_event(key_code("ShiftLeft").unwrap(), true);
+    assert_eq!(got(&mut m), []);
+    assert!(m.char_ahead(None));
+    assert_eq!(got(&mut m), [0x70]);
+}
+
 /// The right Ctrl key is CTRL until a key of the keymap's `[right_ctrl]` goes down
 /// with it: that one is sent instead, without CTRL, and comes up whichever of the
 /// two is let go first. Print Screen, which Windows tells of only when it comes up,

@@ -1124,7 +1124,7 @@ fn tools() -> Value {
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),
-        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Graphic characters of the machine's own set (♠ ┌ █ 年 and so on) go in with its GRAPH key. Characters the keyboard cannot type (kanji) are skipped and named in the result.",
+        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case, but on the MZ-700 and MZ-1500 their keys are pressed without SHIFT and give capitals. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Graphic characters of the machine's own set (♠ ┌ █ 年 and so on) go in with its GRAPH key. Characters the keyboard cannot type (kanji) are skipped and named in the result.",
           json!({ "text": { "type": "string" }, "hold_ms": { "type": "integer", "description": "default 50" }, "gap_ms": { "type": "integer", "description": "default 50" }, "screenshot": shot }), &["text"]),
         t("key", "Press keys by position (host key names: KeyA, Digit1, Enter, Space, ShiftLeft, ControlLeft, AltLeft, F1, ArrowUp, Numpad5...). tap: press together, hold, release.",
           json!({ "keys": { "description": "key names: a list, or one string joined with +", "type": ["array", "string"], "items": { "type": "string" } },
@@ -1420,6 +1420,14 @@ iospace = "io"
         // SHIFT held by the user does not get into them
         srv.call("key", &json!({ "keys": "ShiftLeft", "action": "down" })).unwrap();
         check(&mut srv, "ツ;ァ", "ﾂ;ｧ", "typed 3 characters");
+        // letters keep their case, with that SHIFT, without it, and with CAPS on
+        check(&mut srv, "aBCdE1Fg Z@z", "aBCdE1Fg Z@z", "typed 12 characters");
+        srv.call("key", &json!({ "keys": "ShiftLeft", "action": "up" })).unwrap();
+        check(&mut srv, "aBCdE1Fg Z@z", "aBCdE1Fg Z@z", "typed 12 characters");
+        srv.call("key", &json!({ "keys": "CapsLock" })).unwrap();
+        assert_eq!(srv.machine().unwrap().keyboard_lamps() & 1, 1);
+        check(&mut srv, "aBCdE1Fg Z@z", "aBCdE1Fg Z@z", "typed 12 characters");
+        assert_eq!(srv.machine().unwrap().keyboard_lamps() & 1, 1, "CAPS still on");
     }
 
     /// BASIC gets just what type_text was given: capitals, small letters and the

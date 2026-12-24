@@ -111,6 +111,8 @@ struct Legends {
     /// characters with GRAPH
     graph: HashMap<char, KeyCode>,
     graph_key: Option<GraphKey>,
+    /// the lamp of CAPS: letters are capitals with it or with SHIFT, small with both
+    caps: Option<u32>,
     /// kana come as katakana while this lamp is on: the key that changes it, with SHIFT
     katakana: Option<(KeyCode, bool, u32)>,
 }
@@ -126,6 +128,7 @@ impl Legends {
             Some(bit) => Some(KanaKey::Lamp(code, bit)),
             None => Some(KanaKey::Pair(code, named("ALPHA")?.1)),
         });
+        t.caps = keys.iter().find(|k| k.label == "CAPS").and_then(|k| k.led);
         t.graph_key = keys.iter().find(|k| k.label == "GRAPH" || k.label == "GRPH").and_then(|k| {
             let code = key_code(&k.key)?;
             Some(if k.mode == "sticky" { GraphKey::Hold(code) } else { GraphKey::Pair(code, named("ALPHA")?.1) })
@@ -307,8 +310,14 @@ impl Typist<'_> {
             }
         }
         if let Some(k) = by_pos {
-            self.set_shift(false);
-            self.press(k);
+            // (the MZ-700 has no CAPS: its keys are the capitals)
+            match self.keys.caps.filter(|_| c.is_ascii_alphabetic() && !self.m.has_char_input()) {
+                Some(bit) => self.stroke((k, c.is_ascii_uppercase() != self.lit(bit))),
+                None => {
+                    self.set_shift(false);
+                    self.press(k);
+                }
+            }
         } else if let Some(k) = stroke {
             self.char_ahead(None);
             self.stroke(k);

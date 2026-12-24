@@ -100,6 +100,8 @@ pub struct X68kKeyboard {
     shift_sent: bool,
     /// keys held by character input: (host key, key code, with SHIFT)
     char_held: Vec<(KeyCode, u8, bool)>,
+    /// SHIFT as the next character of a script needs it (`char_ahead`)
+    ahead: Option<bool>,
     queue: VecDeque<u8>,
     sent: u32,
     leds: u8,
@@ -133,6 +135,7 @@ impl X68kKeyboard {
             host_shift: vec![],
             shift_sent: false,
             char_held: vec![],
+            ahead: None,
             queue: VecDeque::new(),
             sent: 0,
             leds: 0xFF,
@@ -162,9 +165,10 @@ impl X68kKeyboard {
         (30 + n * n * 5) * MS
     }
 
-    /// SHIFT as the last character held wants it, else as the host holds it.
+    /// SHIFT as the last character held wants it, or a script's next one, else as the
+    /// host holds it.
     fn sync_shift(&mut self, ctx: &mut Ctx) {
-        let want = self.char_held.last().map_or(!self.host_shift.is_empty(), |h| h.2);
+        let want = self.char_held.last().map(|h| h.2).or(self.ahead).unwrap_or(!self.host_shift.is_empty());
         if want != self.shift_sent {
             self.shift_sent = want;
             self.send(if want { SHIFT } else { SHIFT | 0x80 }, ctx);
@@ -218,6 +222,7 @@ impl Device for X68kKeyboard {
         self.host_shift.clear();
         self.shift_sent = false;
         self.char_held.clear();
+        self.ahead = None;
         self.ctrl_held = [false; 2];
         self.ctrl_taken = false;
         self.ctrl_sent = false;
@@ -283,6 +288,15 @@ impl Device for X68kKeyboard {
             self.sync_shift(ctx);
         }
         true
+    }
+
+    /// Capitals take SHIFT, or none while the CAPS lamp is on.
+    fn char_ahead(&mut self, ch: Option<char>, ctx: &mut Ctx) -> bool {
+        let caps = self.leds & 0x08 == 0;
+        self.ahead = ch.map(|c| if c.is_ascii_alphabetic() { c.is_ascii_uppercase() != caps } else { self.chars.get(&c).is_some_and(|k| k.1) });
+        let before = self.shift_sent;
+        self.sync_shift(ctx);
+        self.shift_sent != before
     }
 
     fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
