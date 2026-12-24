@@ -5,6 +5,21 @@
 # CLR and INS are SHIFT with their keys. CAPS LOCK and カナ stay down on the real
 # keyboard: here a tap locks or unlocks them and the key's lamp (`led`) shows it.
 
+# The graphic characters with GRAPH, for scripts that type text (emu-mcp)
+graph = [
+  "Digit1 土  Digit2 金  Digit3 木  Digit4 水  Digit5 火  Digit6 月  Digit7 日",
+  "Digit8 時  Digit9 分  Digit0 秒  Minus ▋  Equal ▌  IntlYen 年",
+  "KeyQ ●  KeyW ○  KeyE ♠  KeyR ♥  KeyT ♦  KeyY ♣  KeyU ◢",
+  "KeyI ◣  KeyO ▒  KeyP ▊  BracketLeft ▍  BracketRight 円",
+  "KeyA π  KeyS ▘  KeyD ▖  KeyF ▝  KeyG ▗  KeyH ▞  KeyJ ▚",
+  "KeyK □  KeyL ▉  Semicolon ▎  Quote 人  Backslash ╳",
+  "KeyZ ▁  KeyX ▂  KeyC ▃  KeyV ▄  KeyB ▅  KeyN ▆  KeyM ▇",
+  "Comma █  Period ▏  Slash 生  IntlRo 〒",
+  "Numpad0 ╱  Numpad1 └  Numpad2 ┴  Numpad3 ┘  Numpad4 ├  Numpad5 ┼  Numpad6 ┤",
+  "Numpad7 ┌  Numpad8 ┬  Numpad9 ┐  NumpadMultiply ╮  NumpadAdd ╯  NumpadSubtract ╰  NumpadDecimal │",
+  "NumpadDivide ╭  NumpadEqual ─",
+]
+
 [[wide.page]]
 name = "full"
 rows = [

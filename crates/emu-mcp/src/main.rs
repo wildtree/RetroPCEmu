@@ -1116,7 +1116,7 @@ fn tools() -> Value {
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),
-        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Characters the keyboard cannot type (kanji, graphics) are skipped and named in the result.",
+        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Graphic characters of the machine's own set (♠ ┌ █ 年 and so on) go in with its GRAPH key. Characters the keyboard cannot type (kanji) are skipped and named in the result.",
           json!({ "text": { "type": "string" }, "hold_ms": { "type": "integer", "description": "default 50" }, "gap_ms": { "type": "integer", "description": "default 50" }, "screenshot": shot }), &["text"]),
         t("key", "Press keys by position (host key names: KeyA, Digit1, Enter, Space, ShiftLeft, ControlLeft, AltLeft, F1, ArrowUp, Numpad5...). tap: press together, hold, release.",
           json!({ "keys": { "description": "key names: a list, or one string joined with +", "type": ["array", "string"], "items": { "type": "string" } },
@@ -1349,11 +1349,16 @@ iospace = "io"
         }
     }
 
-    /// A character code as the machines have it: ASCII and half-width kana.
+    /// The graphic characters of the PC-8001, PC-8801 and PC-98, from 80h and from E0h.
+    const NEC: [&str; 2] = ["▁▂▃▄▅▆▇█▏▎▍▌▋▊▉┼┴┬┤├▔─│▕┌┐└┘╭╮╰╯", "═╞╪╡◢◣◥◤♠♥♦♣●○╱╲╳円年月日時分秒"];
+
+    /// A character code as the machines have it: ASCII, half-width kana, and graphics.
     fn jis(v: u8) -> char {
         match v {
             0x20..=0x7E => v as char,
             0xA1..=0xDF => char::from_u32(0xFF61 + v as u32 - 0xA1).unwrap(),
+            0x80..=0x9F => NEC[0].chars().nth(v as usize - 0x80).unwrap(),
+            0xE0..=0xF7 => NEC[1].chars().nth(v as usize - 0xE0).unwrap(),
             _ => ' ',
         }
     }
@@ -1393,7 +1398,11 @@ iospace = "io"
         check(&mut srv, "{|}~_`\\a", "{|}~_`\\a", "typed 8 characters");
         check(&mut srv, "アガパヴッャュョを「」、。・ー", "ｱｶﾞﾊﾟｳﾞｯｬｭｮｦ｢｣､｡･ｰ", "typed 15 characters");
         check(&mut srv, "あガa1ｱｶﾞ#", "ｱｶﾞa1ｱｶﾞ#", "typed 8 characters");
-        check(&mut srv, "x漢y♠", "xy", "typed 2 characters; skipped (this machine's keyboard cannot type them): \"漢♠\"");
+        check(&mut srv, "x漢y▒", "xy", "typed 2 characters; skipped (this machine's keyboard cannot type them): \"漢▒\"");
+        // every graphic character, also between others; ■ is █ here, ┏ is ┌, × is ╳
+        let all = NEC.concat();
+        check(&mut srv, &all, &all, "typed 56 characters");
+        check(&mut srv, "ア♠b年 ■カ┏×#", "ｱ♠b年 █ｶ┌╳#", "typed 10 characters");
         assert_eq!(srv.machine().unwrap().keyboard_lamps() & 2, 0, "kana off again");
         // left on by the user: letters are letters, and kana are on again after them
         srv.call("key", &json!({ "keys": "KanaMode" })).unwrap();
@@ -1476,6 +1485,10 @@ iospace = "io"
             check("「テスト」、。・ー#1", "");
             check("aア漢b", "");
             check("カナ Ab", "ShiftLeft");
+            if file.starts_with("pc8") {
+                check("ア♠ aB┌┐年1", "");
+                check("●▅◢╳ b", "ShiftLeft");
+            }
             if file.starts_with("pc88") {
                 check("ab カナ 1", "KanaMode");
             }

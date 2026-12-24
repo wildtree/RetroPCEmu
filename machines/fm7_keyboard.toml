@@ -4,6 +4,19 @@
 # key; see pc88_keyboard.toml and machines/README.md "画面キーボード".
 # The lamps (`led`) of INS, CAP and カナ stand beside their keys on the real one.
 
+# The graphic characters with GRAPH, for scripts that type text (emu-mcp)
+graph = [
+  "Digit1 市  Digit2 区  Digit3 町  Digit4 村  Digit5 年  Digit6 月  Digit7 日",
+  "Digit8 時  Digit9 分  Digit0 秒  Minus ▋  Equal ▌  IntlYen 円  KeyQ 人",
+  "KeyW 〒  KeyE ◢  KeyR ◣  KeyT ╭  KeyY ╮  KeyU ╳  KeyI ♠",
+  "KeyO ♥  KeyP ▊  BracketLeft ▍  BracketRight ○  KeyA ─  KeyS │  KeyD ◥",
+  "KeyF ◤  KeyG ╰  KeyH ╯  KeyJ ♦  KeyK ♣  KeyL ▉  Quote ▔",
+  "Backslash ●  KeyZ ▁  KeyX ▂  KeyC ▃  KeyV ▄  KeyB ▅  KeyN ▆",
+  "KeyM ▇  Comma █  Period ▏  Slash ▕  IntlRo ═  NumpadMultiply ┌  NumpadDivide ┬",
+  "NumpadAdd ┐  NumpadSubtract ╱  Numpad7 ╞  Numpad8 ╪  Numpad9 ╡  NumpadEqual ╲  Numpad4 ├",
+  "Numpad5 ┼  Numpad6 ┤  Numpad1 └  Numpad2 ┴  Numpad3 ┘",
+]
+
 [[wide.page]]
 name = "full"
 rows = [

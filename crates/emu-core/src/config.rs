@@ -105,6 +105,10 @@ pub struct KeyboardLayout {
     /// Where the keyboard has hiragana and katakana: the key that changes between them
     #[serde(default)]
     pub katakana: Option<KatakanaKey>,
+    /// The graphic characters the keys give with GRAPH: "KeyQ ╭  KeyW ╮ ...", for
+    /// scripts that type text (the keyboard on the screen does not show them)
+    #[serde(default)]
+    pub graph: Vec<String>,
     /// No keys at all, only the gamepad (`[machine] keyboard = "pad"`)
     #[serde(skip)]
     pub pad_only: bool,
@@ -230,6 +234,22 @@ impl KeyboardLayout {
         Ok(k)
     }
 
+    /// `graph` read: characters and the host keys that give them with GRAPH.
+    pub fn graph_keys(&self) -> Result<Vec<(char, crate::KeyCode)>, String> {
+        let mut out = vec![];
+        for line in &self.graph {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for w in words.chunks(2) {
+                let c = w.get(1).and_then(|c| c.chars().next().filter(|x| x.len_utf8() == c.len()));
+                let (Some(c), Some(k)) = (c, crate::host::key_code(w[0])) else {
+                    return Err(format!("graph: '{}' is not a host key and a character", w.join(" ")));
+                };
+                out.push((c, k));
+            }
+        }
+        Ok(out)
+    }
+
     fn check(&self) -> Result<(), String> {
         let k = self;
         if k.page.is_empty() {
@@ -238,6 +258,7 @@ impl KeyboardLayout {
         if let Some(c) = k.katakana.as_ref().filter(|c| crate::host::key_code(&c.key).is_none()) {
             return Err(format!("katakana: unknown host key '{}'", c.key));
         }
+        k.graph_keys()?;
         for p in &k.page {
             for key in p.rows.iter().flatten() {
                 let c = key.full();

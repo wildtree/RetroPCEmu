@@ -5,6 +5,18 @@
 # format is described in pc88_keyboard.toml and machines/README.md.
 # 英数, カナ and GRAPH switch the input mode in software: they are ordinary keys.
 
+# The graphic characters with GRAPH, for scripts that type text (emu-mcp)
+graph = [
+  "Digit1 日  Digit2 月  Digit3 火  Digit4 水  Digit5 木  Digit6 金  Digit7 土",
+  "Digit8 生  Digit9 年  Digit0 時  Minus 分  Equal 秒",
+  "KeyQ 🭽  KeyW 🭾  KeyE 🭼  KeyR 🭿  KeyT ▏  KeyY ▕  KeyU ▔",
+  "KeyI ▁  KeyO ╲  KeyP ╱  BracketLeft ╳  BracketRight 🮂",
+  "KeyA ┌  KeyS ┐  KeyD └  KeyF ┘  KeyG ┴  KeyH ┬  KeyJ ├",
+  "KeyK ┤  KeyL ─  Semicolon │  Quote ┼  IntlYen 円",
+  "KeyZ ▒  KeyX ♥  KeyC ♦  KeyV ♣  KeyB ♠  KeyN █  KeyM ◤",
+  "Comma ◥  Period ◣  Slash ◢  End ●",
+]
+
 [[wide.page]]
 name = "full"
 rows = [

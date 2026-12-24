@@ -6,6 +6,21 @@
 # The keyboard has only ↑ and → on two keys (↓ and ← are SHIFT with them): the ↓ and ←
 # keys of the narrow window's second page send those combinations. INS is SHIFT + DEL.
 
+# The graphic characters with GRAPH, for scripts that type text (emu-mcp)
+graph = [
+  "Digit5 年  Digit6 月  Digit7 日  Digit8 時  Digit9 分  Digit0 秒  Minus ▋",
+  "Equal ▌  IntlYen 円",
+  "KeyQ ╭  KeyW ╮  KeyE ◢  KeyR ◣  KeyT ╱  KeyY ╲  KeyU ╳",
+  "KeyI ♠  KeyO ♥  KeyP ▊  BracketLeft ▍",
+  "KeyA ╰  KeyS ╯  KeyD ◥  KeyF ◤  KeyG ●  KeyH ○  KeyJ ♦",
+  "KeyK ♣  KeyL ▉  Semicolon ▎  Quote ▔",
+  "KeyZ ▁  KeyX ▂  KeyC ▃  KeyV ▄  KeyB ▅  KeyN ▆  KeyM ▇",
+  "Comma █  Period ▏  Slash ▕",
+  "Numpad7 ┌  Numpad8 ┬  Numpad9 ┐  NumpadMultiply ─  Numpad4 ╞  Numpad5 ╪  Numpad6 ╡",
+  "NumpadAdd ═  Numpad1 ├  Numpad2 ┼  Numpad3 ┤  NumpadEqual │  Numpad0 └  NumpadComma ┴",
+  "NumpadDecimal ┘",
+]
+
 [[wide.page]]
 name = "full"
 rows = [

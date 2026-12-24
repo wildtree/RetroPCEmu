@@ -10,6 +10,9 @@
 //! * neither: one key for kana, the one beside it (`label_en = "ALPHA"`) for letters
 //!   (MZ-700).
 //!
+//! Graphic characters (♠, ┌, 年 and so on) come from the layout's `graph`, typed with the
+//! GRAPH key held, or on the MZ-700, where it is a mode, between GRAPH and 英数.
+//!
 //! The machine runs meanwhile, and kana, SHIFT and CAPS are at the end as they were.
 
 use emu_modules::emu_core::config::{KeyboardLayout, SoftKeyCfg};
@@ -30,6 +33,9 @@ const VOICED: &str = "ガカギキグクゲケゴコザサジシズスゼセゾ�
 const HALF_VOICED: &str = "パハピヒプフペヘポホ";
 /// The kana typed with SHIFT, and the key's plain one, on a JIS keyboard.
 const SHIFTED: &str = "ァアィイゥウェエォオャヤュユョヨッツヲワ、ネ。ル・メ「゜」ム";
+
+/// Characters taken for one another where the keyboard has only the second.
+const GRAPH_TWINS: &str = "■█━─┃│┏┌┓┐┗└┛┘┣├┫┤┳┬┻┴╋┼×╳╳×／╱＼╲◯○￣▔";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Script {
@@ -66,13 +72,13 @@ fn after(table: &str, c: char) -> Option<char> {
     t.chunks(2).find(|p| p[0] == c).map(|p| p[1])
 }
 
-/// A kana in half width, as most of these machines have it; "" for a kanji.
+/// A kana in half width, as most of these machines have it; "" for 漢.
 #[cfg(test)]
 pub fn half_width(c: char) -> String {
     match kana_parts(c) {
         Some((parts, _)) => parts.iter().filter_map(|p| char::from_u32(0xFF61 + HALF_WIDTH.chars().position(|h| h == *p)? as u32)).collect(),
-        None if c.is_ascii() => c.to_string(),
-        None => String::new(),
+        None if c == '漢' => String::new(),
+        None => c.to_string(),
     }
 }
 
@@ -86,6 +92,14 @@ enum KanaKey {
     Pair(KeyCode, KeyCode),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GraphKey {
+    /// held for the character
+    Hold(KeyCode),
+    /// pressed for graphics, and the key for letters again
+    Pair(KeyCode, KeyCode),
+}
+
 /// What the legends of the on-screen keyboard tell about the keyboard.
 #[derive(Default)]
 struct Legends {
@@ -94,6 +108,9 @@ struct Legends {
     /// the same with kana on (as katakana)
     kana: HashMap<char, (KeyCode, bool)>,
     kana_key: Option<KanaKey>,
+    /// characters with GRAPH
+    graph: HashMap<char, KeyCode>,
+    graph_key: Option<GraphKey>,
     /// kana come as katakana while this lamp is on: the key that changes it, with SHIFT
     katakana: Option<(KeyCode, bool, u32)>,
 }
@@ -109,6 +126,13 @@ impl Legends {
             Some(bit) => Some(KanaKey::Lamp(code, bit)),
             None => Some(KanaKey::Pair(code, named("ALPHA")?.1)),
         });
+        t.graph_key = keys.iter().find(|k| k.label == "GRAPH" || k.label == "GRPH").and_then(|k| {
+            let code = key_code(&k.key)?;
+            Some(if k.mode == "sticky" { GraphKey::Hold(code) } else { GraphKey::Pair(code, named("ALPHA")?.1) })
+        });
+        for (c, k) in l.graph_keys().unwrap_or_default() {
+            t.graph.entry(c).or_insert(k);
+        }
         t.katakana = l.katakana.as_ref().and_then(|k| Some((key_code(&k.key)?, k.shift, k.led)));
         for k in &keys {
             // (the arrows on cursor keys and the ten-key pad are not characters to type)
@@ -147,6 +171,12 @@ impl Legends {
         };
         self.plain.get(&c).or_else(|| self.plain.get(&twin)).copied()
     }
+
+    /// The key that gives a graphic character with GRAPH.
+    fn graph(&self, c: char) -> Option<KeyCode> {
+        self.graph_key?;
+        self.graph.get(&c).or_else(|| self.graph.get(&after(GRAPH_TWINS, c)?)).copied()
+    }
 }
 
 /// What came of a text.
@@ -170,6 +200,8 @@ struct Typist<'a> {
     held: &'a [KeyCode],
     /// kana on, where no lamp tells
     kana_on: bool,
+    /// GRAPH held, or its mode on
+    graph_on: bool,
     /// the kana key did not turn them on
     kana_stuck: bool,
     /// nor off: the lamp may mean nothing in this program, so letters are typed anyway
@@ -180,7 +212,7 @@ struct Typist<'a> {
 pub fn type_text(m: &mut Machine, held: &[KeyCode], s: &str, hold: Time, gap: Time) -> Typed {
     let keys = m.keyboard().map(Legends::new).unwrap_or_default();
     let kana_on = matches!(keys.kana_key, Some(KanaKey::Switch(k)) if held.contains(&k));
-    let mut t = Typist { m, keys, hold, gap, shift: false, parked: vec![], held, kana_on, kana_stuck: false, lamp_dead: false };
+    let mut t = Typist { m, keys, hold, gap, shift: false, parked: vec![], held, kana_on, graph_on: false, kana_stuck: false, lamp_dead: false };
     let (kana, katakana) = (t.kana(), t.katakana());
     let mut r = Typed::default();
     for c in s.chars() {
@@ -190,6 +222,7 @@ pub fn type_text(m: &mut Machine, held: &[KeyCode], s: &str, hold: Time, gap: Ti
             r.skipped.push(c);
         }
     }
+    t.set_graph(false);
     t.set_katakana(katakana);
     t.set_kana(kana);
     t.set_shift(false);
@@ -211,6 +244,7 @@ impl Typist<'_> {
             _ => None,
         };
         if let Some(k) = special.and_then(key_code) {
+            self.set_graph(false);
             self.char_ahead(None);
             self.set_shift(false);
             self.press(k);
@@ -219,6 +253,7 @@ impl Typist<'_> {
         if let Some((parts, script)) = kana_parts(c) {
             let Some(keys) = parts.iter().map(|p| self.keys.kana.get(p).copied()).collect::<Option<Vec<_>>>() else { return false };
             self.char_ahead(None);
+            self.set_graph(false);
             if self.kana_stuck || !self.set_kana(true) {
                 self.kana_stuck = true;
                 return false;
@@ -240,12 +275,24 @@ impl Typist<'_> {
             _ => None,
         };
         let stroke = self.keys.plain(c);
-        if by_pos.is_none() && stroke.is_none() && !c.is_ascii() {
+        let graphic = if c.is_ascii() || stroke.is_some() { None } else { self.keys.graph(c) };
+        if by_pos.is_none() && stroke.is_none() && graphic.is_none() && !c.is_ascii() {
             return false;
         }
         if c != ' ' && self.kana() && !self.lamp_dead {
+            // (a PC-6001 has no graphics with kana on, and GRAPH may stop the kana key)
+            self.set_graph(false);
             self.lamp_dead = !self.set_kana(false);
         }
+        if let Some(k) = graphic {
+            self.char_ahead(None);
+            self.park_shift();
+            self.set_shift(false);
+            self.set_graph(true);
+            self.press(k);
+            return true;
+        }
+        self.set_graph(false);
         if self.m.has_char_input() {
             self.set_shift(false);
             // SHIFT and CAPS go where the character needs them ahead of its key, as a
@@ -313,6 +360,21 @@ impl Typist<'_> {
                 self.m.key_event(k, on);
                 self.m.run_for(LEAD);
             }
+        }
+    }
+
+    fn set_graph(&mut self, on: bool) {
+        if self.graph_on == on {
+            return;
+        }
+        self.graph_on = on;
+        match self.keys.graph_key {
+            Some(GraphKey::Hold(k)) => {
+                self.m.key_event(k, on);
+                self.m.run_for(LEAD);
+            }
+            Some(GraphKey::Pair(graph, alpha)) => self.stroke((if on { graph } else { alpha }, false)),
+            None => {}
         }
     }
 
@@ -413,6 +475,12 @@ mod tests {
             }
             seen += 1;
             // the MZ-700 has these three with GRAPH only
+            if !name.starts_with("x68000") {
+                assert!(t.graph_key.is_some() && t.graph.len() > 30, "{}: {} graphic characters", name, t.graph.len());
+                for c in "♠♥┌┼┘─│年月日時分秒円●".chars() {
+                    assert!(t.graph(c).is_some(), "{}: no {}", name, c);
+                }
+            }
             let missing: String = HALF_WIDTH.chars().filter(|c| !t.kana.contains_key(c)).collect();
             assert_eq!(missing, if name.starts_with("mz700") { "「」・" } else { "" }, "{}", name);
         }

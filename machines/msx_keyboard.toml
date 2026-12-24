@@ -7,6 +7,17 @@
 
 katakana = { key = "CapsLock", led = 0 }   # CAP on: katakana
 
+# The graphic characters with GRAPH, for scripts that type text (emu-mcp)
+graph = [
+  "Digit1 日  Digit2 月  Digit3 火  Digit4 水  Digit5 木  Digit6 金  Digit7 土",
+  "Digit8 百  Digit9 千  Digit0 万  Minus ─  IntlYen 円",
+  "KeyE ┌  KeyR ┬  KeyT ┐  KeyY 年  KeyI │  KeyP π  BracketRight ○",
+  "KeyS 秒  KeyD ├  KeyF ┼  KeyG ┤  KeyH 時  KeyL 中  Semicolon ♣",
+  "Quote ♥  Backslash ●",
+  "KeyX ×  KeyC └  KeyV ┴  KeyB ┘  KeyM 分  Comma 小  Period 大",
+  "Slash ♠  IntlRo ♦",
+]
+
 [[wide.page]]
 name = "full"
 rows = [
