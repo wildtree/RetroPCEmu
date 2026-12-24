@@ -84,6 +84,15 @@ fn pc6001mk2_editing_and_mode_keys() {
     press(&mut m, &["PageUp"]);
     m.run_for(500 * MS);
     assert!(ram_text(&m).contains("MODE 1"), "MODE: {}", squeeze(&ram_text(&m)));
+    // GRAPH: ♠ ♣ ♥, which the function keys' vector brings (in the screen's memory)
+    let graphics = [0x80, 0x82, 0x81];
+    let before = m.w.mem.region(m.w.mem.find("ram").unwrap()).windows(3).any(|w| w == graphics);
+    for k in ["Slash", "Semicolon", "Quote"] {
+        press(&mut m, &["AltLeft", k]);
+    }
+    m.run_for(200 * MS);
+    let after = m.w.mem.region(m.w.mem.find("ram").unwrap()).windows(3).any(|w| w == graphics);
+    assert_eq!((before, after), (false, true), "GRAPH");
     let ram = |m: &Machine| m.w.mem.region(m.w.mem.find("ram").unwrap()).to_vec();
     let has = |m: &Machine, s: &[u8]| ram(m).windows(s.len()).any(|w| w == s);
     let lamp = m.keyboard_lamps();

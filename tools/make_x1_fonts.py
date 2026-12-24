@@ -12,8 +12,10 @@ in the layouts X1 emulators use:
                8140h-84BFh, 8890h-9FFFh, E040h-EAAFh; 32 bytes per code point
                (16 rows of left byte, right byte); unused codes are blank
 
-The X1's own block and card symbols (80h-9Fh, E0h-FFh) differ from the PC-8801's;
-these images keep the PC-8801 shapes there.
+The X1's graphic characters (7Fh-9Fh, E0h-FFh) are in the X1's own order, after the
+Unicode table of its character set by Rebecca Bettencourt
+(https://www.kreativekorp.com/charset/encoding/x-sharpx1/); the shapes are the
+PC-8801 set's, and drawn here where that has none.
 """
 
 import argparse
@@ -60,6 +62,44 @@ def kanji_x1(k1, k2):
     return out
 
 
+# X1 code -> the PC-8801 code with that character
+SAME = {0x8F: 0xEE, 0x90: 0x95, 0x91: 0x96, 0x92: 0x90, 0x93: 0x91, 0x94: 0x92, 0x95: 0x93,
+        0x96: 0x8F, 0x97: 0x99, 0x98: 0x9B, 0x99: 0x9A, 0x9A: 0x98, 0x9B: 0x9D, 0x9C: 0x9E,
+        0x9D: 0x9F, 0x9E: 0x9C, 0x9F: 0xEF, 0xE0: 0xEC, 0xE1: 0xED, 0xE2: 0xE8, 0xE3: 0xE9,
+        0xE4: 0xEA, 0xE5: 0xEB, 0xE6: 0xE4, 0xE7: 0xE5, 0xE8: 0xF0, 0xF6: 0xF3, 0xF7: 0xF4,
+        0xF8: 0xF5, 0xF9: 0xF6, 0xFA: 0xF7, 0xFB: 0xF2, 0xFC: 0xF1}
+DRAWN = {
+    0x7F: "........ ........ #######. .#..#... .#..#... .#..#... .#...##. ........",   # pi
+    0xE9: "####.... ####.... ####.... ####.... ........ ........ ........ ........",   # quadrants
+    0xEA: "........ ........ ........ ........ ####.... ####.... ####.... ####....",
+    0xEB: "....#### ....#### ....#### ....#### ........ ........ ........ ........",
+    0xEC: "........ ........ ........ ........ ....#### ....#### ....#### ....####",
+    0xED: "....#### ....#### ....#### ....#### ####.... ####.... ####.... ####....",
+    0xEE: "####.... ####.... ####.... ####.... ....#### ....#### ....#### ....####",
+    0xEF: "........ .######. .#....#. .#....#. .#....#. .#....#. .######. ........",   # square
+    0xF0: "#.#.#.#. .#.#.#.# #.#.#.#. .#.#.#.# #.#.#.#. .#.#.#.# #.#.#.#. .#.#.#.#",   # shade
+    0xF1: "...#.... ...#.... .#####.. ...#.... ...#.... ...#.... #######. ........",   # earth
+    0xF2: "...#.... ..#.#... .#####.. #..#..#. .#####.. .#.#.#.. #######. ........",   # gold
+    0xF3: "...#.... ...#.... #######. ..###... .#.#.#.. #..#..#. ...#.... ........",   # wood
+    0xF4: "...#.... ...#..#. ####.#.. ..##.... .#.##... #..#.##. ..##.... ........",   # water
+    0xF5: "...#.... .#.#..#. .#.#.#.. #..#.... ..#.#... .#...#.. #.....#. ........",   # fire
+    0xFD: "...#.... ...#.... ...#.... ..#.#... ..#.#... .#...#.. #.....#. ........",   # person
+    0xFE: ".#.#.... .#.#.... .######. #..#.... .#####.. ...#.... #######. ........",   # life
+    0xFF: "#######. ........ #######. ...#.... ...#.... ...#.... ...#.... ........",   # post
+}
+
+
+def x1_graphics(src, h):
+    """The PC-8801 set `src` (h bytes a character) with the X1's graphic characters."""
+    f = bytearray(src)
+    for c, s in SAME.items():
+        f[c * h:c * h + h] = src[s * h:s * h + h]
+    for c, rows in DRAWN.items():
+        g = [int(r.replace(".", "0").replace("#", "1"), 2) for r in rows.split()]
+        f[c * h:c * h + h] = bytes(b for b in g for _ in range(h // 8))
+    return f
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--src", default="machines/roms/pc8801fh-ipl")
@@ -67,14 +107,15 @@ def main():
     a = ap.parse_args()
     rd = lambda n: open(os.path.join(a.src, n), "rb").read()
     font, k1, k2 = rd("font.rom"), rd("kanji1.rom"), rd("kanji2.rom")
-    f8 = bytearray(font)
+    f8 = x1_graphics(font, 8)
     # 01h-1Bh are control-code names on the PC-8801; the X1 has none there
     for c in range(0x01, 0x1C):
         f8[c * 8:c * 8 + 8] = bytes(8)
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "FNT0808.X1"), "wb") as f:
         f.write(f8)
-    f16 = bytearray(k1[:0x1000])
+    f16 = x1_graphics(k1[:0x1000], 16)
+    f16[0x800:0x810] = bytes(14) + b"\xFF\xFF"    # the lowest block, empty on the PC-8801
     for c in range(0x01, 0x1C):
         f16[c * 16:c * 16 + 16] = bytes(16)
     with open(os.path.join(a.out, "FNT0816.X1"), "wb") as f:

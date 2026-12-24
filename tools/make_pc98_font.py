@@ -48,6 +48,7 @@ def main():
     out = bytearray(SIZE)
     f8 = bytearray(font)
     f16 = bytearray(k1[:0x1000])
+    f16[0x800:0x810] = bytes(14) + b"\xFF\xFF"    # the lowest block, empty on the PC-8801
     # 01h-1Bh are control-code names on the PC-8801; blank on the PC-9801
     for c in range(0x01, 0x1C):
         f8[c * 8:c * 8 + 8] = bytes(8)

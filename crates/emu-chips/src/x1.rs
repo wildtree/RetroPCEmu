@@ -50,6 +50,41 @@ enum XKey {
     Break,
 }
 
+/// Graphic characters for GRAPH and a key (by unshifted code), as the Common Source
+/// Code Project's X1 has them; `ten`: a key of the ten-key pad. SHIFT changes nothing.
+fn graph_of(code: u8, ten: bool) -> Option<u8> {
+    #[rustfmt::skip]
+    const LETTERS: [u8; 26] = [
+        0x7F,0x84,0x82,0xEA,0xE2,0xEB,0xEC,0xED,0xE7,0xEE,0xEF,0x8E,0x86,
+        0x85,0xF0,0x8D,0xE0,0xE3,0xE9,0xE4,0xE6,0x83,0xE1,0x81,0xE5,0x80];
+    const TEN: [u8; 10] = [0x8F, 0x99, 0x92, 0x98, 0x95, 0x96, 0x94, 0x9A, 0x93, 0x97];
+    Some(match (code, ten) {
+        (b'0'..=b'9', true) => TEN[(code - b'0') as usize],
+        (b'*', true) => 0x9B,
+        (b'+', true) => 0x9D,
+        (b'-', true) => 0x9C,
+        (b'.', true) => 0x91,
+        (b'/', true) => 0x9E,
+        (b'=', true) => 0x90,
+        (b'0', _) => 0xFA,
+        (b'1'..=b'9', _) => code - b'1' + 0xF1,
+        (b'A'..=b'Z', _) => LETTERS[(code - b'A') as usize],
+        (b'-', _) => 0x8C,
+        (b'^', _) => 0x8B,
+        (b'\\', _) => 0xFB,
+        (b'@', _) => 0x8A,
+        (b'[', _) => 0xFC,
+        (b';', _) => 0x89,
+        (b':', _) => 0xFD,
+        (b']', _) => 0xE8,
+        (b',', _) => 0x87,
+        (b'.', _) => 0x88,
+        (b'/', _) => 0xFE,
+        (b'_', _) => 0xFF,
+        _ => return None,
+    })
+}
+
 /// Kana for keys (by unshifted code): (kana, kana with SHIFT).
 fn kana_of(code: u8, shift: bool) -> Option<u8> {
     #[rustfmt::skip]
@@ -404,13 +439,16 @@ impl X1Sub {
         0xE0 | (!on & 0x1F)
     }
 
-    /// The code a character key gives with the current modifiers.
+    /// The code a character key gives with the current modifiers (0: none).
     fn translate(&self, base: u8, ctx: &Ctx) -> u8 {
         if self.kana {
             let k = if self.turbo && ctx.signal(self.mode_b) != 0 { kana_b_of(base, self.shift) } else { kana_of(base, self.shift) };
             if let Some(k) = k {
                 return k;
             }
+        }
+        if self.graphic() {
+            return graph_of(base, false).unwrap_or(0);
         }
         let letter = (0x41..=0x5A).contains(&base);
         if self.ctrl && (0x40..=0x5F).contains(&base) {
@@ -431,10 +469,12 @@ impl X1Sub {
         if self.caps && letter {
             c ^= 0x20;
         }
-        if self.graph {
-            c |= 0x80;
-        }
         c
+    }
+
+    /// GRAPH counts: the kana lock and CTRL come before it.
+    fn graphic(&self) -> bool {
+        self.graph && !self.kana && !self.ctrl
     }
 
     fn push_key(&mut self, entry: u16, ctx: &mut Ctx) {
@@ -900,10 +940,17 @@ impl Device for X1Sub {
             _ if !down => self.key_up(key, ctx),
             XKey::Char(base) => {
                 let c = self.translate(base, ctx);
-                self.key_down(key, c, false, true, ctx);
+                if c != 0 || !self.graphic() {
+                    self.key_down(key, c, false, true, ctx);
+                }
             }
             XKey::Fixed(c, s) => self.key_down(key, if self.shift { s } else { c }, false, true, ctx),
-            XKey::Ten(c) => self.key_down(key, c, true, true, ctx),
+            XKey::Ten(c) => {
+                let g = if self.graphic() { graph_of(c, true) } else { Some(c) };
+                if let Some(c) = g {
+                    self.key_down(key, c, true, true, ctx);
+                }
+            }
             XKey::Func(n) => {
                 let c = 0x71 + n + if self.shift { 5 } else { 0 };
                 self.key_down(key, c, true, false, ctx);

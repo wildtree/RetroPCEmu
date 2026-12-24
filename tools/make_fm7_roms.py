@@ -13,8 +13,7 @@ Writes into <out>:
 
 The FM-7 character set is the PC-8001's (JIS X 0201 with the same block, line and
 card symbols), so the glyphs are those of tools/make_font_roms.py, with the FM-7's
-own differences: a backquote at 60h, DEL's name at 7Fh, the upper-half
-triangles at E6h/E7h the other way round, the kanji / symbols
+own differences: a backquote at 60h, DEL's name at 7Fh, the kanji / symbols
 〒市区町村人 at F8h-FDh and a checker pattern at FEh.
 
 Kanji ROM layout (FM-7 system specification 1.17): the address written to
@@ -49,7 +48,6 @@ def font8(misaki):
     g = pc.font8(misaki)
     g[0x60] = misaki[0xFF40]                                  # `
     g[0x7F] = pc.control_name("DL")                           # DEL
-    g[0xE6], g[0xE7] = g[0xE7], g[0xE6]                       # E6h upper right, E7h upper left
     for c, ch in zip(range(0xF8, 0xFE), "〒市区町村人"):
         g[c] = misaki[ord(ch)]
     g[0xFE] = [0xAA, 0x55] * 4                                # checker

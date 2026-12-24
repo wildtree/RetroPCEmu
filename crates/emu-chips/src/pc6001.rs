@@ -66,6 +66,16 @@ static KEYTABLE: [[u8; 80]; 4] = [
      0x0d,0x7a,0x1e,0x1f,0x1c,0x1d,0x09,0x1b, 0x00,0x12,0x08,0xfe,0x0c,0x7d,0x7b,0x00],
 ];
 
+/// The same for GRAPH, rows 1-7: codes that come with the function keys' vector (the
+/// sub-CPU's own program, whose dump at hand has a wrong byte for 年 (Y); that one as
+/// PC6001VX has it). SHIFT and CTRL come before GRAPH, and with かな it gives nothing.
+#[rustfmt::skip]
+static GRAPHTABLE: [u8; 56] = [
+    0x07,0x00,0x00,0x00,0x00,0x16,0x0d,0x1f, 0x01,0x00,0x0c,0x1c,0x1e,0x00,0x0e,0x1d,
+    0x02,0x18,0x14,0x1a,0x82,0x10,0xf0,0x80, 0x03,0x12,0x15,0x11,0x81,0x00,0xf1,0x83,
+    0x04,0x19,0x13,0x1b,0x85,0x84,0xf2,0x00, 0x05,0x08,0x0a,0x00,0x17,0x00,0xf3,0x0f,
+    0x06,0x00,0x00,0x0b,0x00,0x09,0xf4,0x00];
+
 /// PC-6001 sub-CPU (keyboard, cassette, keyboard-joystick) plus the main CPU's
 /// interrupt logic and timer, seen through the 8255 at 90h-93h.
 ///
@@ -344,6 +354,10 @@ impl P6Sub {
     }
 
     fn translate(&self, r: usize, b: usize) -> Option<(u8, bool)> {
+        if (1..8).contains(&r) && self.held(0, 3) && !self.held(0, 1) && !self.held(0, 2) {
+            let code = if self.kana { 0 } else { GRAPHTABLE[(r - 1) * 8 + b] };
+            return (code != 0).then_some((code, true));
+        }
         let mode = self.held(0, 2) as usize | ((self.kana as usize) << 1);
         let mut res = KEYTABLE[mode][r * 8 + b];
         if res == 0 {
@@ -635,7 +649,7 @@ impl Device for P6Sub {
         if down {
             // the sub-CPU sends ASCII: type the host's character directly
             let Some(c) = ch.filter(|c| (' '..='~').contains(c)) else { return false };
-            if self.kana || self.held(0, 1) {
+            if self.kana || self.held(0, 1) || self.held(0, 3) {
                 return false;
             }
             let code = c as u8;

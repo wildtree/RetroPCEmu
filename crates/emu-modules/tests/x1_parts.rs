@@ -122,6 +122,25 @@ fn sub_cpu_keys_and_clock() {
     assert_eq!((k[0] & 0x42, k[1]), (0, b'A'), "shifted {:02X?}", k);
     m.key_event(a, false);
     m.key_event(sh, false);
+    // GRAPH: a code of its own for each key, another on the ten-key pad; SHIFT changes
+    // nothing, and a key without one sends nothing
+    let key = |m: &mut Machine, names: &[&str]| {
+        for n in names {
+            m.key_event(emu_core::key_code(n).unwrap(), true);
+        }
+        m.run_for(MS);
+        let k = sub(m, &[0xE6], 2);
+        for n in names.iter().rev() {
+            m.key_event(emu_core::key_code(n).unwrap(), false);
+        }
+        m.run_for(MS);
+        k[1]
+    };
+    assert_eq!(key(&mut m, &["AltLeft", "KeyE"]), 0xE2);
+    assert_eq!(key(&mut m, &["AltLeft", "ShiftLeft", "KeyE"]), 0xE2);
+    assert_eq!(key(&mut m, &["AltLeft", "Digit7"]), 0xF7);
+    assert_eq!(key(&mut m, &["AltLeft", "Numpad7"]), 0x9A);
+    assert_eq!(key(&mut m, &["Numpad7"]), b'7');
     // game keys: SPACE is port 2 bit 1
     let sp = emu_core::key_code("Space").unwrap();
     m.key_event(sp, true);

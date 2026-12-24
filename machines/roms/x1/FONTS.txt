@@ -22,8 +22,8 @@ Glyphs:
     the 16x16 kanji and the 8x16 characters.
     http://openlab.ring.gr.jp/efont/shinonome/  License: public domain.
   * tools/make_font_roms.py: the block, line and card symbols (in the shapes
-    of the PC-8801 character set; the X1's own symbols at 80h-9Fh and E0h-FFh
-    differ).
+    of the PC-8801 character set), and tools/make_x1_fonts.py: the symbols only
+    the X1 has. 7Fh-9Fh and E0h-FFh are in the order of the X1's character set.
 
 To make them again:
   python tools/make_x1_fonts.py --src machines/roms/pc8801fh-ipl --out machines/roms/x1
