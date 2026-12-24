@@ -2,6 +2,11 @@
 # [row, bit] or a list of positions pressed together. Laid out for a Japanese
 # 106/109 keyboard. Rows are selected by PPI port C bits 0-3 and read on port B.
 
+# Letters are capitals while SHIFT is down. Text typed by a script (the MCP server's
+# type_text) sets it per letter. With CAPS on it is the other way
+# round: the keyboard's `caps_on` input.
+capitals = "ShiftLeft"
+
 [keys]
 # row 0-1: digits and symbols
 Digit0 = [0, 0]

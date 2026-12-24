@@ -153,16 +153,17 @@ impl Device for Periodic {
 /// (e.g. wired to a PPI input port).
 ///
 /// params: rows (default 16), active_low (true), keymap = "file.toml"
-/// inputs: row (row number to present on `cols`)
+/// inputs: row (row number to present on `cols`), caps_on (1 = the machine's software
+///         has CAPS on, which turns `capitals` around)
 /// outputs: cols
 /// keymap file: `[keys]` table mapping W3C key codes to `[row, bit]` or a list of them.
 /// Optional `[chars]` table for character input with any host layout: character →
 /// "KeyName" or "Shift+KeyName", naming keys of `[keys]`. While such a character's
 /// host key is held, SHIFT (the positions of `ShiftLeft`) is forced on or off as
 /// the entry says, whatever the host's shift keys are doing.
-/// Optional `caps_lock = "KeyName"` (before the tables): that key is a switch, and
-/// letters are capitals while its positions are closed. Text typed by a script sets
-/// them for each letter (`Device::letter_case`).
+/// Optional `capitals = "KeyName"` (before the tables): letters are capitals while
+/// that key (CAPS where it is a plain switch, else SHIFT) is down. A script that types
+/// text has it and SHIFT set ahead of each character (`Device::char_ahead`).
 pub struct MatrixKeyboard {
     rows: usize,
     active_low: bool,
@@ -177,9 +178,11 @@ pub struct MatrixKeyboard {
     down: Vec<KeyCode>,
     chars: std::collections::HashMap<char, (Vec<(u8, u8)>, bool)>,
     shift: Vec<(u8, u8)>,
-    /// the `caps_lock` positions, and the case they are forced to while a script types
-    caps: Vec<(u8, u8)>,
-    case: Option<bool>,
+    /// the `capitals` positions
+    capitals: Vec<(u8, u8)>,
+    /// positions a script typing text holds closed or open, a later entry over an earlier one
+    forced: Vec<((u8, u8), bool)>,
+    caps_on: SigId,
     grounded: Vec<(u8, u8)>,
     /// host keys currently typing a character: (key, positions, shift)
     held: Vec<(KeyCode, Vec<(u8, u8)>, bool)>,
@@ -191,7 +194,7 @@ impl MatrixKeyboard {
         let mut map: Vec<Vec<(u8, u8)>> = vec![vec![]; 256];
         let mut char_map = std::collections::HashMap::new();
         let mut shift_pos = vec![];
-        let mut caps_pos = vec![];
+        let mut capitals = vec![];
         if let Some(path) = bc.str("keymap").map(|s| s.to_string()) {
             let text = String::from_utf8(bc.load_file(&path)?).map_err(|_| "keymap is not UTF-8".to_string())?;
             let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
@@ -215,11 +218,11 @@ impl MatrixKeyboard {
                 }
                 map[code as usize] = pos;
             }
-            if let Some(v) = t.get("caps_lock") {
-                let name = v.as_str().ok_or_else(|| format!("{}: caps_lock must be a key name", path))?;
-                caps_pos = key_code(name).map(|c| map[c as usize].clone()).unwrap_or_default();
-                if caps_pos.is_empty() {
-                    return Err(format!("{}: caps_lock: key '{}' is not in [keys]", path, name));
+            if let Some(v) = t.get("capitals") {
+                let name = v.as_str().ok_or_else(|| format!("{}: capitals must be a key name", path))?;
+                capitals = key_code(name).map(|c| map[c as usize].clone()).unwrap_or_default();
+                if capitals.is_empty() {
+                    return Err(format!("{}: capitals: key '{}' is not in [keys]", path, name));
                 }
             }
             if let Some(chars) = t.get("chars").and_then(|v| v.as_table()) {
@@ -255,6 +258,7 @@ impl MatrixKeyboard {
             grounded.push((r as u8, b as u8));
         }
         let row_sig = if bc.has_input("row") { Some(bc.input_listen("row", 0, 0)) } else { None };
+        let caps_on = bc.input("caps_on", 0);
         Ok(MatrixKeyboard {
             rows,
             active_low: bc.bool("active_low", true),
@@ -265,8 +269,9 @@ impl MatrixKeyboard {
             down: vec![],
             chars: char_map,
             shift: shift_pos,
-            caps: caps_pos,
-            case: None,
+            capitals,
+            forced: vec![],
+            caps_on,
             grounded,
             held: vec![],
         })
@@ -302,11 +307,9 @@ impl MatrixKeyboard {
                 }
             }
         }
-        if let Some(upper) = self.case {
-            for &(pr, pb) in &self.caps {
-                if pr as usize == r {
-                    if upper { v |= 1 << pb } else { v &= !(1 << pb) }
-                }
+        for &((pr, pb), down) in &self.forced {
+            if pr as usize == r {
+                if down { v |= 1 << pb } else { v &= !(1 << pb) }
             }
         }
         if self.active_low { !v } else { v }
@@ -344,13 +347,20 @@ impl Device for MatrixKeyboard {
         self.update_cols(ctx);
         true
     }
-    fn letter_case(&mut self, upper: Option<bool>, ctx: &mut Ctx) -> bool {
-        if self.caps.is_empty() {
-            return false;
+    fn char_ahead(&mut self, ch: Option<char>, ctx: &mut Ctx) -> bool {
+        let before: Vec<u8> = (0..self.rows).map(|r| self.row_value(r)).collect();
+        self.forced.clear();
+        if let Some(c) = ch {
+            // letters, digits and space have no entry in [chars]: their bare key
+            let shift = self.chars.get(&c).is_some_and(|e| e.1);
+            self.forced.extend(self.shift.iter().map(|&p| (p, shift)));
+            if c.is_ascii_alphabetic() {
+                let down = c.is_ascii_uppercase() != (ctx.signal(self.caps_on) != 0);
+                self.forced.extend(self.capitals.iter().map(|&p| (p, down)));
+            }
         }
-        self.case = upper;
         self.update_cols(ctx);
-        true
+        (0..self.rows).any(|r| self.row_value(r) != before[r])
     }
     fn io_read(&mut self, reg: u32, _ctx: &mut Ctx) -> u8 {
         self.row_value(reg as usize)

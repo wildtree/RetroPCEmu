@@ -96,10 +96,11 @@ pub trait Device {
         false
     }
 
-    /// Text typed by a script: make the letter keys give capitals (`Some(true)`) or
-    /// small letters (`Some(false)`) whatever the CAPS key is doing, or give CAPS back
-    /// to its key (None). Return false if this keyboard has no lock to do it with.
-    fn letter_case(&mut self, _upper: Option<bool>, _ctx: &mut Ctx) -> bool {
+    /// A script is about to type `ch`: put SHIFT and CAPS where that character needs
+    /// them, whatever the host's keys are doing, or leave them to those keys again
+    /// (None). Return true if that changed anything the machine can see: the script
+    /// then gives it time before the key.
+    fn char_ahead(&mut self, _ch: Option<char>, _ctx: &mut Ctx) -> bool {
         false
     }
 

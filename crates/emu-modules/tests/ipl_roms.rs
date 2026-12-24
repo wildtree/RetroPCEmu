@@ -25,22 +25,27 @@ fn machine() -> Machine {
     emu_core::build("pc8801fh_ipl.toml", &fs, &emu_modules::registry()).expect("machine builds")
 }
 
-/// `caps_lock`: a script sets the CAPS switch (row 0Ah bit 7, active low) for the
-/// letters it types and gives it back to the key afterwards.
+/// A script has SHIFT (row 08h bit 6, active low) and CAPS (row 0Ah bit 7) set for the
+/// character it types next, whatever the keys are doing, is told when that changed
+/// something, and the keys have them back afterwards.
 #[test]
-fn letter_case_sets_the_caps_switch_and_gives_it_back() {
+fn char_ahead_sets_shift_and_caps_and_gives_them_back() {
     let mut m = machine();
-    let caps = |m: &mut Machine| m.io_read("main_io", 0x0A).unwrap() & 0x80 == 0;
-    let key = emu_core::key_code("CapsLock").unwrap();
-    for held in [false, true] {
-        m.key_event(key, held);
-        assert_eq!(caps(&mut m), held);
-        for upper in [true, false] {
-            assert!(m.letter_case(Some(upper)));
-            assert_eq!(caps(&mut m), upper, "CAPS key held: {}", held);
+    let state = |m: &mut Machine| (m.io_read("main_io", 0x08).unwrap() & 0x40 == 0, m.io_read("main_io", 0x0A).unwrap() & 0x80 == 0);
+    let (shift, caps) = (emu_core::key_code("ShiftLeft").unwrap(), emu_core::key_code("CapsLock").unwrap());
+    for held in [(false, false), (true, false), (false, true), (true, true)] {
+        m.key_event(shift, held.0);
+        m.key_event(caps, held.1);
+        assert_eq!(state(&mut m), held);
+        // CAPS makes a capital, not SHIFT, and is nothing to the other characters
+        for (c, want) in [('A', (false, true)), ('B', (false, true)), ('a', (false, false)), ('!', (true, held.1)), ('"', (true, held.1)), ('1', (false, held.1)), ('@', (false, held.1))] {
+            let was = state(&mut m);
+            assert_eq!(m.char_ahead(Some(c)), was != want, "{:?} after {:?}", c, was);
+            assert_eq!(state(&mut m), want, "{:?}, keys held: {:?}", c, held);
         }
-        assert!(m.letter_case(None));
-        assert_eq!(caps(&mut m), held, "CAPS is the key's again");
+        m.char_ahead(None);
+        assert_eq!(state(&mut m), held, "the keys have them back");
+        assert!(!m.char_ahead(None));
     }
 }
 

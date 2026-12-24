@@ -422,7 +422,7 @@ layers = [                      # 奥から手前へ
 | `ym2203` | OPN (FM 3ch + SSG)。SSG だけ使えば AY-3-8910 代わり (クロックは AY の 4 倍)。`bus_control = true` では FM-7 の FM 音源カード (MB22459) のつなぎ方: レジスタ 0 (FD15h) がコマンド (0 何もしない、1 レジスタをデータラッチへ読む、2 ラッチをレジスタへ書く、3 ラッチをアドレスに、4 ステータスを読む、9 ポート A (ジョイスティック) を読む)、1 (FD16h) がデータラッチ。入力 `enable` が 0 の間 (カードなし) は読むと FFh、書いても無視 | `fm_volume`, `ssg_volume`, `bus_control`; in: `porta`, `portb`, `enable`; out: `irq`, `porta_out`, `portb_out` |
 | `priority_intc` | 優先度割り込みコントローラ | `vector_base`, `vector_step`; in: `req0-7`, `mask`; out: `int` |
 | `periodic` | 周期パルス / トグル | `hz`, `mode`; out: `out` |
-| `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`; out: `cols` |
+| `matrix_keyboard` | キーマトリクス (ポート読み出し or ストローブ) | `rows`, `keymap`; in: `row`, `caps_on` (CAPS オンで SHIFT の向きが逆になる機種の CAPS の状態); out: `cols` |
 | `joystick` | ホストのゲームパッド | `pad` (何台目か), `select_start` (既定 false: その端子に SELECT / START はなく、押すとキーボードの ESC と P になる。true: `state` に入れて機種側で読む); out: `state` (bit0 上, 1 下, 2 左, 3 右, 4〜 ボタン A B X Y L R Select Start) |
 | `pcg8100` | HAL 研究所の PCG の文字パターン RAM。`variant = "pcg8100"` (既定): PCG-8100/8200/8800 (書き込みは制御の bit 4 の 1→0)。`variant = "pcg700"`: MZ-700 の PCG-700 (レジスタ 3 つ、アドレス 11 ビット、WE が 1 のあいだ書き込むたびに書く、リセットで制御 08h、パターン RAM はリセットで消えない)。`rw`/`write = "@名前"` のメモリハンドラは書き込みを `ram` の `ram_base` + オフセットに書き、オフセット `reg_offset`〜+2 はレジスタへも書く (DRAM を通して PCG-700 に届く書き込み) | `variant`, `font`, `cg_space`, `ram`, `ram_base`, `reg_offset`; in: `chars256`; out: `ctrl` |
 | `p6_sub` | PC-6001 のサブ CPU (キーボード・カセット) と割り込み・タイマー | `keymap`, `sr` (1: mkIISR / 6601SR の割り込み。レジスタ 4-11 がベクタ B8h〜BFh、12 が FAh (マスク)、13 が FBh (ベクタ選択)。SR のコマンド 30h (TV 予約の書き込み: 続くバイトを FFh まで保存)、31h (TV 予約の読み出し: 割り込み 18h のあと保存したバイトを FFh まで)、32h (日付: 割り込み 1Ah のあと 月 << 4 \| 曜日 (月曜 0〜日曜 6)、日、時、分、秒の BCD 5 バイト。ホストの現地時刻) も受け付け、ポート 90h を読むたびに次のバイトが出る)、`cpu_hz` (SR のタイマー: SR モードで 56 クロック、互換モードで 1792 クロック x (`timer_div` + 1)); in: `sr_mode` (SR モード中 1), `vrtc` (立ち上がりで VRTC 割り込み、ベクタ 22h), `timer_on`, `timer_div`, `timer_vector`, `timer_mask`, `motor`; out: `int`, `pc` |
@@ -468,14 +468,16 @@ Windows/Linux/Web 共通) をマトリクス位置 `[行, ビット]` に対応�
 キーの前に SHIFT を離す・押すコードを送り、キーを離すとホストの SHIFT の状態に戻します。PC-6001 のようにキーボード側が ASCII を送る機種は、
 部品が文字をそのまま受け取るので `[chars]` は要りません。
 
-### 英字の大文字と小文字 — `caps_lock`
-英字は大文字も小文字も同じキーです。CAPS が機械式のロックで、マトリクスの接点が閉じている間だけ
-英字が大文字になる機種 (PC-8801) では、キーマップの先頭 (`[keys]` より前) に
-`caps_lock = "CapsLock"` (`[keys]` にあるキー名) と書きます。emu-mcp の `type_text` が 1 文字ごとに
-この接点を合わせ、指定どおりの大文字・小文字で打ちます。打ち終わると CAPS は元の状態に戻ります。
-SHIFT を使わないのは、N88-BASIC が SHIFT の上下のたびにファンクションキーの表示を描き直し、その間の
-キーを取りこぼすからです。書かない機種の英字は、その機種がその文字キーで出すほうになります。
-ホストのキーボードからの入力には影響しません。
+### 英字の大文字と小文字 — `capitals`
+英字は大文字も小文字も同じキーです。押している間だけ英字が大文字になるキーを、キーマップの先頭
+(`[keys]` より前) に `capitals = "ShiftLeft"` のように書きます (`[keys]` にあるキー名)。
+PC-8001 と MSX は SHIFT、CAPS が機械式のロックでマトリクスの接点になっている PC-8801 は
+`"CapsLock"` です。emu-mcp の `type_text` はこれと `[chars]` を見て、文字キーを押す少し前に SHIFT と
+CAPS を合わせ、指定どおりの文字を打ちます。打ち終わると元の状態に戻ります。PC-8801 で SHIFT を
+使わないのは、N88-BASIC が SHIFT の上下のたびにファンクションキーの表示を描き直し、その間のキーを
+取りこぼすからです。MSX の CAPS のようにソフトが覚えているロックで SHIFT の向きが逆になる機種は、
+部品の入力 `caps_on` にその状態 (1 = CAPS オン) をつなぎます。`capitals` を書かない機種の英字は、
+その機種がその文字キーで出すほうになります。ホストのキーボードからの入力には影響しません。
 
 PC-8801 のカーソルキーは上下左右とも独立 (↓ と ← はマトリクス行 A)。PC-8001 のキーボードには
 ↓ と ← が無いので (SHIFT+↑, SHIFT+→ で代用)、`pc8001_keymap.toml` ではホストの ↓ / ← を

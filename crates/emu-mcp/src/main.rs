@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 
 const PROTOCOL: &str = "2025-06-18";
 
+/// type_text: how long before a character's key SHIFT or CAPS changes for it.
+const SHIFT_LEAD: emu_core::Time = 150 * MS;
+
 // ====================================================================== files
 
 /// Definitions: the given folders, then the built-in files. ROMs: the data folder,
@@ -439,13 +442,11 @@ impl Server {
                 let any = key_code("KeyA").unwrap();
                 let mut skipped = String::new();
                 for c in s.chars() {
-                    // a letter's key is the same for both cases: where CAPS is a plain
-                    // switch (the PC-8801) it makes the difference. Not SHIFT: N88-BASIC
-                    // redraws the function key labels whenever SHIFT changes and loses
-                    // keys meanwhile. CAPS stays as it is between letters, so it changes
-                    // only well away from a key press.
-                    if c.is_ascii_alphabetic() {
-                        m.letter_case(Some(c.is_ascii_uppercase()));
+                    // SHIFT and CAPS go where the character needs them ahead of its key,
+                    // as a person does it (the PC-8001 loses SHIFT or the key when they
+                    // come together), and stay there while the next ones need the same
+                    if m.char_ahead(Some(c).filter(|c| !c.is_control())) {
+                        m.run_for(SHIFT_LEAD);
                     }
                     let special = match c {
                         '\n' | '\r' => Some("Enter"),
@@ -484,7 +485,7 @@ impl Server {
                     }
                     m.run_for(gap);
                 }
-                m.letter_case(None);
+                m.char_ahead(None);
                 let mut msg = format!("{}typed {} characters", go, s.chars().count());
                 if !skipped.is_empty() {
                     msg += &format!("; skipped (no character input on this machine): {:?}", skipped);
@@ -1154,7 +1155,7 @@ fn tools() -> Value {
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),
-        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8801, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS.",
+        t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case on the PC-8001, PC-8801, MSX, FM-7, X1 and PC-6001; on the others their keys are pressed without SHIFT or CAPS.",
           json!({ "text": { "type": "string" }, "hold_ms": { "type": "integer", "description": "default 50" }, "gap_ms": { "type": "integer", "description": "default 50" }, "screenshot": shot }), &["text"]),
         t("key", "Press keys by position (host key names: KeyA, Digit1, Enter, Space, ShiftLeft, ControlLeft, AltLeft, F1, ArrowUp, Numpad5...). tap: press together, hold, release.",
           json!({ "keys": { "description": "key names: a list, or one string joined with +", "type": ["array", "string"], "items": { "type": "string" } },
@@ -1387,43 +1388,71 @@ iospace = "io"
         }
     }
 
-    /// The PC-8801 tells 'A' from 'a' by CAPS alone, in each of its BASICs, and no
-    /// key goes missing on the way. Needs ROM/PC-8801FH; skipped without it.
+    /// BASIC gets just what type_text was given: capitals, small letters and the
+    /// characters with SHIFT, none lost on the way, also while the user holds SHIFT or
+    /// has CAPS on. Needs ROM/<machine>; machines without their ROMs are skipped.
     #[test]
-    fn type_text_keeps_the_case_on_the_pc8801() {
+    fn type_text_types_what_it_is_given() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        if !root.join("ROM/PC-8801FH/n88.rom").exists() {
-            eprintln!("PC-8801FH ROMs not found; skipping");
-            return;
-        }
-        let mut srv = server();
-        srv.machines_dir = Some(root.join("machines"));
-        // the text V-RAM; 40 columns (N-BASIC) use every other byte of it
-        let shown = |srv: &mut Server, step: usize| -> String {
+        // the characters in the screen's memory; `step` 2: every other byte is one
+        let shown = |srv: &mut Server, space: &str, step: usize| -> String {
             let m = srv.machine().unwrap();
-            (0xE000u32..0x10000).step_by(step).map(|a| m.peek("textdma", a).unwrap()).map(|v| if (0x20..0x7F).contains(&v) { v as char } else { ' ' }).collect()
+            let v: Vec<u8> = match space {
+                "vdp" => {
+                    let vdp = m.devs[m.device_id("vdp").unwrap() as usize].borrow();
+                    (0..0x4000).map(|a| vdp.query(&format!("vram:{:X}", a)).unwrap() as u8).collect()
+                }
+                _ => (0xE000u32..0x10000).step_by(step).map(|a| m.peek(space, a).unwrap()).collect(),
+            };
+            v.iter().map(|&v| if (0x20..0x7F).contains(&v) { v as char } else { ' ' }).collect()
         };
-        let caps = |srv: &mut Server| srv.machine().unwrap().io_read("main_io", 0x0A).unwrap() & 0x80 == 0;
-        // V1S, V1H, V2 and N-BASIC
-        for (mode, step) in [(0, 1), (1, 1), (2, 1), (3, 2)] {
-            let r = out(srv.call("start", &json!({ "machine": "pc8801fh.toml", "switches": { "basic_mode": mode } })));
-            assert!(r.starts_with("started"), "{}", r);
-            srv.call("run", &json!({ "ms": 4000 })).unwrap();
-            srv.call("type_text", &json!({ "text": "\n" })).unwrap();
-            srv.call("run", &json!({ "ms": 2000 })).unwrap();
-            let t = "FILESfilesaAbBFiLeS";
-            srv.call("type_text", &json!({ "text": t })).unwrap();
-            srv.call("run", &json!({ "ms": 300 })).unwrap();
-            let s = shown(&mut srv, step);
-            assert!(s.contains(t), "mode {}: {}", mode, s.trim());
-            assert!(!caps(&mut srv), "mode {}: CAPS left down", mode);
-            // the user's own CAPS does not change what is typed, and stays down
-            srv.call("key", &json!({ "keys": "CapsLock", "action": "down" })).unwrap();
-            srv.call("type_text", &json!({ "text": "xYzZ" })).unwrap();
-            srv.call("run", &json!({ "ms": 300 })).unwrap();
-            let s = shown(&mut srv, step);
-            assert!(s.contains(&format!("{}xYzZ", t)), "mode {}, CAPS on: {}", mode, s.trim());
-            assert!(caps(&mut srv), "mode {}: CAPS let go", mode);
+        let slow = json!({ "basic_mode": 0, "mem_wait": 1, "clock8m": 0 });
+        for (file, rom, switches, boot_ms, enter, space, step) in [
+            // V1S, the slowest V1S there is, V1H, V2 and N-BASIC
+            ("pc8801fh", "PC-8801FH/n88.rom", json!({ "basic_mode": 0 }), 4000, true, "textdma", 1),
+            ("pc8801fh", "PC-8801FH/n88.rom", slow, 4000, true, "textdma", 1),
+            ("pc8801fh", "PC-8801FH/n88.rom", json!({ "basic_mode": 1 }), 4000, true, "textdma", 1),
+            ("pc8801fh", "PC-8801FH/n88.rom", json!({ "basic_mode": 2 }), 4000, true, "textdma", 1),
+            ("pc8801fh", "PC-8801FH/n88.rom", json!({ "basic_mode": 3 }), 4000, true, "textdma", 2),
+            ("pc8001", "PC-8001/nbasic.rom", json!({}), 4000, false, "main", 2),
+            ("pc8001mk2", "PC-8001mk2/nbasic.rom", json!({}), 4000, false, "main", 2),
+            ("msx2", "MSX2/BIOS2.rom", json!({}), 20000, false, "vdp", 1),
+        ] {
+            if !root.join("ROM").join(rom).exists() {
+                eprintln!("{} not found; skipping", rom);
+                continue;
+            }
+            let mut srv = server();
+            srv.machines_dir = Some(root.join("machines"));
+            let what = format!("{} {}", file, switches);
+            let r = out(srv.call("start", &json!({ "machine": file, "switches": switches })));
+            assert!(r.starts_with("started"), "{}: {}", what, r);
+            srv.call("run", &json!({ "ms": boot_ms })).unwrap();
+            if enter {
+                srv.call("type_text", &json!({ "text": "\n" })).unwrap();
+                srv.call("run", &json!({ "ms": 2000 })).unwrap();
+            }
+            // the lines are short: N-BASIC in 40 columns has gaps between its rows
+            let mut check = |t: &str, held: &str| {
+                if !held.is_empty() {
+                    srv.call("key", &json!({ "keys": held, "action": "down" })).unwrap();
+                    srv.call("run", &json!({ "ms": 200 })).unwrap();
+                }
+                srv.call("type_text", &json!({ "text": format!("?\"{}\"", t) })).unwrap();
+                if !held.is_empty() {
+                    srv.call("key", &json!({ "keys": held, "action": "up" })).unwrap();
+                    srv.call("run", &json!({ "ms": 200 })).unwrap();
+                }
+                srv.call("type_text", &json!({ "text": "\n" })).unwrap();
+                srv.call("run", &json!({ "ms": 800 })).unwrap();
+                let s = shown(&mut srv, space, step);
+                // printed: without the quotes it has in the line and BASIC's buffers
+                assert!(s.match_indices(t).any(|(i, _)| !s[..i].ends_with('"')), "{}, holding {:?}: {}", what, held, s.split_whitespace().collect::<Vec<_>>().join(" "));
+            };
+            check("FILESfiles aAbB 1A2b", "");
+            check("((==++A!!a**<<??", "");
+            check("Caps XyZ=1", "CapsLock");
+            check("Shift xYz-2", "ShiftLeft");
         }
     }
 

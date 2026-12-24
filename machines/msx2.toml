@@ -345,7 +345,7 @@ name = "keyboard"
 type = "matrix_keyboard"
 rows = 11
 keymap = "msx_keymap.toml"
-inputs = { row = "ppi_pc[3:0]" }
+inputs = { row = "ppi_pc[3:0]", caps_on = "!ppi_pc[6]" }   # CAPS as its lamp shows it
 outputs = { cols = "kbd_cols" }
 
 [[device]]

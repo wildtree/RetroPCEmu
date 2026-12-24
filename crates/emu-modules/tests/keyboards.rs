@@ -34,13 +34,19 @@ fn merge(into: &mut toml::Table, from: toml::Table) {
     }
 }
 
-/// Only the PC-8801's CAPS is a plain switch that makes the letters capitals; a
-/// `caps_lock` on another machine would change what scripts type there.
+/// The key that makes the letters capitals (`capitals`), for scripts that type: CAPS on
+/// the PC-8801, where it is a plain switch, SHIFT on the PC-8001 and the MSX. The MZ-700
+/// has none: its bare letter keys are the capitals.
 #[test]
-fn only_the_pc8801_has_a_caps_lock_switch() {
+fn capitals_are_typed_with_the_right_key() {
     for (file, _) in builtin_machines() {
-        let switch = definition(file)["device"].as_array().unwrap().iter().filter_map(|d| d.get("keymap")?.as_str()).any(|k| table(k).contains_key("caps_lock"));
-        assert_eq!(switch, file.starts_with("pc8801"), "{}", file);
+        let key = definition(file)["device"].as_array().unwrap().iter().filter_map(|d| d.get("keymap")?.as_str()).find_map(|k| table(k).get("capitals")?.as_str().map(str::to_string));
+        let want = match file {
+            f if f.starts_with("pc8801") => Some("CapsLock"),
+            f if f.starts_with("pc8001") || f.starts_with("msx") => Some("ShiftLeft"),
+            _ => None,
+        };
+        assert_eq!(key.as_deref(), want, "{}", file);
     }
 }
 

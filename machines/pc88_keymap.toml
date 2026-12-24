@@ -3,7 +3,9 @@
 
 # CAPS is a switch that locks down: letters are capitals while its position is
 # closed. Text typed by a script (the MCP server's type_text) sets it per letter.
-caps_lock = "CapsLock"
+# (Not SHIFT: N88-BASIC redraws the function key labels whenever that changes, and
+# loses keys meanwhile.)
+capitals = "CapsLock"
 
 [keys]
 # row 0-1: ten-key

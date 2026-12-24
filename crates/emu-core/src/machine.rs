@@ -228,13 +228,13 @@ impl Machine {
         }
     }
 
-    /// Force the case of the letter keys while a script types (see
-    /// [`Device::letter_case`](crate::Device::letter_case)); None ends it. Returns
-    /// false when the keyboard cannot: its letters then come out in its own case.
-    pub fn letter_case(&mut self, upper: Option<bool>) -> bool {
+    /// Set SHIFT and CAPS for the character a script types next (see
+    /// [`Device::char_ahead`](crate::Device::char_ahead)); None gives them back to the
+    /// host's keys. Returns true when they changed.
+    pub fn char_ahead(&mut self, ch: Option<char>) -> bool {
         let devs = &self.devs[..];
         let mut ctx = Ctx::new(&mut self.w, devs);
-        let done = devs.iter().any(|d| d.try_borrow_mut().is_ok_and(|mut d| d.letter_case(upper, &mut ctx)));
+        let done = devs.iter().any(|d| d.try_borrow_mut().is_ok_and(|mut d| d.char_ahead(ch, &mut ctx)));
         ctx.flush_pending();
         done
     }
