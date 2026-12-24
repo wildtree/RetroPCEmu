@@ -898,6 +898,14 @@ impl Device for X1Sub {
         }
         self.rec_level = value & 1 != 0;
     }
+    fn release_keys(&mut self) {
+        self.held.clear();
+        self.char_held.clear();
+        self.shift = false;
+        self.ctrl = false;
+        self.graph = false;
+    }
+
     fn key_event(&mut self, key: KeyCode, down: bool, ctx: &mut Ctx) -> bool {
         let Some(&k) = self.keys.get(&key) else { return false };
         if down {

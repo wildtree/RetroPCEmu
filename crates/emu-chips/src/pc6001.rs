@@ -618,6 +618,11 @@ impl Device for P6Sub {
             _ => {}
         }
     }
+    fn release_keys(&mut self) {
+        self.count.fill(0);
+        self.char_held.clear();
+    }
+
     fn key_event(&mut self, key: KeyCode, down: bool, ctx: &mut Ctx) -> bool {
         let Some(pos) = self.map.get(key as usize).cloned() else { return false };
         if pos.is_empty() {

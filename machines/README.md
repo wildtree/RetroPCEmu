@@ -187,6 +187,18 @@ switch = "clock8m"     # toggle/cycle/set の対象
 ```
 ホットキーに割り当てたキーはエミュレートするマシンには渡りません。
 
+### `[[boot_key]]` — 押しながらリセットするキー
+```toml
+[[boot_key]]
+label = "STOP: keep the program"      # キーの名前 + ": " + 働き
+label_ja = "STOP: プログラムを残す"
+keys = ["Pause"]                      # ホストのキー名 (キーマップと同じ W3C 名)。複数なら同時に押す
+hold_ms = 1500                        # リセットから離すまでの時間 (エミュレーション時間、既定 2000)
+```
+起動時に ROM が見るキーです。1 つでもあると、「システム」のリセットの行の右半分が「押しながら ▶」になり、
+その先のページに並びます。メニューが長くならないよう、1 機種 3 つまでにします。`hold_ms` は ROM がキーを見る時刻より
+長くします (MSX2 のディスク ROM は約 5.5 秒後)。MCP の `reset` では `boot_key` に `: ` の前の名前を渡します。
+
 ### `[clock.<名前>]` — クロックドメイン
 ```toml
 [clock.cpu]
@@ -411,7 +423,7 @@ layers = [                      # 奥から手前へ
 | `msm6258` | MSM6258 ADPCM (再生)。レジスタ 0 コマンド / ステータス, 1 データ | `volume`; in: `rate` (Hz の式), `left`, `right`; out: `req` (DMA の要求) |
 | `x68k_video` | X68000 の画面 (CRTC、ビデオコントローラ、グラフィック VRAM、テキスト VRAM の同時アクセスとマスク、ラスタコピー、スプライト / BG)。画面はフレームの表示期間の終わりにまとめて描く (ラスタ単位の効果は出ない) | `tvram`; out: `vdisp`, `cirq`, `hsync`, `vsync`, `tx_access` |
 | `x68k_ioc` | X68000 の I/O コントローラ (FDC・FDD・HDD・プリンタの割り込みをレベル 1 で) と FDD のポート E94005h / E94007h | `fdc`, `drives`, `spin_up_ms` (500); in: `fdc`, `hdd`, `prn`; out: `int`, `ready` (アクセスドライブにディスクがありモーターが回りきると 0Fh) |
-| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED。キーマップに `[chars]` があれば文字入力: US 配列の記号もキートップどおり。`[right_ctrl]` は右 Ctrl を押しながらのキー: ホストに無いキー用) | `keymap`, `byte_us`; in: `ready`, `cmd`; out: `tx` |
+| `x68k_keyboard` | X68000 のキーボード (MFP の USART へキーコード、キーリピート、LED。キーマップに `[chars]` があれば文字入力: US 配列の記号もキートップどおり。`[right_ctrl]` は右 Ctrl を押しながらのキー: ホストに無いキー用) | `keymap`, `byte_us` (4160: 2400bps); in: `ready` (MFP が受け取れて、E8E007h の bit 3 で送信が許されているとき 1。それまでキーは待つ), `cmd`; out: `tx` |
 | `x68k_sasi` | X68000 の SASI ポート (E96001h データ、E96003h 読み: MSG・C/D・I/O・BSY・REQ / 書き: SEL オフ、E96005h リセット、E96007h 選択)。ドライブはスロット n が ID n/2 の LUN n%2。イメージは HDF (256 バイトブロックのベタ。10MB 40788 ブロック・20MB 81048・40MB 162096) か `.hdi`・`.nhd`。新しいディスク: 10 / 20 / 40MB の HDF。ターゲット側は `emu-chips` の `sasi.rs` | `slot_prefix` (`hdd`), `drives` (4、16 まで); out: `int` (ステータスフェーズ: IOC の HDD 割り込み), `drq` (データフェーズ: DMA チャネル 1) |
 | `msx_cartridge` | MSX のカートリッジスロット。各ページを `rw = "@名前"`, `offset` = そのページの CPU アドレスで割り付ける。64KB までは普通の ROM、それより大きいものは方式を推定 (ASCII 8KB / 16KB、コナミ、コナミ SCC と SCC 音源。32KB を超える ROM はファイル名に `ASCII16` / `ASCII8` とあればそれに従う) | `slot` (メディアの名前), `label`, `clock` (SCC 用) |
 | `msx_slot_register` | 拡張スロットの FFFFh (2 次スロット選択レジスタ。読むと反転)。そのスロットの FF00h-FFFFh を `@名前` (`offset = 0xFF00`) にし、FFFFh 以外は `through` の空間に回す | `through`; out: `reg` |

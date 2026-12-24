@@ -146,6 +146,44 @@ pub fn sub(ui: &mut Ui, icon: &str, text: &str) -> Response {
     row(ui, icon, text, Mark::Sub)
 }
 
+/// What was chosen in [`reset_row`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ResetRow {
+    Reset,
+    /// open the page of the keys to hold ([`boot_key_rows`])
+    Keys,
+}
+
+/// The row of the system menu that resets the machine. Where the machine has boot
+/// keys, its right half opens the page to choose one: no row more for them.
+pub fn reset_row(ui: &mut Ui, m: Option<&emu_core::Machine>, ja: bool) -> Option<ResetRow> {
+    let reset = if ja { "リセット" } else { "Reset" };
+    if m.is_none_or(|m| m.boot_keys().is_empty()) {
+        return item(ui, "🔄", reset).clicked().then_some(ResetRow::Reset);
+    }
+    let mut hit = None;
+    ui.columns(2, |c| {
+        if item(&mut c[0], "🔄", reset).clicked() {
+            hit = Some(ResetRow::Reset);
+        }
+        if sub(&mut c[1], "⌨", if ja { "押しながら" } else { "Holding" }).clicked() {
+            hit = Some(ResetRow::Keys);
+        }
+    });
+    hit
+}
+
+/// The machine's boot keys, a row each: the one chosen, to reset the machine with.
+pub fn boot_key_rows(ui: &mut Ui, m: &emu_core::Machine, ja: bool) -> Option<usize> {
+    let mut hit = None;
+    for (i, b) in m.boot_keys().iter().enumerate() {
+        if item(ui, "🔄", &text_of(ja, &b.label_ja, &b.label)).clicked() {
+            hit = Some(i);
+        }
+    }
+    hit
+}
+
 /// What was chosen in [`switch_rows`].
 #[derive(Clone, PartialEq, Debug)]
 pub enum SwitchRow {

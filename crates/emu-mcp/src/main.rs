@@ -407,6 +407,14 @@ impl Server {
                 if a.get("rebuild").and_then(|v| v.as_bool()).unwrap_or(false) {
                     let want = self.current.clone();
                     self.build(&want)?;
+                } else if let Some(k) = arg_str(a, "boot_key") {
+                    let m = self.machine()?;
+                    let name = |b: &str| b.split(':').next().unwrap_or("").to_string();
+                    let names: Vec<String> = m.boot_keys().iter().map(|b| name(&b.label)).collect();
+                    let i = names.iter().position(|n| n.eq_ignore_ascii_case(k)).ok_or_else(|| format!("no boot key '{}' (this machine has: {})", k, if names.is_empty() { "none".into() } else { names.join(", ") }))?;
+                    m.reset_with_boot_key(i, &[]);
+                    let label = m.boot_keys()[i].label.clone();
+                    return self.with_shot(a, vec![text(format!("{}reset, holding {}", go, label))]);
                 } else {
                     self.machine()?.reset();
                 }
@@ -1112,7 +1120,7 @@ fn tools() -> Value {
                   "switches": { "type": "object", "description": "switch name -> value, set before power on" },
                   "media": { "type": "object", "description": "slot -> image path, inserted at power on (e.g. {\"fdd0\": \"C:/disks/game.d88\"})" },
                   "screenshot": shot }), &["machine"]),
-        t("reset", "Reset the machine (rebuild: re-read the definition and ROMs, media removed).", json!({ "rebuild": { "type": "boolean" }, "screenshot": shot }), &[]),
+        t("reset", "Reset the machine (rebuild: re-read the definition and ROMs, media removed; boot_key: hold that key until the ROM has looked at it, e.g. STOP on the PC-8801 to keep the BASIC program, OPT.1 on the X68000 to start from the floppy).", json!({ "rebuild": { "type": "boolean" }, "boot_key": { "type": "string", "description": "one of the definition's [[boot_key]] names" }, "screenshot": shot }), &[]),
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),

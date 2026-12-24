@@ -7,7 +7,7 @@
 use crate::audio::{self, AudioBuf};
 use crate::filebrowser::{BrowserLabels, BrowserResult, FileBrowser};
 use crate::settings::Settings;
-use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
+use emu_modules::emu_core::{key_code, KeyCode, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use glutin::config::{ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
 use glutin::display::{GetGlDisplay, GlDisplay};
@@ -126,6 +126,8 @@ enum Purpose {
 
 enum Action {
     Reset,
+    /// reset with this one of the machine's boot keys held
+    ResetHolding(usize),
     Quit,
     OpenMachineDialog,
     LoadMachine(PathBuf),
@@ -329,6 +331,8 @@ impl PadMode {
 #[derive(Clone, PartialEq, Debug)]
 enum Panel {
     System,
+    /// the keys to hold through a reset
+    BootKeys,
     Machines,
     Media,
     Slot(String),
@@ -361,7 +365,7 @@ fn switch_row(row: emu_ui::SwitchRow, page: Option<&String>, nav: &mut Option<Op
 impl Panel {
     fn parent(&self) -> Option<Panel> {
         match self {
-            Panel::Machines => Some(Panel::System),
+            Panel::Machines | Panel::BootKeys => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
             Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
             Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Battery => Some(Panel::Settings),
@@ -452,6 +456,8 @@ pub struct Gui {
     /// the on-screen keyboard (shown when settings.soft_keyboard), and the one for
     /// machines whose definition has none
     soft_kbd: emu_ui::SoftKeyboard,
+    /// keys of the host's keyboard the machine has down
+    host_keys: Vec<KeyCode>,
     generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
     shift: bool,
     alt: bool,
@@ -665,6 +671,7 @@ impl Gui {
             panel: std::env::var("EMU_PANEL").ok().and_then(|v| match v.as_str() {
                 "system" => Some(Panel::System),
                 "machines" => Some(Panel::Machines),
+                "boot_keys" => Some(Panel::BootKeys),
                 "media" => Some(Panel::Media),
                 "settings" => Some(Panel::Settings),
                 "speed" => Some(Panel::Speed),
@@ -697,6 +704,7 @@ impl Gui {
             // without clicking, and for anyone who always wants it)
             dbg: emu_ui::Debugger::new(std::env::var_os("EMU_DEBUGGER").is_some_and(|v| v != "0")),
             soft_kbd: Default::default(),
+            host_keys: vec![],
             generic_kbd: emu_modules::generic_keyboard(),
             shift: false,
             alt: false,
@@ -1107,6 +1115,21 @@ impl Gui {
         }
     }
 
+    /// Reset the machine: of its keys only those really held stay down (on the host's
+    /// keyboard, a pad or, by a finger, the on-screen keyboard), and one of its boot
+    /// keys when it is given.
+    fn reset_machine(&mut self, boot: Option<usize>) {
+        match boot {
+            Some(i) => self.m.reset_with_boot_key(i, &self.host_keys),
+            None => self.m.reset_keys(&self.host_keys),
+        }
+        let pad = self.host_pad_state() | self.soft_pad;
+        if pad != 0 {
+            self.deliver_pad(Some(0), 0, pad);
+        }
+        self.soft_kbd.reset();
+    }
+
     fn soft_keys(&mut self, events: Vec<(String, bool)>) {
         for (k, down) in events {
             if let Some(code) = key_code(&k) {
@@ -1292,7 +1315,8 @@ impl Gui {
 
     fn do_action(&mut self, a: Action) {
         match a {
-            Action::Reset => self.m.reset(),
+            Action::Reset => self.reset_machine(None),
+            Action::ResetHolding(i) => self.reset_machine(Some(i)),
             Action::Debugger(on) => {
                 self.dbg.open = on;
                 if on {
@@ -1429,14 +1453,14 @@ impl Gui {
                 if self.m.set_switch(&name, v).is_ok() {
                     self.settings.machine(&self.machine_path).switches.insert(name.clone(), v);
                     if reset {
-                        self.m.reset();
+                        self.reset_machine(None);
                     }
                 }
             }
             Action::ClearBattery => {
                 self.m.clear_battery();
                 self.store_battery();
-                self.m.reset();
+                self.reset_machine(None);
                 self.notify(t("電池で保持する記憶を初期化しました", "Battery-backed memory cleared"));
             }
             Action::EditDip(name) => {
@@ -1665,7 +1689,7 @@ impl Gui {
     fn hotkey(&mut self, key: &str) -> bool {
         let Some(h) = self.m.hotkeys().iter().find(|h| h.key == key).cloned() else { return false };
         match h.action.as_str() {
-            "reset" => self.m.reset(),
+            "reset" => self.reset_machine(None),
             "toggle" => {
                 if let Some(v) = self.m.switch_value(&h.switch) {
                     self.actions.push(Action::SetSwitch(h.switch.clone(), if v == 0 { 1 } else { 0 }));
@@ -2192,9 +2216,13 @@ impl Gui {
                 if sub(ui, "🖳", t("機種の選択", "Machine")).clicked() {
                     *nav = Some(Some(Panel::Machines));
                 }
-                if item(ui, "🔄", t("リセット", "Reset")).clicked() {
-                    acts.push(Action::Reset);
-                    *nav = Some(None);
+                match emu_ui::reset_row(ui, Some(&self.m), JA.load(Ordering::Relaxed)) {
+                    Some(emu_ui::ResetRow::Reset) => {
+                        acts.push(Action::Reset);
+                        *nav = Some(None);
+                    }
+                    Some(emu_ui::ResetRow::Keys) => *nav = Some(Some(Panel::BootKeys)),
+                    None => {}
                 }
                 if item(ui, "📄", t("定義ファイルを開く…", "Open definition…")).clicked() {
                     acts.push(Action::OpenMachineDialog);
@@ -2224,6 +2252,13 @@ impl Gui {
                 ui.separator();
                 if item(ui, "🚪", t("終了", "Quit")).clicked() {
                     acts.push(Action::Quit);
+                    *nav = Some(None);
+                }
+            }
+            Panel::BootKeys => {
+                title(ui, t("押しながらリセット", "Reset holding a key"));
+                if let Some(i) = emu_ui::boot_key_rows(ui, &self.m, JA.load(Ordering::Relaxed)) {
+                    acts.push(Action::ResetHolding(i));
                     *nav = Some(None);
                 }
             }
@@ -2685,6 +2720,8 @@ impl ApplicationHandler for Gui {
             WindowEvent::Focused(f) => {
                 if !f {
                     self.set_mouse_grab(false, &window);
+                    // (the releases come of themselves; one that does not is forgotten)
+                    self.host_keys.clear();
                     let ev = self.soft_kbd.release_all();
                     self.soft_keys(ev);
                     self.send_soft_pad();
@@ -2776,6 +2813,11 @@ impl ApplicationHandler for Gui {
                     return;
                 }
                 if let Some(k) = key_code(&name) {
+                    self.host_keys.retain(|&h| h != k);
+                    // (a lock pressed again would change)
+                    if down && !matches!(name.as_str(), "CapsLock" | "KanaMode") {
+                        self.host_keys.push(k);
+                    }
                     if self.char_input && !self.ctrl && !self.alt {
                         // the character the host layout produced; on release the
                         // keyboard remembers what this key typed
@@ -3027,6 +3069,27 @@ mod panel_tests {
         frame(&mut g, &ctx, vec![tab(false)]);
         frame(&mut g, &ctx, vec![]);
         assert!(ctx.wants_keyboard_input() && g.kbd_menu);
+    }
+
+    /// Reset with a key held: chosen on a page behind the reset's row.
+    #[test]
+    fn a_reset_can_hold_a_key() {
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "System");
+        tap(&mut g, &ctx, "Holding");
+        assert_eq!(g.panel, Some(Panel::BootKeys));
+        tap(&mut g, &ctx, "STOP: keep the program");
+        assert_eq!(g.panel, None);
+        assert!(matches!(g.actions[..], [Action::ResetHolding(0)]), "one reset, holding STOP");
+        for a in std::mem::take(&mut g.actions) {
+            g.do_action(a);
+        }
+        // STOP: port 9, bit 0
+        assert_eq!(g.m.io_read("main_io", 9).map(|v| v & 1), Some(0));
+        g.m.run_for(3000 * 1_000_000_000);
+        assert_eq!(g.m.io_read("main_io", 9).map(|v| v & 1), Some(1));
     }
 
     #[test]

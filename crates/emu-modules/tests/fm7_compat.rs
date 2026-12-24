@@ -137,6 +137,22 @@ fn break_held_at_reset_is_a_hot_start() {
     assert!(!t.contains("Bytes Free") && t.contains("Ready"), "{}", t);
 }
 
+/// The same with the user's reset: BREAK really held still counts, one that was only
+/// left down does not.
+#[test]
+fn a_reset_forgets_a_break_that_is_not_held() {
+    let brk = key_code("Pause").unwrap();
+    for held in [vec![brk], vec![]] {
+        let mut m = basic();
+        m.key_event(brk, true);
+        m.reset_keys(&held);
+        m.run_for(50 * MS);
+        m.key_event(brk, false);
+        m.run_for(SEC);
+        assert_eq!(text(&m).contains("Bytes Free"), held.is_empty(), "{}", text(&m));
+    }
+}
+
 #[test]
 fn boots_sector_1_into_0100h_in_basic_mode() {
     let mut m = machine();

@@ -1,15 +1,18 @@
 //! X68000 keyboard, on the MFP's USART: a key's code when it goes down, the code
 //! + 80h when it comes up, the held key repeated by the keyboard itself.
 //!
-//! inputs:  ready (the MFP's receiver is on and its buffer empty: the next byte
-//!          goes), cmd (bytes from the computer: bits 7-0, a new byte each time the
+//! inputs:  ready (the MFP's receiver is on and its buffer empty, and the computer
+//!          lets the keyboard send, E8E007h bit 3: the next byte goes),
+//!          cmd (bytes from the computer: bits 7-0, a new byte each time the
 //!          value changes: LED states (80h-FFh), the repeat delay (60h-6Fh) and
 //!          interval (70h-7Fh))
 //! outputs: tx (a byte to the MFP: bits 7-0, bits 8 and up count the bytes)
 //! params:  keymap (the file of `[keys]`: host key name = key code, as
 //!          machines/x68000_keymap.toml, `[right_ctrl]` for the keys pressed with
 //!          the right Ctrl key held, and `[chars]` for character input),
-//!          byte_us (the time a byte takes, 2000)
+//!          byte_us (the time a byte takes, 4160: 2400 baud, as the IPL sets the MFP's
+//!          timer B for it. The XVI's IPL masks the interrupt for 2 ms just after it
+//!          lets the keyboard send: a byte then would never be read)
 //!
 //! The lock keys (CAPS, かな, INS and the rest) are ordinary keys here: the
 //! computer keeps their state and lights the LEDs.
@@ -135,7 +138,7 @@ impl X68kKeyboard {
             leds: 0xFF,
             repeat: None,
             held: vec![],
-            byte_time: (bc.float("byte_us", 2000.0) * US as f64) as Time,
+            byte_time: (bc.float("byte_us", 4160.0) * US as f64) as Time,
             delay: 3,
             interval: 4,
         })

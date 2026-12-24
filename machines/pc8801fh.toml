@@ -24,6 +24,13 @@ quantum_us = 20
 
 # ======================================================================= sub-assemblies
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+[[boot_key]]
+label = "STOP: keep the program"
+label_ja = "STOP: プログラムを残す"
+keys = ["Pause"]
+hold_ms = 1500
+
 [[module]]
 file = "parts/pc80s31.toml"
 prefix = "disk"

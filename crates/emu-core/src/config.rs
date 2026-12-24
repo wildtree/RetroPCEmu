@@ -64,6 +64,7 @@ pub struct MachineCfg {
     pub io: Vec<IoCfg>,
     pub device: Vec<toml::Table>,
     pub hotkey: Vec<HotkeyCfg>,
+    pub boot_key: Vec<BootKeyCfg>,
     pub gamepad: Vec<GamepadCfg>,
 }
 
@@ -275,6 +276,29 @@ impl KeyboardLayout {
             }
         }
         Ok(())
+    }
+}
+
+/// A key the machine's ROM looks at while it starts: the front ends offer to reset
+/// the machine with it held down (nobody can hold a key of the on-screen keyboard
+/// and choose a menu at once).
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct BootKeyCfg {
+    /// The key's name, a colon and what it does: "STOP: keep the program"
+    pub label: String,
+    #[serde(default)]
+    pub label_ja: String,
+    /// Host key names (W3C codes, as in the keymap), held together
+    pub keys: Vec<String>,
+    /// How long after the reset they are let go (emulated time)
+    #[serde(default = "BootKeyCfg::hold_default")]
+    pub hold_ms: u32,
+}
+
+impl BootKeyCfg {
+    fn hold_default() -> u32 {
+        2000
     }
 }
 

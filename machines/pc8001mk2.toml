@@ -12,6 +12,19 @@ description = "NEC PC-8001mkII: Z80 4MHz, N80-BASIC, PC-80S31 disk unit"
 rom_dir = "../ROM/PC-8001mk2"
 keyboard = "pc8001mk2_keyboard.toml"   # on-screen keyboard
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+[[boot_key]]
+label = "STOP: keep the program"
+label_ja = "STOP: プログラムを残す"
+keys = ["Pause"]
+hold_ms = 1500
+
+[[boot_key]]
+label = "CTRL: start N-BASIC"
+label_ja = "CTRL: N-BASIC で起動"
+keys = ["ControlLeft"]
+hold_ms = 1500
+
 [[module]]
 file = "parts/pc80s31.toml"
 prefix = "disk"

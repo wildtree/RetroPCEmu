@@ -866,6 +866,15 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
         }
         w.hotkeys.push(Hotkey { key: h.key.clone(), action: h.action.clone(), switch: h.switch.clone(), value: h.value as u32 });
     }
+    for b in &cfg.boot_key {
+        if b.keys.is_empty() {
+            return Err(format!("boot_key '{}': no keys", b.label));
+        }
+        if let Some(k) = b.keys.iter().find(|k| crate::host::key_code(k).is_none()) {
+            return Err(format!("boot_key '{}': unknown host key '{}'", b.label, k));
+        }
+        w.boot_keys.push(b.clone());
+    }
     for g in &cfg.gamepad {
         for k in [&g.up, &g.down, &g.left, &g.right].into_iter().chain(g.buttons.iter()) {
             if !k.is_empty() && crate::host::key_code(k).is_none() {

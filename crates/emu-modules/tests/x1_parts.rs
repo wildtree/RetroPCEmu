@@ -141,6 +141,10 @@ fn sub_cpu_keys_and_clock() {
     assert_eq!(key(&mut m, &["AltLeft", "Digit7"]), 0xF7);
     assert_eq!(key(&mut m, &["AltLeft", "Numpad7"]), 0x9A);
     assert_eq!(key(&mut m, &["Numpad7"]), b'7');
+    // a reset by the user lets SHIFT go
+    m.key_event(sh, true);
+    m.reset_keys(&[]);
+    assert_eq!(key(&mut m, &["KeyA"]), b'a');
     // game keys: SPACE is port 2 bit 1
     let sp = emu_core::key_code("Space").unwrap();
     m.key_event(sp, true);

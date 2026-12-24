@@ -20,6 +20,8 @@ pub struct Machine {
     pub info: MachineInfo,
     pub quantum: Time,
     sound_devs: Vec<DevId>,
+    /// keys held since a reset with a boot key, and when they are let go
+    boot_hold: Option<(Time, Vec<KeyCode>)>,
     /// The battery-backed memory of a machine never used (for `clear_battery`).
     pub(crate) battery_factory: Vec<u8>,
 }
@@ -41,7 +43,7 @@ impl Machine {
         quantum: Time,
         sound_devs: Vec<DevId>,
     ) -> Machine {
-        let mut m = Machine { w, devs, dev_ids, info, quantum, sound_devs, battery_factory: vec![] };
+        let mut m = Machine { w, devs, dev_ids, info, quantum, sound_devs, boot_hold: None, battery_factory: vec![] };
         let cpus = m.w.cpus.iter().map(|s| crate::debug::CpuDbg { dev: s.dev, ..Default::default() }).collect();
         m.w.debug.cpus = cpus;
         m.battery_factory = m.save_battery();
@@ -96,6 +98,7 @@ impl Machine {
 
     /// Hardware reset (latches return to their reset values; switches keep their setting).
     pub fn reset(&mut self) {
+        self.boot_hold = None;
         let s = &mut self.w.signals;
         for i in 0..s.len() {
             if matches!(s.kinds[i], SigKind::Latch | SigKind::Wire) {
@@ -113,6 +116,37 @@ impl Machine {
         ctx.flush_pending();
     }
 
+    /// [`reset`](Self::reset) by the user: no key stays down (one latched on the
+    /// on-screen keyboard, one whose release was lost, one down in a snapshot) but
+    /// `held`, those the user is really holding.
+    pub fn reset_keys(&mut self, held: &[KeyCode]) {
+        for d in &self.devs {
+            d.borrow_mut().release_keys();
+        }
+        self.reset();
+        for &k in held {
+            self.key_event(k, true);
+        }
+    }
+
+    /// The keys that do something held down while the machine starts (`[[boot_key]]`).
+    pub fn boot_keys(&self) -> &[crate::config::BootKeyCfg] {
+        &self.w.boot_keys
+    }
+
+    /// [`reset_keys`](Self::reset_keys) with the boot key `i` held down until the ROM
+    /// has looked at it; it is let go by itself.
+    pub fn reset_with_boot_key(&mut self, i: usize, held: &[KeyCode]) {
+        self.reset_keys(held);
+        let Some(b) = self.w.boot_keys.get(i) else { return };
+        let until = self.w.now + b.hold_ms as Time * crate::MS;
+        let keys: Vec<KeyCode> = b.keys.iter().filter_map(|k| crate::host::key_code(k)).filter(|k| !held.contains(k)).collect();
+        for &k in &keys {
+            self.key_event(k, true);
+        }
+        self.boot_hold = Some((until, keys));
+    }
+
     /// Advance emulated time by `dt` picoseconds.
     pub fn run_for(&mut self, dt: Time) {
         let end = self.w.now.saturating_add(dt);
@@ -120,6 +154,22 @@ impl Machine {
     }
 
     pub fn run_until(&mut self, t_end: Time) {
+        if let Some((until, _)) = self.boot_hold {
+            if until <= t_end {
+                self.run_to(until);
+                // (the debugger may have stopped it before)
+                if self.w.now < until {
+                    return;
+                }
+                for k in self.boot_hold.take().map_or(vec![], |h| h.1) {
+                    self.key_event(k, false);
+                }
+            }
+        }
+        self.run_to(t_end);
+    }
+
+    fn run_to(&mut self, t_end: Time) {
         if self.w.debug.dirty {
             self.sync_watchpoints();
         }
@@ -195,6 +245,10 @@ impl Machine {
     }
 
     pub fn key_event(&mut self, key: KeyCode, down: bool) {
+        // (a key that typed a character, let go with Ctrl or Alt down)
+        if !down && self.char_typed(key, None, false) {
+            return;
+        }
         let devs = &self.devs[..];
         let mut ctx = Ctx::new(&mut self.w, devs);
         for d in devs {
@@ -878,6 +932,7 @@ impl Machine {
         s.raw(&mut magic);
         let mut hh = StateHeader::default();
         s.f(&mut hh);
+        self.boot_hold = None;
         self.w.sched.clear();
         self.w.pending.clear();
         self.w.now = h.now;

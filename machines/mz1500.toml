@@ -15,6 +15,14 @@ description = "Sharp MZ-1500: Z80 3.58MHz, 40x25 colour text + PCG, two SN76489,
 rom_dir = "../ROM/MZ-1500"
 keyboard = "mz700_keyboard.toml"   # on-screen keyboard (same keys as the MZ-700)
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+# CTRL: the IPL puts RAM at 0000h and jumps there (BASIC loaded before starts again)
+[[boot_key]]
+label = "CTRL: start the program in RAM"
+label_ja = "CTRL: RAM から起動"
+keys = ["ControlLeft"]
+hold_ms = 1000
+
 [[hotkey]]
 key = "F12"
 action = "reset"

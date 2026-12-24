@@ -21,6 +21,20 @@ rom_dir = "../ROM/MSX2"
 keyboard = "msx_keyboard.toml"
 keyboard_lamps = "!ppi_pc[6] | !psg_pb[7] << 1"   # CAPS, かな (0 = on)
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+# (the disk ROM looks at them 5.5 s after the reset)
+[[boot_key]]
+label = "SHIFT: without the disks"
+label_ja = "SHIFT: ディスクを切り離す"
+keys = ["ShiftLeft"]
+hold_ms = 8000
+
+[[boot_key]]
+label = "CTRL: one drive only"
+label_ja = "CTRL: ドライブ 1 台で起動"
+keys = ["ControlLeft"]
+hold_ms = 8000
+
 [[hotkey]]
 key = "F12"
 action = "reset"

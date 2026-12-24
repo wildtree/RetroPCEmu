@@ -8,6 +8,9 @@
 //!   key, a second tap locks it, a third lets go; held with another key, it is an
 //!   ordinary key.
 //! * "lock" keys (カナ, CAPS): each tap presses or releases the key.
+//! * A reset of the machine ([`SoftKeyboard::reset`]) lets the sticky keys go. The
+//!   lock keys stay as they are, as the switches they are on the real keyboard do,
+//!   and so does a key with a finger on it.
 //! * A key stays down at least [`MIN_HOLD`], and a press follows a release only
 //!   after [`GAP`]: a quick tap would otherwise fall between two scans of the
 //!   machine's keyboard.
@@ -105,6 +108,8 @@ enum Latch {
     Once,
     /// down until tapped again
     Locked,
+    /// the same for a "lock" key, a switch that a reset does not change
+    Switch,
 }
 
 /// A finger on a key of the current page.
@@ -134,6 +139,8 @@ pub struct SoftKeyboard {
     gate: f64,
     /// when the mouse last pressed a key
     mouse_at: f64,
+    /// the machine has forgotten its keys: press those still wanted again
+    again: bool,
     /// a finger came onto a key since [`SoftKeyboard::take_touched`]
     touched: bool,
     /// the gamepad is shown instead of the keys (`goto = "pad"`)
@@ -438,6 +445,21 @@ impl SoftKeyboard {
         v.into_iter().map(|c| (c, false)).collect()
     }
 
+    /// The machine was reset, and forgot every key held down: the sticky keys that
+    /// were tapped are let go. Lock keys and the keys under a finger are pressed
+    /// again when the keyboard is next shown.
+    pub fn reset(&mut self) {
+        self.latched.retain(|_, l| *l == Latch::Switch);
+        // a sticky key under a finger comes up with it, instead of staying down
+        for f in self.fingers.values_mut() {
+            f.used = true;
+        }
+        self.queue.clear();
+        self.down.clear();
+        self.sent_at.clear();
+        self.again = true;
+    }
+
     /// Whether a finger (or the mouse) came onto a key since the last call: the
     /// moment for a haptic tick.
     pub fn take_touched(&mut self) -> bool {
@@ -516,6 +538,9 @@ impl SoftKeyboard {
         let ours = |p: Pos2| areas.iter().any(|a| a.contains(p)) && ctx.layer_id_at(p).is_none_or(|l| l == layer);
         let events = ui.input(|i| i.events.clone());
         let now = ui.input(|i| i.time);
+        if std::mem::take(&mut self.again) {
+            self.update(layout);
+        }
 
         // ---- the gamepad page, in the keys' place and at their height
         if self.on_pad {
@@ -604,7 +629,7 @@ impl SoftKeyboard {
             let fill = if self.down.contains(&k.key) && k.goto.is_empty() {
                 match latch {
                     Some(Latch::Once) => Color32::from_rgb(150, 105, 30),
-                    Some(Latch::Locked) => Color32::from_rgb(40, 120, 70),
+                    Some(Latch::Locked | Latch::Switch) => Color32::from_rgb(40, 120, 70),
                     None => down_bg,
                 }
             } else if k.label.chars().count() <= 1 {
@@ -745,7 +770,7 @@ impl SoftKeyboard {
         match k.mode.as_str() {
             "lock" => {
                 if self.latched.remove(&k.key).is_none() {
-                    self.latched.insert(k.key.clone(), Latch::Locked);
+                    self.latched.insert(k.key.clone(), Latch::Switch);
                 }
             }
             "sticky" => {}
@@ -768,7 +793,7 @@ impl SoftKeyboard {
             } else if k.goto == PAD_PAGE {
                 self.on_pad = true;
                 // a modifier tapped for the next key has no next key on the pad
-                self.latched.retain(|_, l| *l == Latch::Locked);
+                self.latched.retain(|_, l| *l != Latch::Once);
             }
             return;
         }
@@ -779,13 +804,13 @@ impl SoftKeyboard {
                     match self.latched.get(&k.key) {
                         None => self.latched.insert(k.key.clone(), Latch::Once),
                         Some(Latch::Once) => self.latched.insert(k.key.clone(), Latch::Locked),
-                        Some(Latch::Locked) => self.latched.remove(&k.key),
+                        Some(Latch::Locked | Latch::Switch) => self.latched.remove(&k.key),
                     };
                 } else {
                     self.latched.remove(&k.key);
                 }
             }
-            _ => self.latched.retain(|_, l| *l == Latch::Locked),
+            _ => self.latched.retain(|_, l| *l != Latch::Once),
         }
     }
 
@@ -1241,6 +1266,34 @@ rows = [
         assert!(press(3.5, 0.0), "the upper part");
         assert!(press(3.5, 1.0) && press(2.5, 1.0), "the lower part");
         assert!(!press(2.5, 0.0), "the corner");
+    }
+
+    #[test]
+    fn a_reset_lets_the_sticky_keys_go() {
+        let (mut s, l) = kb();
+        tap(&mut s, &l, 1, 3); // カナ on: a switch
+        tap(&mut s, &l, 1, 2); // SHIFT, twice: locked
+        tap(&mut s, &l, 1, 2);
+        s.press(2, 0, &keys_of(&l, 0)); // a finger on A
+        s.update(&l);
+        assert_eq!(drain(&mut s).len(), 3);
+        s.reset();
+        assert!(s.down.is_empty() && s.again);
+        s.update(&l);
+        assert_eq!(drain(&mut s), ev(&[("KanaMode", true), ("KeyA", true)]));
+        // for the next key only: gone too, with nothing left to send
+        let (mut s, l) = kb();
+        tap(&mut s, &l, 1, 2);
+        drain(&mut s);
+        s.reset();
+        s.update(&l);
+        assert!(s.latched.is_empty() && s.queue.is_empty());
+        // SHIFT under a finger is not latched when that leaves
+        s.press(1, 2, &keys_of(&l, 0));
+        s.reset();
+        let f = s.fingers.remove(&1).unwrap();
+        s.lift(f, &l);
+        assert!(s.latched.is_empty());
     }
 
     #[test]

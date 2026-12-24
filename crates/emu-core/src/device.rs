@@ -89,6 +89,11 @@ pub trait Device {
         false
     }
 
+    /// The user resets the machine: forget every key held down, before
+    /// [`reset`](Self::reset) (keys still held are pressed again after it). Locks of
+    /// the keyboard's own (CAPS, かな) stay. Nothing to do where `reset` forgets them.
+    fn release_keys(&mut self) {}
+
     /// Host key that produced the character `ch` with the host's own layout
     /// (character input mode). On release `ch` is None. Return true if consumed;
     /// otherwise the frontend's event is delivered as a plain [`key_event`](Self::key_event).
@@ -256,6 +261,8 @@ pub struct World {
     pub pad_select_start: Vec<u32>,
     /// The last state `Machine::pad` passed on, by host pad.
     pub pad_last: Vec<u32>,
+    /// Keys to hold through a reset, of the definition.
+    pub boot_keys: Vec<crate::config::BootKeyCfg>,
     /// Gamepad-to-keyboard choices of the definition.
     pub gamepad_keys: Vec<crate::config::GamepadCfg>,
     /// The keyboard's lamps lit by ports (`[machine] keyboard_lamps`): an expression

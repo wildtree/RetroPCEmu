@@ -27,6 +27,14 @@ rom_dir = "../ROM/FM7"
 keyboard = "fm7_keyboard.toml"   # on-screen keyboard
 keyboard_lamps = "ins_led << 2"  # the INS lamp (CAP and カナ: the keyboard's own)
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+# BREAK: F-BASIC's hot start (XM7's own boot loader does not look at it)
+[[boot_key]]
+label = "BREAK: keep the program"
+label_ja = "BREAK: プログラムを残す"
+keys = ["Pause"]
+hold_ms = 1000
+
 [[hotkey]]
 key = "F12"
 action = "reset"

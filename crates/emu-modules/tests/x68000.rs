@@ -260,11 +260,26 @@ fn raster_copy_in_the_horizontal_blanks() {
     }
 }
 
-/// A key goes to the MFP's USART: its receive interrupt and data register.
+/// The MFP's receiver on, and the keyboard let send, as the IPL does it.
+fn keys_on(m: &mut Machine) {
+    wr(m, 0xE8802B, 0x01); // RSR
+    wr(m, 0xE8E007, 0x08);
+}
+
+/// A key goes to the MFP's USART: its receive interrupt and data register. One
+/// pressed before the computer lets the keyboard send waits.
 #[test]
 fn keys_reach_the_mfp_usart() {
     let mut m = machine(IDLE, &[]);
     wr(&mut m, 0xE8802B, 0x01); // RSR: receiver on
+    m.key_event(key_code("KeyB").unwrap(), true);
+    m.run_for(10 * MS);
+    assert_eq!(rd(&mut m, 0xE8802B) & 0x80, 0);
+    wr(&mut m, 0xE8E007, 0x08);
+    m.run_for(10 * MS);
+    assert_eq!(rd(&mut m, 0xE8802F), 0x2E);
+    let mut m = machine(IDLE, &[]);
+    keys_on(&mut m);
     m.key_event(key_code("KeyA").unwrap(), true);
     m.run_for(10 * MS);
     assert_eq!(rd(&mut m, 0xE8802B) & 0x80, 0x80, "buffer full");
@@ -281,13 +296,13 @@ fn keys_reach_the_mfp_usart() {
 #[test]
 fn right_ctrl_has_the_keys_the_host_lacks() {
     let mut m = machine(IDLE, &[]);
-    wr(&mut m, 0xE8802B, 0x01); // RSR: receiver on
+    keys_on(&mut m);
     let mut keys = |list: &[(&str, bool)]| -> Vec<u8> {
         for (k, down) in list {
             m.key_event(key_code(k).unwrap(), *down);
         }
         let mut got = vec![];
-        for _ in 0..40 {
+        for _ in 0..100 {
             m.run_for(MS);
             if rd(&mut m, 0xE8802B) & 0x80 != 0 {
                 got.push(rd(&mut m, 0xE8802F));
@@ -307,6 +322,25 @@ fn right_ctrl_has_the_keys_the_host_lacks() {
     assert_eq!(keys(&[("PrintScreen", true), ("PrintScreen", false)]), [0x62, 0xE2]);
 }
 
+/// A reset by the user forgets the keys that were down, but those really held are
+/// sent again; a reset of the machine alone sends nothing.
+#[test]
+fn a_reset_sends_the_keys_still_held_again() {
+    let opt1 = key_code("F11").unwrap();
+    for (held, want) in [(vec![], None), (vec![opt1], Some(0x72))] {
+        let mut m = machine(IDLE, &[]);
+        keys_on(&mut m);
+        m.key_event(opt1, true);
+        m.run_for(10 * MS);
+        assert_eq!(rd(&mut m, 0xE8802F), 0x72);
+        m.reset_keys(&held);
+        keys_on(&mut m);
+        m.run_for(10 * MS);
+        let got = (rd(&mut m, 0xE8802B) & 0x80 != 0).then(|| rd(&mut m, 0xE8802F));
+        assert_eq!(got, want);
+    }
+}
+
 /// Character input: a US keyboard's Shift+2 ("@") is the X68000's @ key without
 /// SHIFT, its Shift+; (":") the : key; Shift+' ('"') is Shift+2. Letters go by
 /// key position. SHIFT goes back to how the host holds it.
@@ -314,10 +348,10 @@ fn right_ctrl_has_the_keys_the_host_lacks() {
 fn character_input_types_the_key_tops() {
     let mut m = machine(IDLE, &[]);
     assert!(m.has_char_input());
-    wr(&mut m, 0xE8802B, 0x01); // RSR: receiver on
+    keys_on(&mut m);
     let mut got = vec![];
     let mut take = |m: &mut Machine| {
-        for _ in 0..40 {
+        for _ in 0..100 {
             m.run_for(MS);
             if rd(m, 0xE8802B) & 0x80 != 0 {
                 got.push(rd(m, 0xE8802F));

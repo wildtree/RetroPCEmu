@@ -217,3 +217,129 @@ fn soft_keyboards_line_up() {
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
 }
+
+/// A key matrix, with SHIFT and a character table.
+fn matrix() -> emu_modules::emu_core::Machine {
+    let def = r#"
+[machine]
+name = "matrix"
+
+[[boot_key]]
+label = "A: a test"
+keys = ["KeyA"]
+hold_ms = 500
+
+[[iospace]]
+name = "io"
+mask = 0xFFFF
+
+[[device]]
+name = "kbd"
+type = "matrix_keyboard"
+keymap = "k.toml"
+rows = 2
+io = { space = "io", base = 0, count = 2 }
+"#;
+    let keys = "[keys]\nKeyA = [0, 0]\nDigit2 = [0, 1]\nShiftLeft = [1, 0]\n[chars]\n\"@\" = \"Digit2\"\n";
+    let mut fs = emu_modules::emu_core::MemFs::default();
+    fs.files.insert("t.toml".into(), def.as_bytes().to_vec());
+    fs.files.insert("k.toml".into(), keys.as_bytes().to_vec());
+    let mut m = emu_modules::emu_core::build("t.toml", &fs, &emu_modules::registry()).expect("builds");
+    m.reset();
+    m
+}
+
+/// A reset by the user leaves no key down but those really held: not one whose
+/// release never came, nor one down in a snapshot.
+#[test]
+fn a_reset_lets_every_key_go_but_those_held() {
+    let k = |n: &str| emu_modules::emu_core::key_code(n).unwrap();
+    let rows = |m: &mut emu_modules::emu_core::Machine| [m.io_read("io", 0).unwrap(), m.io_read("io", 1).unwrap()];
+    let mut m = matrix();
+    m.key_event(k("KeyA"), true);
+    m.key_event(k("ShiftLeft"), true);
+    assert_eq!(rows(&mut m), [0xFE, 0xFE]);
+    let snapshot = m.save_state();
+    // the machine's own reset does not touch the switches of the keyboard
+    m.reset();
+    assert_eq!(rows(&mut m), [0xFE, 0xFE]);
+    m.reset_keys(&[k("ShiftLeft")]);
+    assert_eq!(rows(&mut m), [0xFF, 0xFE]);
+    m.key_event(k("ShiftLeft"), false);
+    assert_eq!(rows(&mut m), [0xFF, 0xFF]);
+    let mut m = matrix();
+    m.load_state(&snapshot).unwrap();
+    assert_eq!(rows(&mut m), [0xFE, 0xFE]);
+    m.reset_keys(&[]);
+    assert_eq!(rows(&mut m), [0xFF, 0xFF]);
+}
+
+/// A boot key is down from the reset until its time is over, however long the run is;
+/// the key the user holds as well stays, and another reset forgets it.
+#[test]
+fn a_boot_key_is_held_for_its_time() {
+    use emu_modules::emu_core::MS;
+    let k = |n: &str| emu_modules::emu_core::key_code(n).unwrap();
+    let rows = |m: &mut emu_modules::emu_core::Machine| [m.io_read("io", 0).unwrap(), m.io_read("io", 1).unwrap()];
+    let mut m = matrix();
+    assert_eq!(m.boot_keys().len(), 1);
+    m.run_for(100 * MS);
+    m.reset_with_boot_key(0, &[k("ShiftLeft")]);
+    assert_eq!(rows(&mut m), [0xFE, 0xFE]);
+    m.run_for(499 * MS);
+    assert_eq!(rows(&mut m), [0xFE, 0xFE]);
+    m.run_for(2 * MS);
+    assert_eq!(rows(&mut m), [0xFF, 0xFE]);
+    // one long run
+    m.reset_with_boot_key(0, &[]);
+    m.run_for(5000 * MS);
+    assert_eq!(rows(&mut m), [0xFF, 0xFF]);
+    // held by the user too: theirs to let go
+    m.reset_with_boot_key(0, &[k("KeyA")]);
+    m.run_for(1000 * MS);
+    assert_eq!(rows(&mut m), [0xFE, 0xFF]);
+    // a plain reset in the middle
+    m.reset_with_boot_key(0, &[]);
+    m.run_for(100 * MS);
+    m.reset_keys(&[]);
+    assert_eq!(rows(&mut m), [0xFF, 0xFF]);
+    m.key_event(k("KeyA"), true);
+    m.run_for(1000 * MS);
+    assert_eq!(rows(&mut m), [0xFE, 0xFF], "the old hold does not let go of a new press");
+}
+
+/// The boot keys of the stock machines are keys of the machine, named in both
+/// languages, and few enough for one short page.
+#[test]
+fn boot_keys_are_keys_of_the_machine() {
+    let mut with = 0;
+    for (file, _) in builtin_machines() {
+        let def = definition(file);
+        let Some(list) = def.get("boot_key").and_then(|v| v.as_array()) else { continue };
+        with += 1;
+        assert!(list.len() <= 3, "{}: {} boot keys", file, list.len());
+        let maps: Vec<toml::Table> = def["device"].as_array().unwrap().iter().filter_map(|d| Some(table(d.get("keymap")?.as_str()?))).collect();
+        for b in list {
+            for l in ["label", "label_ja"] {
+                assert!(b[l].as_str().unwrap().contains(": "), "{}: {} says the key and what it does", file, l);
+            }
+            for k in b["keys"].as_array().unwrap() {
+                let k = k.as_str().unwrap();
+                assert!(maps.iter().any(|m| m["keys"].as_table().unwrap().contains_key(k)), "{}: boot key {} is not in the keymap", file, k);
+            }
+        }
+    }
+    assert!(with >= 9, "{} machines", with);
+}
+
+/// A key that typed a character comes up with a plain release too (Ctrl went down
+/// before it was let go, and the front end sent it by position).
+#[test]
+fn a_typed_character_comes_up_with_the_key() {
+    let k = emu_modules::emu_core::key_code("Digit2").unwrap();
+    let mut m = matrix();
+    m.char_event(k, Some('@'), true);
+    assert_eq!(m.io_read("io", 0), Some(0xFD));
+    m.key_event(k, false);
+    assert_eq!(m.io_read("io", 0), Some(0xFF));
+}

@@ -640,6 +640,16 @@ impl Device for Fm7Keyboard {
         ctx.set_signal(self.o_brk, self.brk as u32);
     }
 
+    fn release_keys(&mut self) {
+        self.held.clear();
+        self.char_held.clear();
+        self.lshift = false;
+        self.rshift = false;
+        self.ctrl = false;
+        self.graph = false;
+        self.brk = false;
+    }
+
     fn key_event(&mut self, key: KeyCode, down: bool, ctx: &mut Ctx) -> bool {
         let Some(&k) = self.keys.get(&key) else { return false };
         if down {

@@ -86,6 +86,8 @@ impl PadMode {
 #[derive(Clone, PartialEq, Debug)]
 enum Panel {
     System,
+    /// the keys to hold through a reset
+    BootKeys,
     Machines,
     Media,
     Slot(String),
@@ -122,7 +124,7 @@ fn switch_row(row: emu_ui::SwitchRow, page: Option<&String>, nav: &mut Option<Op
 impl Panel {
     fn parent(&self) -> Option<Panel> {
         match self {
-            Panel::Machines => Some(Panel::System),
+            Panel::Machines | Panel::BootKeys => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
             Panel::Stored(s) | Panel::Server(s) => Some(Panel::Slot(s.clone())),
             Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
@@ -170,6 +172,8 @@ type Inbox = Rc<RefCell<Vec<Done>>>;
 
 enum Action {
     Reset,
+    /// reset with this one of the machine's boot keys held
+    ResetHolding(usize),
     LoadMachine(MachineRef),
     OpenMachineDef,
     InsertDialog(String),
@@ -1180,11 +1184,8 @@ impl WebApp {
 
     fn do_action(&mut self, a: Action) {
         match a {
-            Action::Reset => {
-                if let Some(m) = &mut self.m {
-                    m.reset();
-                }
-            }
+            Action::Reset => self.reset_machine(None),
+            Action::ResetHolding(i) => self.reset_machine(Some(i)),
             Action::LoadMachine(r) => self.load(r),
             Action::OpenMachineDef => self.pick(Purpose::MachineDef, ".toml", false),
             Action::InsertDialog(_) if self.media_locked() => {}
@@ -1272,7 +1273,7 @@ impl WebApp {
                 let reset = m.switches().iter().find(|s| s.name == name).is_some_and(|s| s.reset);
                 if m.set_switch(&name, v).is_ok() {
                     if reset {
-                        m.reset();
+                        self.reset_machine(None);
                     }
                     self.save_switch(&name, v);
                 }
@@ -1280,7 +1281,7 @@ impl WebApp {
             Action::ClearBattery => {
                 let Some(m) = &mut self.m else { return };
                 m.clear_battery();
-                m.reset();
+                self.reset_machine(None);
                 self.store_battery();
                 self.notify(t("電池で保持する記憶を初期化しました", "Battery-backed memory cleared"));
             }
@@ -1506,7 +1507,7 @@ impl WebApp {
         let Some(m) = &mut self.m else { return false };
         let Some(h) = m.hotkeys().iter().find(|h| h.key == key).cloned() else { return false };
         match h.action.as_str() {
-            "reset" => m.reset(),
+            "reset" => self.reset_machine(None),
             "toggle" => {
                 if let Some(v) = m.switch_value(&h.switch) {
                     self.actions.push(Action::SetSwitch(h.switch.clone(), if v == 0 { 1 } else { 0 }));
@@ -1670,6 +1671,24 @@ impl WebApp {
         } else {
             m.key_event(code, k.down);
         }
+    }
+
+    /// Reset the machine: of its keys only those really held stay down (on the host's
+    /// keyboard, a pad or, by a finger, the on-screen keyboard), and one of its boot
+    /// keys when it is given.
+    fn reset_machine(&mut self, boot: Option<usize>) {
+        let Some(m) = &mut self.m else { return };
+        // (a lock pressed again would change)
+        let held: Vec<_> = self.held.iter().filter(|k| !matches!(k.as_str(), "CapsLock" | "KanaMode")).filter_map(|k| key_code(k)).collect();
+        match boot {
+            Some(i) => m.reset_with_boot_key(i, &held),
+            None => m.reset_keys(&held),
+        }
+        let pad = self.host_pad_state() | self.soft_pad;
+        if pad != 0 {
+            self.deliver_pad(0, 0, pad);
+        }
+        self.soft_kbd.reset();
     }
 
     /// Key events from the on-screen keyboard: the machine's own keys, by position
@@ -2496,9 +2515,13 @@ impl WebApp {
                 if sub(ui, "🖳", t("機種の選択", "Machine")).clicked() {
                     *nav = Some(Some(Panel::Machines));
                 }
-                if item(ui, "🔄", t("リセット", "Reset")).clicked() {
-                    acts.push(Action::Reset);
-                    *nav = Some(None);
+                match emu_ui::reset_row(ui, self.m.as_ref(), JA.load(Ordering::Relaxed)) {
+                    Some(emu_ui::ResetRow::Reset) => {
+                        acts.push(Action::Reset);
+                        *nav = Some(None);
+                    }
+                    Some(emu_ui::ResetRow::Keys) => *nav = Some(Some(Panel::BootKeys)),
+                    None => {}
                 }
                 if self.site.debugger {
                     let dbg_on = self.dbg.open;
@@ -2519,6 +2542,13 @@ impl WebApp {
                 ui.separator();
                 if item(ui, "🗄", t("ROM とブラウザ内のファイル…", "ROMs and stored files…")).clicked() {
                     self.files_window = true;
+                    *nav = Some(None);
+                }
+            }
+            Panel::BootKeys => {
+                title(ui, t("押しながらリセット", "Reset holding a key"));
+                if let Some(i) = self.m.as_ref().and_then(|m| emu_ui::boot_key_rows(ui, m, JA.load(Ordering::Relaxed))) {
+                    acts.push(Action::ResetHolding(i));
                     *nav = Some(None);
                 }
             }

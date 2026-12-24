@@ -329,6 +329,11 @@ impl Device for MatrixKeyboard {
     fn reset(&mut self, ctx: &mut Ctx) {
         self.update_cols(ctx);
     }
+    fn release_keys(&mut self) {
+        self.count.fill(0);
+        self.down.clear();
+        self.held.clear();
+    }
     fn io_regs(&self) -> u32 {
         self.rows as u32
     }

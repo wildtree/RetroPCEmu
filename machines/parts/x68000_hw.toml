@@ -202,6 +202,8 @@ name = "tvctl"
 [[latch]]
 name = "imgunit"
 
+# bit 3: the keyboard may send (the IPL sets it once the MFP is ready; a key
+# pressed before that waits in the keyboard)
 [[latch]]
 name = "keyctl"
 
@@ -279,7 +281,7 @@ outputs = { int = "mfp_int", tx = "mfp_tx", rx_ready = "kb_ready" }
 name = "keyboard"
 type = "x68k_keyboard"
 keymap = "x68000_keymap.toml"
-inputs = { ready = "kb_ready", cmd = "mfp_tx" }
+inputs = { ready = "kb_ready && keyctl[3]", cmd = "mfp_tx" }
 outputs = { tx = "kb_tx" }
 
 [[device]]

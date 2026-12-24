@@ -44,6 +44,14 @@ description = "SHARP X68000: MC68000 10MHz, 1MB (up to 12MB), 768x512 text / gra
 rom_dir = "../ROM/X68000"
 keyboard = "x68000_keyboard.toml"
 
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+# OPT.1: the usual order (floppy first), whatever SWITCH.X has set
+[[boot_key]]
+label = "OPT.1: start from the floppy"
+label_ja = "OPT.1: FD から起動"
+keys = ["F11"]
+hold_ms = 2500
+
 [[region]]
 name = "ipl"
 size = 0x20000
