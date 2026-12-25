@@ -57,7 +57,13 @@ PFTBL   equ 0D2C0h
 KEYBUF  equ 0D360h
 
 ; ---------------------------------------------------------------- work area
+; What has to last from one command to the next is not kept in D070h-D0CFh nor
+; D1C0h-D2BFh: there Fujitsu's monitor has its LINE and PAINT's scratch, and programs
+; that draw with code of their own use it too (ZAMA ADVENTURE: a coordinate left in
+; D072h was PAUSE, and PUT waited for a key).
 ABORT   equ 0D000h          ; CANCEL seen
+KEYR    equ 0D001h          ; key buffer read index
+KEYW    equ 0D002h          ; key buffer write index
 KEYMD   equ 0D003h          ; 0: unbuffered, else type-ahead
 TACC    equ 0D00Ah          ; timer registers being changed: the NMI leaves them alone
 TC      equ 0D00Bh          ; timer control
@@ -66,7 +72,10 @@ T1I     equ 0D010h          ; alarm time
 T2      equ 0D014h          ; 20ms down counter (32 bits)
 T2D     equ 0D018h          ; its reload value
 CURSR   equ 0D01Ch          ; bit 7: the cursor's blink stopped (CURSTP)
+SFCELL  equ 0D01Dh          ; attribute address of the last SF (0: none)
 VOFS    equ 0D01Fh          ; VRAM offset (word)
+PFIH    equ 0D021h          ; PF keys that interrupt: bit 1 PF10, bit 0 PF9
+PFIL    equ 0D022h          ;   bit 7 PF8 .. bit 0 PF1
 CCOL    equ 0D023h          ; attribute of the characters written
 TABS    equ 0D024h          ; 10 bytes: tab stops, bit 7 of the first = column 0
 EKEY    equ 0D034h          ; GET's end key
@@ -74,8 +83,14 @@ LFPEND  equ 0D035h          ; GET's line feed, put off until its fields are read
 INSMD   equ 0D033h          ; insert mode (GET)
 LNC     equ 0D036h          ; columns (as NCOL)
 DNL     equ 0D037h          ; lines (as NLIN)
+FILLA   equ 0D038h          ; attribute of erased cells (bit 5 set)
 VCU     equ 0D039h          ; VRAM bytes a column (word)
 VLU     equ 0D03Bh          ; VRAM bytes a line (word)
+AREAT   equ 0D03Dh          ; the cursor's mode area: first line
+AREAB   equ 0D03Eh          ;   last line
+AREAS   equ 0D03Fh          ;   1: scroll mode
+OST     equ 0D040h          ; order being read (0: none)
+OPAR    equ 0D041h          ; its first parameter
 BPY     equ 0D045h          ; the buffer pointer: line, column,
 BPX     equ 0D046h
 BPAD    equ 0D047h          ;   character address, attribute address,
@@ -103,18 +118,11 @@ CFLG    equ 0D067h          ; console control (CNSCTL)
 CHH     equ 0D068h          ; dots a character row (8 / 10)
 LINEB   equ 0D069h          ; VRAM bytes a character row (word)
 KLOCK   equ 0D06Bh          ; keyboard locked
+PAUSE   equ 0D06Ch          ; ESC pressed with the ESC pause on
 CURON   equ 0D06Dh          ; cursor drawn
 BLINK   equ 0D06Eh          ; NMI ticks for the cursor blink
 LASTR   equ 0D06Fh          ; last console line (NL-1, or NL-3 with the PF keys shown)
-KEYR    equ 0D07Ah          ; key buffer read index
-KEYW    equ 0D07Bh          ; key buffer write index
 CVTOP   equ 0D07Dh          ; lines ERSVRM, ERSSUB, ERSBUF erase: first, last + 1
-SFCELL  equ 0D080h          ; attribute address of the last SF (0: none)
-AREAT   equ 0D082h          ; the cursor's mode area: first line
-AREAB   equ 0D083h          ;   last line
-AREAS   equ 0D084h          ;   1: scroll mode
-OST     equ 0D085h          ; order being read (0: none)
-OPAR    equ 0D086h          ; its first parameter
 XFDIR   equ 0D087h          ; CONT: 1 more output to XFFN, 2 more input from XFFN
 XFFN    equ 0D088h          ; CONT's routine
 XST     equ 0D08Ah          ; 6 bytes of state for it
@@ -147,14 +155,11 @@ GSX     equ 0D0B3h
 GSY     equ 0D0B5h
 PLOTV   equ 0D0B7h          ; line: the routine that plots a point
 TMP     equ 0D0B9h          ; 7 bytes of scratch
-LINK    equ 0D0C0h          ; 25 bytes: line n continues line n-1 (text ran over)
-FILLA   equ 0D0D9h          ; attribute of erased cells
+LINK    equ 0D0C0h          ; 25 bytes: LNKV if line n continues line n-1 (text ran
+LNKV    equ 0A5h            ;   over); anything else, also what a program left, is no
 SOPTR   equ 0D0DAh          ; sendout: where the data goes
 SOCNT   equ 0D0DCh          ;   bytes so far
 SOMAX   equ 0D0DDh          ;   room
-PFIH    equ 0D070h          ; PF keys that interrupt: bit 1 PF10, bit 0 PF9
-PFIL    equ 0D071h          ;   bit 7 PF8 .. bit 0 PF1
-PAUSE   equ 0D072h          ; ESC pressed with the ESC pause on
 HBYTV   equ 0D073h          ; hline: the routine for each byte (A its dots, X the byte)
 
         setdp 0D0h
@@ -187,6 +192,7 @@ reset:  orcc #50h
         sta CFLG
         lda #07h
         sta CCOL
+        lda #27h
         sta FILLA
         lda #1                  ; type-ahead
         sta KEYMD

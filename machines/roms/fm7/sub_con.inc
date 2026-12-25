@@ -4,8 +4,10 @@
 ; lines and 10 (8 and a gap of 2) in 20 lines, 8 dots wide in 80 columns and 16 in
 ; 40. The character and attribute buffers keep NC bytes a line (a width change
 ; that keeps the screen packs them again).
-; Attribute: bits 2-0 colour, 3 reverse, 4 protected, 6 changed by the operator,
-; 7 a field starts here. A field also ends where a line ends that the text did not
+; Attribute: bits 2-0 colour, 3 reverse, 4 protected, 5 blank (erased, or a space
+; that PUT wrote: a character byte other than a space is a NUL then. Programs put code
+; in the character buffer, and it must not be read as text), 6 changed by the
+; operator, 7 a field starts here. A field also ends where a line ends that the text did not
 ; run over from (LINK), so an unformatted screen is a field a logical line.
 ;
 ; Lines SL..SL+NS-1 scroll (scroll mode), the lines above and below are page mode 1
@@ -24,6 +26,19 @@ caddr:  pshs d
         addd #CBUF
         tfr d,x
         puls d,pc
+
+; A = the character of the cell at X (a blank one: a space or 0), Z as for A
+        org auto
+cellch: lda CBSZ,x
+        anda #20h
+        beq .c
+        cmpa ,x                 ; (20h: the space)
+        beq .s
+        clra
+        rts
+.c:     lda ,x
+.s:     tsta
+        rts
 
 ; X = the cursor's character address
         org auto
@@ -81,7 +96,7 @@ cellprev:
 drawcell:
         pshs d,x,u
         lbsr caddr
-        lda ,x
+        lbsr cellch
         ldb CBSZ,x
         pshs d
         ldd 2,s
@@ -561,7 +576,7 @@ advance:
         beq .r
         ldx #LINK
         ldb CY
-        lda #1
+        lda #LNKV
         sta b,x
 .r:     rts
 
@@ -573,7 +588,10 @@ putch:  pshs d,x
         leax CBSZ,x
         lda CCOL
         anda #1Fh
-        cmpx SFCELL
+        cmpb #' '
+        bne .p0
+        ora #20h
+.p0:    cmpx SFCELL
         bne .p1
         ora #80h
         clr SFCELL
@@ -586,16 +604,23 @@ putch:  pshs d,x
 
         org auto
 ; ---------------------------------------------------------------- fields
+; Z set if line B continues the line before it
+linked: pshs a,x
+        ldx #LINK
+        lda b,x
+        cmpa #LNKV
+        puls a,x,pc
+
 ; A = column, B = line -> A, B: the first cell of its field
+        org auto
 fstart: pshs x
 .l:     lbsr caddr
         tst CBSZ,x
         bmi .r
         tsta
         bne .left
-        ldx #LINK
-        tst b,x
-        beq .r
+        lbsr linked
+        bne .r
         tstb
         beq .r
         decb
@@ -614,9 +639,8 @@ fend:   pshs x
         incb
         cmpb LASTR
         bhi .stop
-        ldx #LINK
-        tst b,x
-        beq .stop
+        lbsr linked
+        bne .stop
         clra
 .s:     lbsr caddr
         tst CBSZ,x
@@ -856,7 +880,7 @@ o_ea:   ldd AREAT
         lbra o_home
 ; NULs from the cursor to the end of its field (B: the attribute bits to set)
         org auto
-o_el:   clrb
+o_el:   ldb #20h
 eraseto:
         stb TMP+2
         lbsr fendcur
@@ -883,7 +907,11 @@ o_sfp:  lbsr curadr
         stx SFCELL
         andb #1Fh
         stb CCOL
-        orb #80h
+        lda ,x                  ; (an erased cell stays one)
+        anda #20h
+        ora #80h
+        pshs a
+        orb ,s+
         stb ,x
         rts
 
@@ -1079,7 +1107,8 @@ erase:  lda #07h
 erase2: lda SH_DAT+2
         cmpa #15
         lbhi bad45
-erasew: sta FILLA
+erasew: ora #20h
+        sta FILLA
         lda SH_DAT
         bne .w1
         lda SH_DAT+1
@@ -1118,11 +1147,11 @@ erasew: sta FILLA
 .clr:   sta CY
         clr CX
         lbsr clrrows
-.done:  lda #07h
+.done:  lda #27h
         sta FILLA
         lbra setarea
         org auto
-bad45:  lda #07h
+bad45:  lda #27h
         sta FILLA
         lda #45h
         lbra cmderr
@@ -1231,7 +1260,7 @@ gcsend: stx XFFN
 gc1n:   lbsr cnext
         bcs .r
         lbsr caddr
-        lda ,x
+        lbsr cellch
         andcc #0FEh
 .r:     rts
 
@@ -1249,11 +1278,12 @@ gc2n:   tst EDMOD
         stx GX1
         inc EDMOD
         lda CBSZ,x
+        anda #0DFh
         andcc #0FEh
         rts
 .ch:    clr EDMOD
         ldx GX1
-        lda ,x
+        lbsr cellch
         andcc #0FEh
 .r:     rts
 
@@ -1276,6 +1306,7 @@ pcell:  pshs a
         lda 2,s
         sta ,x
         lda GCOL
+        anda #0DFh
         sta CBSZ,x
         puls d
         lbsr drawcell
@@ -1376,6 +1407,16 @@ markchg:
         ora #40h
         sta CBSZ,x
         rts
+; the same for a cell whose character has been written: a NUL is an erased cell
+chgcell:
+        lda CBSZ,x
+        anda #0DFh
+        tst ,x
+        bne .s
+        ora #20h
+.s:     ora #40h
+        sta CBSZ,x
+        rts
 ; the cell before the cursor
 curprev:
         lbsr curd
@@ -1403,7 +1444,9 @@ getnone:
         org auto
 ; The topmost field with a changed cell: its M bits cleared; XST = its first
 ; cell, XST+4 the next to send, GX1 its last cell that is not NUL (GY1 = 0: all
-; NUL). Carry set if there is none.
+; NUL). Carry set if there is none. The blank cells at the end count as spaces only
+; if there is nothing but spaces in them, not a program's code with a 20h here and
+; there (GY2; GX2, GY1+1 are GX1, GY1 without them).
 findmod:
         clra
         clrb
@@ -1424,19 +1467,44 @@ findmod:
         std XST+4
         lbsr fend
         std XST+2
-        clr GY1
+        clra
+        clrb
+        std GY1
+        sta GY2
         ldd XST
 .c:     lbsr caddr
-        pshs a
+        pshs d
         lda CBSZ,x
         anda #0BFh
         sta CBSZ,x
-        tst ,x
-        puls a
+        anda #20h
+        beq .real
+        lda ,x
         beq .nul
+        cmpa #' '
+        beq .sp
+        sta GY2                 ; code
+        ldd GX2
         std GX1
-        inc GY1
-.nul:   cmpd XST+2
+        lda GY1+1
+        bra .st
+.sp:    tst GY2
+        bne .nul
+        ldd ,s
+        std GX1
+        lda #1
+.st:    sta GY1
+        bra .nul
+.real:  lda ,x
+        beq .nul
+        ldd ,s
+        std GX1
+        std GX2
+        ldd #0101h
+        std GY1
+        clr GY2
+.nul:   puls d
+        cmpd XST+2
         beq .done
         lbsr cellnext
         bra .c
@@ -1469,7 +1537,7 @@ getn:   lda EDMOD
 .more:  lbsr caddr
         lbsr cellnext
         std XST+4
-        lda ,x
+        lbsr cellch
         bne .ok
         lda #' '
 .ok:    andcc #0FEh
@@ -1576,7 +1644,7 @@ typech: lbsr curadr
         lbsr fendcur
 .s:     pshs d
         lbsr caddr
-        tst ,x
+        lbsr cellch
         puls d
         beq .found
         cmpd TMP
@@ -1598,10 +1666,10 @@ typech: lbsr curadr
         lbsr cellprev
         std TMP+2
         lbsr caddr
-        lda ,x
+        lbsr cellch
         sta ,y
         tfr y,x
-        lbsr markchg
+        lbsr chgcell
         puls d
         lbsr drawcell
         bra .sh
@@ -1636,13 +1704,13 @@ ed_del: lbsr fendcur
         lbsr cellnext
         pshs d
         lbsr caddr
-        ldb ,x                  ; the next character comes here
-        stb TMP+4
+        lbsr cellch             ; the next character comes here
+        sta TMP+4
         ldd TMP+2
         lbsr caddr
         ldb TMP+4
         stb ,x
-        lbsr markchg
+        lbsr chgcell
         ldd TMP+2
         lbsr drawcell
         puls d
@@ -1651,7 +1719,7 @@ ed_del: lbsr fendcur
         rts
 .last:  lbsr caddr
         clr ,x
-        lbsr markchg
+        lbsr chgcell
         ldd TMP+2
         lbsr drawcell
         rts
@@ -1666,7 +1734,7 @@ ed_bs:  lbsr bsok
 .r:     rts
 
         org auto
-ed_el:  ldb #40h
+ed_el:  ldb #60h
         lbra eraseto
 
         org auto
@@ -1682,10 +1750,11 @@ ed_dup: lda CY
 .l:     lbsr curd
         decb
         lbsr caddr
-        ldb ,x
+        lbsr cellch
         bne .t
-        ldb #' '
-.t:     lbsr typech
+        lda #' '
+.t:     tfr a,b
+        lbsr typech
         lda CX
         beq .r
         lbsr istab
@@ -1718,7 +1787,7 @@ ed_pword:
         cmpb AREAT
         blt .r
         lbsr caddr
-        lda ,x
+        lbsr cellch
         cmpa #' '
         bls .r
         lbsr edback
@@ -1727,7 +1796,7 @@ ed_pword:
 ; the character under the cursor compared with a space
         org auto
 edch:   lbsr curadr
-        lda ,x
+        lbsr cellch
         cmpa #' '
         rts
 ; the cursor forward / back in its area; carry set at the end

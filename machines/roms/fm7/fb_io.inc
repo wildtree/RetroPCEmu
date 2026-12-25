@@ -11,6 +11,7 @@
 CASOSH  equ 0E4h            ; what was written to FD00h (bit 0 out, bit 1 motor)
 BIOSF   equ 0E5h            ; inside the BIOS
 COLCHG  equ 0E6h            ; COLOR changed: the next output starts with SF
+COLASK  equ 0FFh            ; COLPOS may be wrong: POS asks the sub system
 OUTBUF  equ 06ECh           ; the screen output waiting for one PUT (4 + 46 bytes,
                             ; up to the ON ... GOSUB table at 071Eh)
 
@@ -23,22 +24,16 @@ scrout: pshs cc,d,x
         beq .cr
         cmpa #0Ch
         beq .c0
-        cmpa #0Bh
-        beq .c0
-        cmpa #08h
-        beq .bs
         cmpa #20h
-        blo .r
+        lblo ctlpos
+        cmpa #7Fh               ; (no character)
+        beq .r
         inc COLPOS
         lda COLPOS
         cmpa WIDTH
         blo .r
 .c0:    clr COLPOS
 .r:     puls cc,d,x,pc
-.bs:    tst COLPOS
-        beq .r
-        dec COLPOS
-        bra .r
 .cr:    lda CONCTL              ; the LF too, unless the sub system adds it
         bita #20h
         bne .c0
@@ -67,6 +62,7 @@ scrput: pshs cc,d,x
         sta b,x
         inc OUTCNT
         rts
+        fdb 0, 0, 0, 0, 0       ; (the block's size as it was: the others stay put)
 
 ; ---------------------------------------------------------------- line input
         org auto

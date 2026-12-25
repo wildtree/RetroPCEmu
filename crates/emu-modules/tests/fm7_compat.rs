@@ -832,6 +832,48 @@ fn get_returns_the_line_the_operator_typed() {
     assert_eq!(&r[3..5], &[0, 4]);
 }
 
+/// Programs draw with sub CPU code of their own, put in the character buffer, and
+/// with Fujitsu's LINE and PAINT scratch as its variables (ZAMA ADVENTURE). PUT
+/// then does not take a coordinate for ESC's pause, and the code left in the buffer
+/// is not read as text: not by GET, nor by a block, nor when a DEL moves cells
+#[test]
+fn a_programs_own_drawing_code_leaves_the_console_working() {
+    let mut m = ready();
+    assert_eq!(send(&mut m, &[0, 0x01, 0, 40, 25, 19, 6, 0, 1, 0])[0], 0);
+    let trash = |m: &mut Machine| {
+        for a in (0xC000..0xC7D0).chain(0xD070..0xD0D9).chain(0xD1C0..0xD2BF) {
+            m.mem_write("sub", a, 0x58).unwrap();
+        }
+    };
+    // a PUT's spaces are text while they are there
+    assert_eq!(put(&mut m, &[0x12, 0, 20, 0x13, 20, b' '])[0], 0);
+    let r = send_keys(&mut m, &[0, 0x04, 3, 0x12, 0, 20], &["KeyA", "Enter"]);
+    assert_eq!((r[4], &r[8..11]), (3 + 20, &b"a  "[..]));
+    trash(&mut m);
+    // (`send` fails if PUT waits for a key); SF starts a field on an erased cell
+    assert_eq!(put(&mut m, &[0x12, 8, 22, 0x11, 7, b'I', b'?'])[0], 0);
+    let r = send_keys(&mut m, &[0, 0x04, 3, 0x12, 8, 23], &["KeyA", "KeyB", "Enter"]);
+    assert_eq!(&r[3..8], &[0, 3 + 8 + 2, 0x12, 0, 23], "only up to what was typed");
+    assert_eq!(&r[8..18], b"        ab", "the line's cells before it are blank");
+    // the same over spaces a PUT wrote
+    assert_eq!(put(&mut m, &[0x12, 0, 23, 0x13, 39, b' '])[0], 0);
+    for (i, b) in [0x20, 0x86, 0x20, 0x20, 0xBD].iter().cycle().take(40).enumerate() {
+        m.mem_write("sub", 0xC000 + 23 * 40 + i as u32, *b).unwrap();
+    }
+    let r = send_keys(&mut m, &[0, 0x04, 3, 0x12, 0, 23], &["KeyA", "Enter"]);
+    assert_eq!(&r[4..9], &[4, 0x12, 0, 23, b'a'], "a program's code over the spaces");
+    let r = send(&mut m, &[0, 0x06, 7, 22, 11, 22]);
+    assert_eq!(&r[3..9], &[5, 0, b'I', b'?', 0, 0]);
+    let r = send(&mut m, &[0, 0x08, 10, 22, 10, 22]);
+    assert_eq!(&r[3..6], &[2, 0x07, 0], "an erased cell's attribute, without the mark");
+    // typed text deleted, then the buffer overwritten again
+    let r = send_keys(&mut m, &[0, 0x04, 5, 0x12, 0, 20, 0x11, 7], &["KeyA", "KeyB", "Backspace", "Enter"]);
+    assert_eq!(&r[4..9], &[4, 0x12, 0, 20, b'a']);
+    trash(&mut m);
+    let r = send(&mut m, &[0, 0x06, 1, 20, 3, 20]);
+    assert_eq!(&r[3..7], &[3, 0, 0, 0]);
+}
+
 #[test]
 fn gcblk1_and_pcblk1_move_character_boxes() {
     let mut m = ready();
@@ -957,7 +999,7 @@ fn the_sub_rom_has_its_documented_entry_points() {
     let s = |m: &mut Machine, a: u32| m.peek("sub", a).unwrap();
     assert_eq!((s(&mut m, 0xD140), s(&mut m, 0xD141)), (0x33, 0xCC), "A5h's bits doubled");
     assert_eq!(s(&mut m, 0xD142), b'a', "the key");
-    assert_eq!((s(&mut m, 0xD070), s(&mut m, 0xD071)), (0x02, 0x81), "PF10, PF8 and PF1 interrupt");
+    assert_eq!((s(&mut m, 0xD021), s(&mut m, 0xD022)), (0x02, 0x81), "PF10, PF8 and PF1 interrupt");
     for p in [0u32, 0x4000, 0x8000] {
         let v: Vec<u8> = (0x0F..0x15).map(|a| vram(&mut m, p + a)).collect();
         assert_eq!(v, [0x5A, 0, 0, 0, 0, 0x5A], "plane {:04X}", p);
@@ -1899,6 +1941,64 @@ fn usr_points_x_at_its_argument_and_break_passes_a_firq_handler() {
     m.run_for(SEC);
     let t = text(&m);
     assert!(t.contains("Break in 20\nReady"), "{}", t);
+}
+
+/// USR with a string gives the routine X = its descriptor (length, address), and
+/// what it does to the characters is seen (ZAMA ADVENTURE looks its words up so)
+#[test]
+fn usr_points_x_at_a_strings_descriptor() {
+    let mut m = basic();
+    // LDB ,X : LDY 1,X : LEAY B,Y : INC -1,Y : RTS (the last character + 1)
+    let t = run_basic(
+        &mut m,
+        "cls:new\n10 for i=0 to 9:read a:poke 24576+i,a:next:def usr1=24576\n20 a$=\"ab\"+\"c\":b$=usr1(a$):print a$;b$;len(b$)\n30 data &he6,&h84,&h10,&hae,1,&h31,&ha5,&h6c,&h3f,&h39\nrun\n",
+        1,
+    );
+    assert!(t.contains("abdabd 3\n"), "{}", t);
+}
+
+/// CHR$(28) and CHR$(29) move POS(0) with the cursor, round the line's ends too
+/// (ZAMA ADVENTURE draws its instructions at POS(0) and steps with CHR$(28))
+#[test]
+fn pos_follows_the_cursor_codes() {
+    let mut m = basic();
+    let t = run_basic(
+        &mut m,
+        "cls:new\n10 width 40,25:locate 5,5:print chr$(28);:a=pos(0):print chr$(28);chr$(28);\"X\";:b=pos(0):print chr$(29);chr$(8);:c=pos(0)\n20 print chr$(31);chr$(30);:d=pos(0):locate 0,6:print chr$(29);:e=pos(0):print chr$(28);:f=pos(0):locate 9,6:print chr$(11);:g=pos(0)\n30 locate 0,10:print a;b;c;d;e;f;g\nrun\n",
+        1,
+    );
+    assert!(t.contains(" 6  9  7  7  39  0  0"), "{}", t);
+}
+
+/// POS(0) and CSRLIN are where the cursor is, whatever was printed: new lines, the
+/// moves up and down, line ends, the scroll area, BS where it stops, the orders
+#[test]
+fn pos_and_csrlin_are_the_cursors_place() {
+    let mut m = basic();
+    for (s, x, y) in [
+        ("locate 5,5:print \"AB\";chr$(13);\"C\";chr$(10);\"D\";", 2, 7),
+        ("locate 5,5:print", 0, 6),
+        ("locate 5,24:print", 0, 24),
+        ("locate 5,5:print chr$(31);chr$(31);chr$(30);", 5, 6),
+        ("locate 5,0:print chr$(30);", 5, 24),
+        ("locate 5,24:print chr$(31);", 5, 0),
+        ("locate 38,5:print \"ABC\";", 1, 6),
+        ("locate 5,5:print chr$(12);", 0, 0),
+        ("console 3,10:locate 5,12:print chr$(31);", 5, 3),
+        ("console 3,10:locate 5,12:print \"A\"", 0, 12),
+        ("locate 0,5:print chr$(8);", 39, 4),
+        ("locate 5,5:color 3:print chr$(8);", 5, 5),
+        ("locate 5,5:print chr$(127);", 5, 5),
+        ("locate 5,5:print chr$(18);chr$(9);chr$(7);\"A\";", 10, 7),
+        ("locate 5,5:print chr$(19);chr$(33);\"A\";", 38, 5),
+    ] {
+        let t = run_basic(
+            &mut m,
+            &format!("new\nwidth 40,25:console 0,25:color 7:cls\n10 {}\n20 p=pos(0):l=csrlin:locate 0,8:print \"<\";p;l;\">\"\nrun\n", s),
+            1,
+        );
+        assert!(t.contains(&format!("< {}  {} >", x, y)), "{}: {}", s, t);
+    }
 }
 
 /// Line numbers go up to 65529. Typed after LIST, DELETE, EDIT, RENUM or AUTO one

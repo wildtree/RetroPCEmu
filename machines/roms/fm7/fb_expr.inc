@@ -1533,9 +1533,8 @@ f_fre:  bsr parn
         lbra givu
         org auto
 f_pos:  lbsr parn
-        ldb COLPOS
-        clra
-        lbra givd
+        lbra poscol
+        fcb 0, 0, 0             ; (the block's size as it was: the others stay put)
 f_lpos: lbsr parn
         clra
         clrb
@@ -2211,7 +2210,8 @@ fncall: lbsr chrget
 
         org auto
 ; USRn(x): the routine at USR0-USR9 with FAC1 = x and X = FAC1 (an integer at
-; 2,X), the result in FAC1
+; 2,X), or X = the descriptor of a string x (length, address: ZAMA ADVENTURE's
+; words); the result in FAC1
 usrfn:  clrb
         lbsr chrget
         bcc .p
@@ -2230,8 +2230,55 @@ usrfn:  clrb
         ldx b,x
         pshs x
         ldx #FAC1
-        jsr [,s++]
-        rts
+        lbra usrgo
+        org 09CB9h              ; (in a gap: the other routines stay where the system
+usrgo:  lda FAC1T               ; disks made before call them)
+        cmpa #3
+        bne .g
+        ldx FAC1+2
+.g:     rts                     ; to the routine, which returns to USR's caller
+
+; The rest of SCROUT (in a gap as well), control code A: the cursor's moves right and
+; left count in COLPOS, past the line's ends as the sub system goes, as programs
+; draw at POS(0) and step it with PRINT CHR$(28); (ZAMA ADVENTURE's instructions).
+; Where BS stops, and the orders with bytes after them, only the sub system knows
+        org 0A3FAh
+ctlpos: cmpa #1Dh
+        beq .lt
+        cmpa #1Ch
+        beq .rt
+        cmpa #0Bh
+        beq .z
+        sta COLASK
+        cmpa #08h
+        bne .r
+        tst COLPOS
+        beq .r
+.lt:    lda COLPOS
+        bne .d
+        lda WIDTH
+.d:     deca
+        bra .s
+.rt:    lda COLPOS
+        inca
+        cmpa WIDTH
+        blo .s
+.z:     clra
+.s:     sta COLPOS
+.r:     puls cc,d,x,pc
+; POS: COLPOS, as the sub system has it (GBADR) if it may be wrong
+poscol: tst COLASK
+        beq .k
+        clr COLASK
+        lda #0Ah
+        sta SUBBUF+2
+        ldb #3
+        lbsr subcmd
+        lda SUBBUF+3
+        sta COLPOS
+.k:     ldb COLPOS
+        clra
+        lbra givd
 
         org auto
 ; The number after USR as a number in the text: B (0-9), TP after it
