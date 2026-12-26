@@ -13,7 +13,7 @@
 #
 # The PC-6031SR disk unit (menu 設定 > ディスクユニット) takes 1D and 1DD disks (.d88).
 #
-# Behaviour follows PC6001VX (VM64). Not emulated: RS-232C, printer, the TV / teloper
+# Behaviour follows PC6001VX (VM64). Not emulated: the printer, the TV / teloper
 # control, the 戦士のカートリッジmkII's SCC. The voice is synthesised approximately.
 #
 # ROM files (in <data dir>/PC-6001mkIISR/ROM): SYSTEMROM1.64, SYSTEMROM2.64 (64KB each;
@@ -93,6 +93,22 @@ choices = [
   { label = "None", label_ja = "なし", value = 0 },
   { label = "PC-6031SR (1 drive)", label_ja = "PC-6031SR (1 台)", value = 1 },
   { label = "PC-6031SR x 2 (2 drives)", label_ja = "PC-6031SR x 2 (2 台)", value = 2 },
+]
+
+[[switch]]
+name = "rs232c_rate"
+label = "RS-232C interface"
+label_ja = "RS-232C インターフェイス"
+group = "Expansion"
+default = 4800
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "300 bps", label_ja = "300 bps", value = 300 },
+  { label = "600 bps", label_ja = "600 bps", value = 600 },
+  { label = "1200 bps", label_ja = "1200 bps", value = 1200 },
+  { label = "2400 bps", label_ja = "2400 bps", value = 2400 },
+  { label = "4800 bps", label_ja = "4800 bps", value = 4800 },
 ]
 
 [[space]]
@@ -239,7 +255,7 @@ latch = "portB0"
 space = "io"
 port = 0xC0
 write = ["portC0"]
-read = "0xFF"         # printer ready, no RS-232C carrier
+read = "0xFE | !com_cd"   # bit 1: printer ready, bit 0: no RS-232C carrier
 
 [[io]]
 space = "io"
@@ -315,7 +331,7 @@ sr = 1
 cpu_hz = 3580000
 keymap = "p6_keymap.toml"
 io = [{ space = "io", base = 0x90, count = 4 }, { space = "io", base = 0xB8, reg = 4, count = 8 }, { space = "io", base = 0xFA, reg = 12, count = 2 }]
-inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]", joy1 = "joy", sr_mode = "sr_mode", vrtc = "vblank" }
+inputs = { timer_on = "!portB0[0]", timer_div = "portF6", timer_vector = "portF7", timer_mask = "portF3[2]", motor = "portB0[3]", joy1 = "joy", rxrdy = "com_rxrdy", sr_mode = "sr_mode", vrtc = "vblank" }
 outputs = { int = "sub_int", pc = "ppi_pc" }
 
 [[device]]
@@ -328,6 +344,24 @@ io = [{ space = "io", base = 0xA0, reg = 0, count = 1, dir = "w" }, { space = "i
 inputs = { porta = "((opn_pb[6] ? ~joy : ~joy2) & 0x3F) | (hblank << 6) | (vblank << 7)" }
 outputs = { portb_out = "opn_pb" }
 volume = 1.0
+
+# RS-232C: an 8251 at 80h (data) / 81h (status, command), seen eight times; the interface
+# has the speed set on it, for the clock / 64 that BASIC uses. The sub-CPU interrupts for
+# what is received (vector 04h)
+[[device]]
+name = "uart"
+type = "i8251"
+io = [{ space = "io", base = 0x80, count = 2 }, { space = "io", base = 0x82, count = 2 }, { space = "io", base = 0x84, count = 2 }, { space = "io", base = 0x86, count = 2 },
+      { space = "io", base = 0x88, count = 2 }, { space = "io", base = 0x8A, count = 2 }, { space = "io", base = 0x8C, count = 2 }, { space = "io", base = 0x8E, count = 2 }]
+inputs = { connected = "rs232c_rate != 0", rate = "rs232c_rate * 4", rxd = "com_rxd", cts = "com_cts", dsr = "com_dsr" }
+outputs = { rxrdy = "com_rxrdy", txd = "com_txd", rts = "com_rts", dtr = "com_dtr", brk = "com_brk", baud = "com_baud", format = "com_format" }
+
+[[device]]
+name = "rs232c"
+type = "serial_port"
+label = "RS-232C"
+inputs = { txd = "com_txd", rate = "com_baud", format = "com_format", select = "rs232c_rate != 0", hold = "com_rxrdy", rts = "com_rts", dtr = "com_dtr", brk = "com_brk" }
+outputs = { rxd = "com_rxd", cts = "com_cts", dsr = "com_dsr", cd = "com_cd" }
 
 [[device]]
 name = "voice"          # uPD7752 formant voice synthesizer (TALK)

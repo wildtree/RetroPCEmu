@@ -63,7 +63,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("ym2151", "Yamaha YM2151 OPM (FM 8ch, LFO, noise, stereo)", |bc| Ok(Box::new(ym2151::Ym2151::new(bc)?)));
     reg.add("z80ctc", "Zilog Z80 CTC (4 counter/timer channels, IM2 vectors)", |bc| Ok(Box::new(z80ctc::Z80Ctc::new(bc)?)));
     reg.add("z80dma", "Zilog Z80 DMA (transfer / search, byte / continuous / burst, IM2 vectors)", |bc| Ok(Box::new(z80dma::Z80Dma::new(bc)?)));
-    reg.add("z80sio", "Zilog Z80 SIO (two channels: registers, status, modem lines, IM2 vectors; nothing on the lines)", |bc| Ok(Box::new(z80sio::Z80Sio::new(bc)?)));
+    reg.add("z80sio", "Zilog Z80 SIO (two channels: registers, status, modem lines, IM2 vectors)", |bc| Ok(Box::new(z80sio::Z80Sio::new(bc)?)));
     reg.add("z80_daisy", "Z80 IM2 interrupt daisy chain (passes the acknowledge to the first requesting device)", |bc| Ok(Box::new(z80ctc::Z80Daisy::new(bc)?)));
     reg.add("fm7_sys", "Fujitsu FM-7 main / sub system logic (FD00h-FD0Fh, D400h-D40Fh, interrupts, timer, handshake)", |bc| Ok(Box::new(fm7::Fm7Sys::new(bc)?)));
     reg.add("fm7_keyboard", "Fujitsu FM-7 keyboard (host keys to FM-7 character codes, repeat)", |bc| Ok(Box::new(fm7::Fm7Keyboard::new(bc)?)));
@@ -117,7 +117,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("mc68901", "Motorola MC68901 MFP (GPIP, timers, USART, vectored interrupts)", |bc| Ok(Box::new(mc68901::Mc68901::new(bc)?)));
     reg.add("mb89352", "Fujitsu MB89352 SCSI protocol controller (initiator) with hard disks", |bc| Ok(Box::new(mb89352::Mb89352::new(bc)?)));
     reg.add("hd63450", "Hitachi HD63450 DMA controller (4 channels, chaining)", |bc| Ok(Box::new(hd63450::Hd63450::new(bc)?)));
-    reg.add("z8530", "Zilog Z8530 SCC (register level, serial mouse on channel B)", |bc| Ok(Box::new(z8530::Z8530::new(bc)?)));
+    reg.add("z8530", "Zilog Z8530 SCC (asynchronous serial; a serial mouse on channel B)", |bc| Ok(Box::new(z8530::Z8530::new(bc)?)));
     reg.add("msm6258", "OKI MSM6258 ADPCM (playback)", |bc| Ok(Box::new(msm6258::Msm6258::new(bc)?)));
     reg.add("msx_cartridge", "MSX cartridge slot (plain ROM, ASCII 8/16KB, Konami, Konami SCC)", |bc| Ok(Box::new(msx::MsxCartridge::new(bc)?)));
     reg.add("msx_slot_register", "Secondary slot register of an MSX expanded slot (FFFFh)", |bc| Ok(Box::new(msx::MsxSlotReg::new(bc)?)));

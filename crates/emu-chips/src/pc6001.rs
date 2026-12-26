@@ -21,11 +21,13 @@ const IRQ_SUB: u8 = 1;
 const IRQ_JOY: u8 = 2;
 const IRQ_TIMER: u8 = 4;
 const IRQ_VRTC: u8 = 8;
+const IRQ_SERIAL: u8 = 16;
 
 // on_signal input indices
 const IN_JOY1: u32 = 2;
 const IN_SR: u32 = 3;
 const IN_VRTC: u32 = 4;
+const IN_SERIAL: u32 = 5;
 
 /// The PAGE key's place in the matrix
 const PAGE: (usize, usize) = (9, 3);
@@ -83,7 +85,8 @@ static GRAPHTABLE: [u8; 56] = [
 ///          2 port C; 3 8255 control (port C bit set/reset)
 /// params:  keymap (file: `[keys]` host key -> [row, bit] of the 10x8 matrix)
 /// inputs:  timer_on (timer running), timer_div (F6h), timer_vector (F7h),
-///          timer_mask (F3h bit 2), motor (cassette relay, B0h bit 3)
+///          timer_mask (F3h bit 2), motor (cassette relay, B0h bit 3), rxrdy (the
+///          RS-232C's 8251 has a character)
 ///
 /// Tape bytes keep the real 600/1200 baud spacing (BASIC needs it while it prints
 /// "Found:"); the frontend runs the machine at full speed while a tape moves.
@@ -94,8 +97,9 @@ static GRAPHTABLE: [u8; 56] = [
 ///          deck in record mode (MediaCmd::Record) they are written at the tape
 ///          position.
 ///
-/// Interrupt vectors: 02h key, 14h function key / STOP, 08h tape byte, 12h end of
-/// tape, 16h joystick reply, timer: the F7h value.
+/// Interrupt vectors: 02h key, 04h RS-232C (once for each command 0Ch, which allows the
+/// next one; in SR mode for each character), 14h function key / STOP, 08h tape byte, 12h
+/// end of tape, 16h joystick reply, timer: the F7h value.
 ///
 /// PC-6001mkIISR / PC-6601SR (param `sr` = 1, after PC6001VX's IRQ64): regs 4-11 are
 /// the vector registers B8h-BFh (sub CPU, joystick, timer, voice, VRTC, RS-232C,
@@ -128,6 +132,9 @@ pub struct P6Sub {
     timer_mask: SigId,
     motor: SigId,
     pending: u8,
+    rxrdy: SigId,
+    /// command 0Ch came: the next character received interrupts
+    serial_armed: bool,
     sub_vector: u8,
     keycode: u8,
     port_c: u8,
@@ -213,6 +220,8 @@ impl P6Sub {
             timer_mask: bc.input("timer_mask", 0),
             motor: bc.input("motor", 0),
             pending: 0,
+            rxrdy: bc.input_listen("rxrdy", 0, IN_SERIAL),
+            serial_armed: false,
             sub_vector: 0,
             keycode: 0,
             port_c: 0xFF,
@@ -275,10 +284,10 @@ impl P6Sub {
     /// Requests the CPU may take: in SR mode port FAh masks them.
     fn active(&self, ctx: &Ctx) -> u8 {
         if self.sr_active(ctx) {
-            // FAh bits: 0 sub CPU, 1 joystick, 2 timer, 4 VRTC
+            // FAh bits: 0 sub CPU, 1 joystick, 2 timer, 4 VRTC, 5 RS-232C
             let m = self.sr_mask;
             let mut ok = 0;
-            for (bit, src) in [(IRQ_SUB, 0), (IRQ_JOY, 1), (IRQ_TIMER, 2), (IRQ_VRTC, 4)] {
+            for (bit, src) in [(IRQ_SUB, 0), (IRQ_JOY, 1), (IRQ_TIMER, 2), (IRQ_VRTC, 4), (IRQ_SERIAL, 5)] {
                 if m & (1 << src) == 0 {
                     ok |= bit;
                 }
@@ -306,6 +315,14 @@ impl P6Sub {
     fn sub_irq(&mut self, vector: u8, ctx: &mut Ctx) {
         self.sub_vector = vector;
         self.raise(IRQ_SUB, ctx);
+    }
+
+    /// A character waits in the 8251: interrupt, when that is allowed.
+    fn serial_irq(&mut self, ctx: &mut Ctx) {
+        if ctx.signal(self.rxrdy) != 0 && (self.serial_armed || self.sr_active(ctx)) {
+            self.serial_armed = false;
+            self.raise(IRQ_SERIAL, ctx);
+        }
     }
 
     /// Count a host key's matrix positions as pressed or released.
@@ -411,6 +428,7 @@ impl P6Sub {
 impl Device for P6Sub {
     fn reset(&mut self, ctx: &mut Ctx) {
         self.pending = 0;
+        self.serial_armed = false;
         ctx.set_signal(self.int, 0);
         self.vectors = [0; 8];
         self.sr_mask = 0xFF;
@@ -479,6 +497,10 @@ impl Device for P6Sub {
                 }
                 0x32 if self.sr => self.sub_irq_data(0x1A, &Self::date_bytes(), ctx),
                 0x38 => self.rec_byte = true,
+                0x0C => {
+                    self.serial_armed = true;
+                    self.serial_irq(ctx);
+                }
                 0x06 => ctx.schedule_in(self.id, EV_JOY, 3333 * US),
                 0x19 | 0x39 => {
                     self.cas_switch = true;
@@ -535,6 +557,9 @@ impl Device for P6Sub {
         } else if act & IRQ_JOY != 0 {
             self.pending &= !IRQ_JOY;
             self.sr_vector(1, 0x16, ctx)
+        } else if act & IRQ_SERIAL != 0 {
+            self.pending &= !IRQ_SERIAL;
+            self.sr_vector(5, 0x04, ctx)
         } else if act & IRQ_TIMER != 0 {
             self.pending &= !IRQ_TIMER;
             // in SR mode the timer's vector is 06h unless FBh selects register BAh
@@ -553,6 +578,7 @@ impl Device for P6Sub {
     fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
         match input {
             IN_JOY1 => self.joy = value,
+            IN_SERIAL => self.serial_irq(ctx),
             IN_VRTC => {
                 if value != 0 && self.sr_active(ctx) && ctx.signal(self.timer_on) != 0 {
                     self.raise(IRQ_VRTC, ctx);
@@ -789,6 +815,7 @@ impl Device for P6Sub {
         self.kana = kana & 1 != 0;
         self.katakana = kana & 2 != 0;
         s.f(&mut self.pending);
+        s.f(&mut self.serial_armed);
         s.f(&mut self.sub_vector);
         s.f(&mut self.keycode);
         s.f(&mut self.port_c);

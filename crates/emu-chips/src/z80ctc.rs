@@ -5,9 +5,14 @@
 //!          r: the down counter)
 //! inputs:  trg0-trg3 (counter-mode clock / timer trigger, edge per channel's control),
 //!          connected (default 1; 0: absent, reads FFh, writes ignored)
-//! outputs: int, zc0-zc3 (a pulse when the channel reaches zero)
+//! outputs: int, zc0-zc3 (a pulse when the channel reaches zero), hz0-hz3 (how many times
+//!          a second it does, for whatever it is the clock of; 0: stopped, or clocked by
+//!          `trg`)
 //! params:  link = [[from, to], ...]: channel `from`'s zero count clocks channel `to`
 //!          (the X1's FM board: [[0, 3]])
+//!          trg_hz = [n, n, n, n]: a clock of n Hz is on the channel's CLK/TRG (0: what
+//!          `trg` says). It is not counted edge by edge: `zc` pulses only for a channel
+//!          that interrupts or clocks another
 //! The clock domain is the CTC clock (timer mode counts it / 16 or / 256).
 //! Interrupt acknowledge returns vector + channel * 2 of the highest pending channel.
 //!
@@ -23,7 +28,7 @@
 //! outputs: int (any of them)
 
 use emu_core::state::StateField;
-use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, StateIo, Time};
+use emu_core::{BuildCtx, ClockId, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
 
 const CTRL_INT: u8 = 0x80;
 const CTRL_COUNTER: u8 = 0x40;
@@ -66,6 +71,8 @@ pub struct Z80Ctc {
     clock: ClockId,
     int: SigId,
     zc: [SigId; 4],
+    hz: [SigId; 4],
+    trg_hz: [u32; 4],
     _trg: [SigId; 4],
     connected: SigId,
     ch: [Chan; 4],
@@ -88,11 +95,19 @@ impl Z80Ctc {
                 }
             }
         }
+        let mut trg_hz = [0; 4];
+        if let Some(a) = bc.table.get("trg_hz").and_then(|v| v.as_array()) {
+            for (o, v) in trg_hz.iter_mut().zip(a) {
+                *o = v.as_integer().and_then(|v| u32::try_from(v).ok()).ok_or("z80ctc: trg_hz takes four frequencies")?;
+            }
+        }
         Ok(Z80Ctc {
             id: bc.id,
             clock: bc.clock()?,
             int: bc.output("int"),
             zc: [bc.output("zc0"), bc.output("zc1"), bc.output("zc2"), bc.output("zc3")],
+            hz: [bc.output("hz0"), bc.output("hz1"), bc.output("hz2"), bc.output("hz3")],
+            trg_hz,
             _trg: [bc.input_listen("trg0", 0, 0), bc.input_listen("trg1", 0, 1), bc.input_listen("trg2", 0, 2), bc.input_listen("trg3", 0, 3)],
             connected: bc.input("connected", 1),
             ch: [Chan::default(); 4],
@@ -106,7 +121,27 @@ impl Z80Ctc {
         ctx.set_signal(self.int, any as u32);
     }
 
+    /// The channel runs by itself: a timer, or a counter of a steady clock.
+    fn timed(&self, c: usize) -> bool {
+        self.ch[c].ctrl & CTRL_COUNTER == 0 || self.trg_hz[c] != 0
+    }
+
+    fn update_hz(&self, c: usize, ctx: &mut Ctx) {
+        let ch = &self.ch[c];
+        let hz = if !ch.running {
+            0
+        } else if ch.ctrl & CTRL_COUNTER != 0 {
+            self.trg_hz[c] / ch.tc
+        } else {
+            (SEC / ch.period.max(1)) as u32
+        };
+        ctx.set_signal(self.hz[c], hz);
+    }
+
     fn period(&self, c: usize, ctx: &Ctx) -> Time {
+        if self.ch[c].ctrl & CTRL_COUNTER != 0 {
+            return SEC * self.ch[c].tc as u64 / self.trg_hz[c] as u64;
+        }
         let pre = if self.ch[c].ctrl & CTRL_PRE256 != 0 { 256 } else { 16 };
         ctx.clock_freq(self.clock).cycles_to_time(pre * self.ch[c].tc as u64)
     }
@@ -117,8 +152,12 @@ impl Z80Ctc {
         ch.running = true;
         ch.start = ctx.now();
         ch.period = p;
+        let heard = ch.ctrl & (CTRL_COUNTER | CTRL_INT) != CTRL_COUNTER || self.links.iter().any(|l| l.0 == c);
         ctx.cancel(self.id, c as u32);
-        ctx.schedule_in(self.id, c as u32, p);
+        if heard {
+            ctx.schedule_in(self.id, c as u32, p);
+        }
+        self.update_hz(c, ctx);
     }
 
     /// The channel reached zero: interrupt, ZC pulse, linked channels.
@@ -142,6 +181,9 @@ impl Z80Ctc {
             return;
         }
         if ch.ctrl & CTRL_COUNTER != 0 {
+            if self.trg_hz[c] != 0 {
+                return;
+            }
             let d = self.ch[c].down.saturating_sub(1);
             if d == 0 {
                 self.ch[c].down = self.ch[c].tc;
@@ -161,6 +203,7 @@ impl Device for Z80Ctc {
             ctx.cancel(self.id, c as u32);
             self.ch[c] = Chan { ctrl: CTRL_RESET, tc: 256, down: 256, ..Default::default() };
             ctx.set_signal(self.zc[c], 0);
+            ctx.set_signal(self.hz[c], 0);
         }
         self.update_int(ctx);
     }
@@ -173,7 +216,7 @@ impl Device for Z80Ctc {
         }
         let c = (reg & 3) as usize;
         let ch = self.ch[c];
-        if ch.ctrl & CTRL_COUNTER == 0 && ch.running && ch.period > 0 {
+        if self.timed(c) && ch.running && ch.period > 0 {
             // timer: what is left of the period, in prescaled counts
             let left = ch.period.saturating_sub((ctx.now() - ch.start) % ch.period);
             ((left * ch.tc as u64 / ch.period) as u32 + 1).min(256) as u8
@@ -193,7 +236,8 @@ impl Device for Z80Ctc {
             ch.down = tc;
             ch.want_tc = false;
             ch.ctrl &= !CTRL_RESET;
-            if ch.ctrl & CTRL_COUNTER == 0 && (ch.ctrl & CTRL_TRIGGER == 0 || ch.running) {
+            let waits = ch.ctrl & CTRL_COUNTER == 0 && ch.ctrl & CTRL_TRIGGER != 0;
+            if self.timed(c) && (!waits || self.ch[c].running) {
                 self.start_timer(c, ctx);
             }
             return;
@@ -215,6 +259,9 @@ impl Device for Z80Ctc {
         if v & CTRL_RESET != 0 {
             ch.running = false;
             ctx.cancel(self.id, c as u32);
+            self.update_hz(c, ctx);
+        } else if v & (CTRL_TC | CTRL_COUNTER) == CTRL_COUNTER && ch.running && self.trg_hz[c] != 0 {
+            self.start_timer(c, ctx); // it may interrupt from now on
         }
         self.update_int(ctx);
     }

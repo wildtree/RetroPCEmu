@@ -517,7 +517,8 @@ impl Device for Beeper {
 /// inputs:  rxd (a new byte each time the value changes; low 8 bits = data), rxd2 (another
 ///          source of them, cut to the data bits set), dsr, cts (default 1), rate (bits
 ///          per second when the mode divides the clock by 16; 0, the default: what is
-///          written is sent at once)
+///          written is sent at once), connected (default 1; 0: absent, reads FFh, writes
+///          ignored)
 /// outputs: rxrdy, txrdy, txd (changes once per transmitted byte; low 8 bits = data),
 ///          txempty (nothing waits or goes out), rxen (receiver enabled), rts, dtr, brk, baud (the speed the mode makes of
 ///          `rate`), format (`emu_core::serial::SerialFormat::pack`)
@@ -546,6 +547,7 @@ pub struct I8251 {
     dsr: SigId,
     cts: SigId,
     rate: SigId,
+    connected: SigId,
 }
 
 const IN_RXD: u32 = 0;
@@ -578,6 +580,7 @@ impl I8251 {
             dsr: bc.input("dsr", 1),
             cts: bc.input_listen("cts", 1, 2),
             rate: bc.input_listen("rate", 0, 2),
+            connected: bc.input("connected", 1),
         };
         bc.input_listen("rxd", 0, IN_RXD);
         bc.input_listen("rxd2", 0, IN_RXD2);
@@ -658,7 +661,9 @@ impl Device for I8251 {
         2
     }
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
-        if reg == 0 {
+        if ctx.signal(self.connected) == 0 {
+            0xFF
+        } else if reg == 0 {
             self.rx_ready = false;
             self.update(ctx);
             self.rx_data
@@ -671,6 +676,9 @@ impl Device for I8251 {
         }
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if ctx.signal(self.connected) == 0 {
+            return;
+        }
         if reg == 0 {
             if ctx.signal(self.rate) == 0 {
                 return self.put_out(v, ctx);

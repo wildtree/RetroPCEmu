@@ -26,7 +26,7 @@ use std::collections::HashMap;
 /// |---|---|---|---|
 /// | 0 | FD00h | bit 7: key code bit 8, bit 0: 1 (2MHz) | bit 0: cassette out, bit 1: motor |
 /// | 1 | FD01h | key code bits 7-0 (clears the key interrupt) | printer data (ignored) |
-/// | 2 | FD02h | bit 7: cassette in, bits 6-0 high (no printer) | IRQ mask (bit 0 key, 2 timer, 4 FDC) |
+/// | 2 | FD02h | bit 7: cassette in, bits 6-0 high (no printer) | IRQ mask (bit 0 key, 2 timer, 4 FDC, 5 TxRDY, 6 RxRDY) |
 /// | 3 | FD03h | IRQ causes, active low (bit 0 key, 2 timer, 3 FDC / other); reading clears the timer | bit 0 speaker, bit 6 BEEP 205ms, bit 7 BEEP on |
 /// | 4 | FD04h | bit 0: 0 = ATTENTION (cleared by the read), bit 1: 0 = BREAK, bit 7: BUSY | - |
 /// | 5 | FD05h | bit 7: sub CPU BUSY (or halted) | bit 7: HALT the sub CPU, bit 6: CANCEL interrupt, bit 0: run the Z80 card (with `z80card`) |
@@ -43,6 +43,7 @@ use std::collections::HashMap;
 ///
 /// inputs:  key_code, key_stb (each change: a new key), brk (BREAK held),
 ///          mfd (FDC interrupt request), ext_irq (other IRQ sources, FD03h bit 3),
+///          txrdy, rxrdy (the RS-232C card's 8251: FD03h bit 3 too),
 ///          cmt_in (cassette read level), dos (1: DOS boot mode: F-BASIC ROM off at reset),
 ///          z80card (1: a Z80 card is fitted, so FD05h bit 0 switches CPUs)
 /// outputs: main_irq, main_firq, sub_irq, sub_firq, sub_halt, basic_rom, crt_on,
@@ -54,6 +55,8 @@ pub struct Fm7Sys {
     brk: SigId,
     mfd: SigId,
     ext_irq: SigId,
+    txrdy: SigId,
+    rxrdy: SigId,
     cmt_in: SigId,
     dos: SigId,
     z80card: SigId,
@@ -102,6 +105,8 @@ impl Fm7Sys {
             brk: bc.input_listen("brk", 0, 1),
             mfd: bc.input_listen("mfd", 0, 2),
             ext_irq: bc.input_listen("ext_irq", 0, 3),
+            txrdy: bc.input_listen("txrdy", 0, 3),
+            rxrdy: bc.input_listen("rxrdy", 0, 3),
             cmt_in: bc.input("cmt_in", 0),
             dos: bc.input("dos", 0),
             z80card: bc.input("z80card", 0),
@@ -139,14 +144,16 @@ impl Fm7Sys {
         })
     }
 
-    fn mfd_flag(&self, ctx: &Ctx) -> bool {
-        self.mask & 0x10 != 0 && ctx.signal(self.mfd) != 0
+    /// The causes FD03h shows together in bit 3.
+    fn ext_flag(&self, ctx: &Ctx) -> bool {
+        let on = |bit: u8, s: SigId| self.mask & bit != 0 && ctx.signal(s) != 0;
+        on(0x10, self.mfd) || on(0x20, self.txrdy) || on(0x40, self.rxrdy) || ctx.signal(self.ext_irq) != 0
     }
 
     /// Recompute every output from the flags.
     fn update(&self, ctx: &mut Ctx) {
         let key_main = self.key_flag && self.mask & 0x01 != 0;
-        let irq = key_main || self.timer_flag || self.mfd_flag(ctx) || ctx.signal(self.ext_irq) != 0;
+        let irq = key_main || self.timer_flag || self.ext_flag(ctx);
         ctx.set_signal(self.o_main_irq, irq as u32);
         ctx.set_signal(self.o_main_firq, (self.attn || ctx.signal(self.brk) != 0) as u32);
         ctx.set_signal(self.o_sub_firq, (self.key_flag && self.mask & 0x01 == 0) as u32);
@@ -220,7 +227,7 @@ impl Device for Fm7Sys {
                     v &= !0x04;
                     self.timer_flag = false;
                 }
-                if self.mfd_flag(ctx) || ctx.signal(self.ext_irq) != 0 {
+                if self.ext_flag(ctx) {
                     v &= !0x08;
                 }
                 self.update(ctx);

@@ -380,7 +380,9 @@ fn fdc_glue_and_kanji_rom() {
     out(&mut m, 0xFD1D, 0x42);
     assert_eq!(inp(&mut m, 0xFD1D), 0x3E);
     assert_eq!(inp(&mut m, 0xFD1E), 0xFF);
-    for port in [0xFD06, 0xFD10, 0xFD24, 0xFD37, 0xFD40] {
+    // without the RS-232C card there is nothing at FD06h
+    m.set_switch("rs232c_rate", 0).unwrap();
+    for port in [0xFD06, 0xFD07, 0xFD10, 0xFD24, 0xFD37, 0xFD40] {
         assert_eq!(inp(&mut m, port), 0xFF, "{:04X}", port);
     }
     // no disk: a restore ends at once with INTRQ (FD1Fh bit 6)

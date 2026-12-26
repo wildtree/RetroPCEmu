@@ -1002,3 +1002,39 @@ fn a_scsi_disk_formatted_by_format_x_boots_the_xvi() {
         roms,
     );
 }
+
+// ------------------------------------------------------------------ RS-232C
+
+/// Human68k's AUX, with the disk's own RSDRV.SYS on the SCC: a file copied to it comes
+/// out whole, and what comes in from there is copied to the screen, at the speed the
+/// SRAM has (9600 baud 8N1 when new).
+#[test]
+fn human68k_talks_through_the_rs232c() {
+    use emu_modules::emu_core::serial::SerialIn;
+    let Some(disk) = system_disk().filter(|_| root().join("ROM/X68000/IPLROM.DAT").exists()) else {
+        eprintln!("skipped: no IPL ROM or system disk (X68K_SYSTEM_DISK)");
+        return;
+    };
+    let at = disk.windows(5).position(|w| w == b"FILES").expect("CONFIG.SYS on the disk");
+    let config = disk[at..at + 0x400].to_vec();
+    let mut m = build(HashMap::new(), true);
+    m.reset();
+    m.insert_media("fdd0", disk, "human.xdf").unwrap();
+    run_script(&mut m, "prompt");
+    assert_eq!(m.serial_ports()[0].format.usual_baud(), 9600);
+    m.serial_connect(0, true, SerialIn::READY);
+    run_script(&mut m, "t:copy;k:Space;t:config;k:Period;t:sys;k:Space;t:aux;k:Enter;wait:3");
+    let out = m.serial_take(0);
+    assert!(out.len() > 300, "{} bytes came out: {:?}", out.len(), String::from_utf8_lossy(&out));
+    assert_eq!(out[..300], config[..300]);
+    // the screen is slower than the line, and Human68k's setting is to say so with XOFF
+    m.serial_xon_xoff(0, true);
+    run_script(&mut m, "t:copy;k:Space;t:aux;k:Space;t:con;k:Enter;wait:2");
+    let text: Vec<u8> = (0..20).flat_map(|i| format!("LINE{:02} the quick brown fox jumps over the lazy dog 0123456789\r\n", i).into_bytes()).collect();
+    m.serial_receive(0, &text);
+    m.serial_receive(0, &[0x1A]);
+    m.run_for(10 * SEC);
+    for i in [0, 9, 19] {
+        assert!(row_starts_with(&mut m, &format!("LINE{:02} the quick brown fox jumps over the lazy dog 0123456789", i)).is_some(), "line {}:\n{}", i, text_rows(&mut m, 32));
+    }
+}

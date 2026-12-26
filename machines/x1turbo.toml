@@ -2,7 +2,7 @@
 #
 # The X1 (machines/x1.toml) and the turbo's additions: a Z80 DMA (1F80h; the floppy's
 # DRQ drives its RDY, so disk sectors can move without the CPU), a Z80 SIO (1F90h-1F93h;
-# nothing on its serial lines), a second Z80 CTC (1FA0h), the kanji ROM built in and
+# channel A the RS-232C), a second Z80 CTC (1FA0h), the kanji ROM built in and
 # kanji VRAM (3800h-3FFFh), the 400-line (24kHz) high-resolution mode and two pages of
 # graphic VRAM (1FD0h), black clip (1FE0h) and the DIP switches (1FF0h). The FM sound
 # board CZ-8BS1 is an option as on the X1 (設定 > FM 音源ボード).
@@ -17,7 +17,7 @@
 # without them the built-in ones made from free fonts are used.
 #
 # The keyboard's A / B modes are a switch (設定 > キーボードのモード); PageUp / PageDown /
-# 変換 are ROLL UP / ROLL DOWN / XFER. Not emulated: VRAM access waits, mouse / RS-232C,
+# 変換 are ROLL UP / ROLL DOWN / XFER. Not emulated: VRAM access waits, the mouse,
 # SASI. The screen follows the CSCP's X1turbo (crates/emu-chips/src/x1.rs).
 
 [machine]
@@ -258,19 +258,27 @@ outputs = { int = "dma_int" }
 [[device]]
 name = "sio"
 type = "z80sio"
-io = [{ space = "io", base = 0x1F90, reg = 0, count = 1 },   # channel A data
-      { space = "io", base = 0x1F91, reg = 2, count = 1 },   # channel B data
-      { space = "io", base = 0x1F92, reg = 1, count = 1 },   # channel A control
-      { space = "io", base = 0x1F93, reg = 3, count = 1 }]   # channel B control
-outputs = { int = "sio_int" }
+io = { space = "io", base = 0x1F90, count = 4 }   # A data, A control, B data, B control
+# channel A: RS-232C, clocked by CTC channel 1; its DCD pin has the connector's DSR.
+# Channel B: the mouse (not there), clocked by CTC channel 2, and the connector's CD
+inputs = { clk_a = "sio_clk_a", clk_b = "sio_clk_b", rxd_a = "sio_rxd", cts_a = "sio_cts", dcd_a = "sio_dsr", dcd_b = "sio_cd" }
+outputs = { int = "sio_int", txd_a = "sio_txd", rts_a = "sio_rts", dtr_a = "sio_dtr", brk_a = "sio_brk", rxfull_a = "sio_full", baud_a = "sio_baud", format_a = "sio_format" }
+
+[[device]]
+name = "rs232c"
+type = "serial_port"
+label = "RS-232C"
+inputs = { txd = "sio_txd", rate = "sio_baud", format = "sio_format", hold = "sio_full", rts = "sio_rts", dtr = "sio_dtr", brk = "sio_brk" }
+outputs = { rxd = "sio_rxd", cts = "sio_cts", dsr = "sio_dsr", cd = "sio_cd" }
 
 [[device]]
 name = "ctc2"
 type = "z80ctc"
 clock = "ctc2"
 link = [[0, 3]]
+trg_hz = [0, 2000000, 2000000, 0]   # the serial clocks count 2MHz: / 13 / 16 = 9600 baud
 io = [{ space = "io", base = 0x1FA0, count = 4 }, { space = "io", base = 0x1FA8, count = 4 }]
-outputs = { int = "ctc2_int" }
+outputs = { int = "ctc2_int", hz1 = "sio_clk_a", hz2 = "sio_clk_b" }
 
 [[device]]
 name = "kanji"

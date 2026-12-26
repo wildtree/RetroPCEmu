@@ -359,9 +359,19 @@ outputs = { req = "adpcm_req" }
 [[device]]
 name = "scc"
 type = "z8530"
+clock_hz = 5000000
 mouse = true
 io = { space = "io", base = 0x18001, stride = 2 }
-outputs = { int = "scc_int" }
+# channel A: RS-232C
+inputs = { rxd_a = "scc_rxd", cts_a = "scc_cts", dcd_a = "scc_cd" }
+outputs = { int = "scc_int", txd_a = "scc_txd", rts_a = "scc_rts", dtr_a = "scc_dtr", brk_a = "scc_brk", rxfull_a = "scc_full", baud_a = "scc_baud", format_a = "scc_format" }
+
+[[device]]
+name = "rs232c"
+type = "serial_port"
+label = "RS-232C"
+inputs = { txd = "scc_txd", rate = "scc_baud", format = "scc_format", hold = "scc_full", rts = "scc_rts", dtr = "scc_dtr", brk = "scc_brk" }
+outputs = { rxd = "scc_rxd", cts = "scc_cts", cd = "scc_cd" }
 
 # ======================================================================= video
 

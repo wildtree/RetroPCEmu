@@ -1,7 +1,77 @@
 //! The connector of a serial port (RS-232C), between a UART and the host.
 
-use emu_core::serial::{SerialFormat, SerialIn, SerialOut, SerialPlug};
+use emu_core::serial::{Parity, SerialFormat, SerialIn, SerialOut, SerialPlug};
+use emu_core::state::StateField;
 use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, MS};
+
+/// A UART channel's transmitter: the character waiting in the buffer and the one going
+/// out. The owner schedules the time each one takes.
+#[derive(Clone, Default)]
+pub(crate) struct Transmitter {
+    pub buf: Option<u8>,
+    pub shift: Option<u8>,
+    seq: u32,
+}
+
+impl Transmitter {
+    /// Nothing waits and nothing goes out.
+    pub fn idle(&self) -> bool {
+        self.buf.is_none() && self.shift.is_none()
+    }
+
+    /// Start on the waiting character, when none is going out: the time it takes.
+    pub fn start(&mut self, f: &SerialFormat) -> Option<Time> {
+        if self.shift.is_some() {
+            return None;
+        }
+        self.shift = Some(self.buf.take()? & data_mask(f.data_bits));
+        Some(f.char_time().max(1))
+    }
+
+    /// The character going out is out: put it on `txd` (changes once per character, low
+    /// 8 bits = data).
+    pub fn sent(&mut self, txd: SigId, ctx: &mut Ctx) {
+        if let Some(v) = self.shift.take() {
+            self.put(v, txd, ctx);
+        }
+    }
+
+    pub fn put(&mut self, v: u8, txd: SigId, ctx: &mut Ctx) {
+        self.seq = self.seq.wrapping_add(1);
+        ctx.set_signal(txd, (self.seq << 8) | v as u32);
+    }
+
+    pub fn clear(&mut self) {
+        self.buf = None;
+        self.shift = None;
+    }
+}
+
+impl StateField for Transmitter {
+    fn state(&mut self, s: &mut StateIo) {
+        s.f(&mut self.buf);
+        s.f(&mut self.shift);
+        s.f(&mut self.seq);
+    }
+}
+
+pub(crate) fn data_mask(bits: u8) -> u8 {
+    (0xFFu16 >> (8 - bits.clamp(1, 8))) as u8
+}
+
+/// A character as the Z80 SIO and the SCC show it: with fewer than 8 data bits the parity
+/// bit (if any) and the stop bits after them (1) are in the byte too.
+pub(crate) fn assembled(v: u8, bits: u8, parity: Parity) -> u8 {
+    let m = data_mask(bits);
+    let d = v & m;
+    let odd = d.count_ones() & 1 != 0;
+    let p = match parity {
+        Parity::None => true,
+        Parity::Odd => !odd,
+        Parity::Even => odd,
+    };
+    d | if p { !m } else { !m & !m.wrapping_add(1) }
+}
 
 /// A serial port: what the UART sends goes to the host's plug (`Machine::serial_ports`),
 /// and what comes in from there reaches the UART one character at a time, at the

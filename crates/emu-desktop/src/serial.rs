@@ -507,7 +507,7 @@ mod com {
     /// with a meaning) off: the machine's own software sees to that.
     pub(super) fn dcb(d: &mut Dcb, f: SerialFormat) {
         d.length = size_of::<Dcb>() as u32;
-        d.baud = f.baud;
+        d.baud = f.usual_baud();
         // fBinary; the DTR and RTS controls (bits 4-5, 12-13) stay as they are
         d.flags = d.flags & 0x3030 | 1 | ((f.parity != Parity::None) as u32) << 1;
         d.byte_size = f.data_bits;
@@ -566,6 +566,10 @@ mod com {
         let mut d = Dcb { flags: 0xFFFF_FFFF, ..Default::default() };
         dcb(&mut d, SerialFormat { baud: 4800, data_bits: 7, parity: Parity::Even, stop_half_bits: 4 });
         assert_eq!((d.baud, d.flags, d.byte_size, d.parity, d.stop_bits), (4800, 0x3033, 7, 2, 2));
+        for (baud, want) in [(9765, 9600), (9615, 9600), (4735, 4800), (17361, 17361), (31250, 31250)] {
+            dcb(&mut d, SerialFormat { baud, ..Default::default() });
+            assert_eq!(d.baud, want);
+        }
     }
 }
 

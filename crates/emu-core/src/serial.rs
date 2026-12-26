@@ -58,6 +58,13 @@ impl SerialFormat {
         }
     }
 
+    /// The usual speed this one stands for, when it is within 2.5% of one: a machine
+    /// divides its own clock and gets 9615 or 9765 for 9600. For a port of the host's.
+    pub fn usual_baud(&self) -> u32 {
+        const USUAL: [u32; 17] = [75, 110, 150, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 31250, 38400, 57600, 76800, 115200];
+        USUAL.into_iter().find(|&b| b.abs_diff(self.baud) <= b / 40).unwrap_or(self.baud)
+    }
+
     /// Half bit times one character takes, its start bit included.
     pub fn half_bits(&self) -> u32 {
         2 + self.data_bits as u32 * 2 + if self.parity == Parity::None { 0 } else { 2 } + self.stop_half_bits as u32
