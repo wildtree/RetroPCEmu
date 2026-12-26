@@ -82,6 +82,7 @@ cold:   orcc #50h
         tst AUTORN              ; a program to run (the disk BASIC's AUTOUTY)
         lbeq ready
         andcc #0EFh             ; (the IRQ on, as at the command level)
+        lbsr outfl              ; the message out before the disk is read
         ldx #LBUF               ; RUN "0:name" as if it were typed
         ldd #'R'*256+'U'
         std ,x++
@@ -97,14 +98,13 @@ cold:   orcc #50h
         sta ,x+
         decb
         bne .an
-.ae:    lda #'"'
-        sta ,x+
-        clr ,x
-        ldx TOPSTK
-        tfr x,s
+.ae:    ldd #'"'*256            ; (the block's size as it was: the others stay put)
+        std ,x
+        lds TOPSTK
         sts STKSAV
-        ldd #0FFFFh
-        std CURLIN
+        decb
+        sex
+        std CURLIN              ; FFFFh
         ldx #TEMPST
         stx TEMPPT
         clr INPDEV

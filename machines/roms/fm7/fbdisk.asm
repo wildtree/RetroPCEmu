@@ -1629,6 +1629,17 @@ install:
         jsr 86CFh
         ldx #mver-1
         lbsr strout1
+        ldd IDBUF+24            ; both answers are on the disk: no questions
+        beq .dr
+        cmpa #4
+        bhi .dr
+        cmpb #15
+        bhi .dr
+        sta NDRVV
+        deca
+        bmi .dr
+        sta MAXDRV
+        bra .f1
 .dr:    ldx #mdrv               ; drives: 1-4
         lbsr ask
         bcc .d1
@@ -1674,7 +1685,8 @@ install:
 ; The system disk's ID sector (drive 0, track 0, sector 3) to IDBUF: X = the PF keys
 ; (PFDEF's from byte 32 if byte 31 is "P", else DISK mode's), and AUTOUTY's
 ; program (bytes 16-23, nothing if the first is not a letter or a digit) to
-; AUTORN. The layout is this disk BASIC's: byte 0 "S" on a system disk.
+; AUTORN; AUTOUTY's answers to the questions are bytes 24 (drives, 0: ask) and 25
+; (files). The layout is this disk BASIC's: byte 0 "S" on a system disk.
 idsec:  lda #10
         sta DRCB
         ldx #IDBUF
@@ -1702,8 +1714,10 @@ idsec:  lda #10
         lda IDBUF+31
         cmpa #'P'
         beq .r
-.no:    ldx #pfdsk
+.no2:   ldx #pfdsk
 .r:     rts
+.no:    clr IDBUF+24            ; not read: ask
+        bra .no2
 
 ; The question X (0 at its end) through the screen editor: B = the number typed,
 ; FFh if it is not one; carry set if nothing was typed (or BREAK)

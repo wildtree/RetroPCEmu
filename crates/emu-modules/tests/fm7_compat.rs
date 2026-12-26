@@ -2812,8 +2812,8 @@ fn the_system_disk_is_in_the_f_basic_format() {
     assert_eq!(s[&(0, 0, 3)][0], b'S');
     let fat = &s[&(1, 0, 1)];
     assert_eq!(fat[0], 0);
-    // the utilities, a cluster each (2, 1, 6, 5, 3 and 6 sectors), then free
-    assert_eq!(&fat[5..11], &[0xC1, 0xC0, 0xC5, 0xC4, 0xC2, 0xC5]);
+    // the utilities, a cluster each (2, 1, 6, 5, 5 and 6 sectors), then free
+    assert_eq!(&fat[5..11], &[0xC1, 0xC0, 0xC5, 0xC4, 0xC4, 0xC5]);
     assert!(fat[11..5 + 152].iter().all(|&b| b == 0xFF));
     let dir = &s[&(1, 0, 4)];
     assert_eq!(&dir[..16], b"DFMCD   \0\0\0\x02\0\0\0\0");
@@ -2943,8 +2943,8 @@ fn volcopy_copies_a_disk() {
 fn autouty_and_pfdef_set_up_the_start() {
     let mut m = disk_basic();
     run_basic(&mut m, "new\n10 print \"auto\";6*7\nsave \"HELLO\"\ncls\nrun \"AUTOUTY\"\n0\n", 4);
-    let t = run_basic(&mut m, "HELLO\n", 3);
-    assert!(t.contains("NOW: (NONE)") && t.contains("COMPLETED !!"), "{}", t);
+    let t = run_basic(&mut m, "HELLO\n\n", 3);
+    assert!(t.contains("NOW: (NONE)") && t.contains("NOW: (ASK)") && t.contains("COMPLETED !!"), "{}", t);
     let t = run_basic(&mut m, "cls\nrun \"PFDEF\"\n0\n", 4);
     assert!(t.contains("PF 1 :AUTO\n  ?"), "{}", t);
     let t = run_basic(&mut m, "print 7_\n", 2);
@@ -2965,6 +2965,49 @@ fn autouty_and_pfdef_set_up_the_start() {
     assert_eq!(pf[5], "LOAD\"");
     let t = run_basic(&mut m, "cls\nrun \"PFDEF\"\n0\n", 4);
     assert!(t.contains("PF 1 :print 7_\n"), "{}", t);
+}
+
+/// AUTOUTY's drives and files are the answers to the start's questions, which are
+/// then not asked: the disk goes to its program without a key
+#[test]
+fn autouty_answers_the_questions_of_the_start() {
+    let restart = |m: &mut Machine| {
+        let d = m.save_media("fdd0").expect("a disk");
+        let mut m = machine();
+        m.insert_media("fdd0", d, "sys.d77").unwrap();
+        m.reset();
+        m.run_for(6 * SEC);
+        m
+    };
+    let mut m = disk_basic();
+    run_basic(&mut m, "new\n10 print \"auto\";6*7\nsave \"HELLO\"\ncls\nrun \"AUTOUTY\"\n0\n", 4);
+    let t = run_basic(&mut m, "HELLO\n5\n2\n16\n0\n", 3);
+    assert!(t.contains("COMPLETED !!"), "{}", t);
+    let mut m = restart(&mut m);
+    let t = text(&m);
+    assert!(!t.contains("How many") && t.contains(" Bytes Free\n\nauto 42\nReady"), "{}", t);
+    // the start's message is all there before the program is read
+    let d = m.save_media("fdd0").expect("a disk");
+    let mut r = machine();
+    r.insert_media("fdd0", d, "sys.d77").unwrap();
+    r.reset();
+    let wait = |r: &mut Machine, s: &str| (0..600).find(|_| { r.run_for(10 * MS); text(r).contains(s) }).unwrap_or_else(|| panic!("no {}: {}", s, text(r)));
+    wait(&mut r, "Fake-BASIC");
+    let n = wait(&mut r, " Bytes Free\n");
+    let load = wait(&mut r, "auto 42");
+    assert!(n < 10 && load > 10, "{} x 10 ms for the message, {} for the program", n, load);
+    // two drives, no file but #0
+    let t = run_basic(&mut m, "cls\nfiles \"1:\"\nfiles \"2:\"\nopen \"o\",#1,\"X\"\n", 4);
+    assert!(t.contains("files \"1:\"\nDrive Not Ready\n") && t.contains("files \"2:\"\nDevice Unavailable\n"), "{}", t);
+    assert!(t.contains("Bad File Number"), "{}", t);
+    // the questions again, without a program
+    run_basic(&mut m, "cls\nrun \"AUTOUTY\"\n0\n", 4);
+    let t = run_basic(&mut m, "\n\n", 3);
+    assert!(t.contains("NOW: HELLO") && t.contains("NOW: DRIVES 2 FILES 0") && t.contains("COMPLETED !!"), "{}", t);
+    let mut m = restart(&mut m);
+    assert!(text(&m).trim_end().ends_with("How many disk drives     ?"), "{}", text(&m));
+    let t = run_basic(&mut m, "\n\n", 4);
+    assert!(t.contains(" Bytes Free\n\nReady"), "{}", t);
 }
 
 #[test]
