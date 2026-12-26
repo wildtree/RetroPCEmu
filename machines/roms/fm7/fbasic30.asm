@@ -267,7 +267,7 @@ GX      equ 0CDh            ; graphics: 2 bytes each
 GY      equ 0CFh
 CHRGET  equ 0D2h            ; F-BASIC's CHRGET in RAM (D2h-DDh, around TP): programs
                             ; borrowing the ROM's statements call it
-PSTAT   equ 0E0h            ; PRINT: flags
+PSTAT   equ 0E8h            ; PRINT: flags (DEh-E0h is BIOSJ)
 NDIG    equ 0E1h            ; fout: digits
 XEXP    equ 0E2h            ; fout: decimal exponent (2)
 ATNF    equ 025h            ; ATN: what was done to the argument

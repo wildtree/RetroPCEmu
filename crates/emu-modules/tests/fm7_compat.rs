@@ -1970,6 +1970,21 @@ fn pos_follows_the_cursor_codes() {
     assert!(t.contains(" 6  9  7  7  39  0  0"), "{}", t);
 }
 
+/// PRINT leaves the BIOS's jump at 00DEh alone: machine code run after it still gets
+/// the BIOS there (OUTPUT, request 14h)
+#[test]
+fn the_bios_jump_in_page_0_stays_after_print() {
+    let mut m = basic();
+    let t = run_basic(
+        &mut m,
+        "cls:new\n10 clear 300,&h5fff:for i=0 to 20:read a$:poke &h6000+i,val(\"&h\"+a$):next\n20 data 8e,60,10,9d,de,39,0,0,0,0,0,0,0,0,0,0,14,0,60,18,0\n30 poke &h6015,2:poke &h6018,asc(\"H\"):poke &h6019,asc(\"I\")\n40 print 1;2,3:exec &h6000:print:print 4;:exec &h6000:print:print using \"##\";5:exec &h6000:print\nrun\n",
+        2,
+    );
+    let hi = t.lines().filter(|l| l.trim_end().ends_with("HI")).count();
+    assert_eq!(hi, 3, "{}", t);
+    assert_eq!([0xDE, 0xDF, 0xE0].map(|a| m.peek("main", a).unwrap()), [0x7E, 0xF1, 0x7D]);
+}
+
 /// POS(0) and CSRLIN are where the cursor is, whatever was printed: new lines, the
 /// moves up and down, line ends, the scroll area, BS where it stops, the orders
 #[test]
