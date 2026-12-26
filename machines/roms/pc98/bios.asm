@@ -26,7 +26,8 @@
 ;            "hard disks" below
 ;   INT 1Ch  the calendar clock (00h, 01h), the interval timer (02h, 03h)
 ;   INT 08h  the interval timer's count, calling the user's routine through INT 07h
-;   INT 19h / 1Ah  RS-232C and printer: present, do nothing
+;   INT 19h  RS-232C 00h-06h and its receive interrupt INT 0Ch: see "RS-232C" below
+;   INT 1Ah  the printer: present, does nothing
 ;   LIO  the graphics library's table at F990:0000h (software copies its entries
 ;        into INT A0h-AFh itself); every call returns AH = 0 and draws nothing
 ;   ROM BASIC's entry E800:0000h / 0002h (basic.asm; an N88-BASIC(86) disk's IPL
@@ -250,7 +251,7 @@ vec_table:
         dw      dummy_iret, dummy_iret, dummy_iret, dummy_iret      ; 00h-03h
         dw      dummy_iret, dummy_iret, dummy_iret, dummy_iret      ; 04h-07h
         dw      int08, int09, irq_m, irq_m                          ; 08h-0Bh IR0-3
-        dw      irq_m, irq_m, irq_m, irq_m                          ; 0Ch-0Fh IR4-7
+        dw      int0c, irq_m, irq_m, irq_m                          ; 0Ch-0Fh IR4-7
         dw      irq_s, irq_s, irq_fd, irq_fd                        ; 10h-13h IR8-11
         dw      irq_s, irq_s, irq_s, irq_s                          ; 14h-17h IR12-15
         dw      int18, int19, int1a, int1b                          ; 18h-1Bh
@@ -1971,10 +1972,6 @@ cal_set:
         ret
 
 ; ================================================================== the rest
-; INT 19h (RS-232C): AH = 0, nothing done
-int19:  xor     ah, ah
-        iret
-
 ; INT 1Ah (printer): no printer; AH = 0 (output and initialize), 01h for the
 ; status (ready). MS-DOS hooks this vector and continues in the BIOS at the entry
 ; + 19h after its own STI / PUSH DS / PUSH DX, as the PC-9801 BIOS is laid out:
@@ -2649,6 +2646,442 @@ hd_end:
         mov     ah, 60h
         stc
         ret
+
+; ================================================================== RS-232C
+; INT 19h (the built-in port only) and its receive interrupt (INT 0Ch), from chapter 11
+; of NEC's PC-9800 technical data book (BIOS). AH:
+;   00h  initialize: AL speed (75 << AL; 8 and up: 1200), BH / BL send / receive
+;        timeout (500ms units; 0: 1s / 15s), CH the 8251's mode, CL its command,
+;        ES:DI the receive buffer, DX its size in bytes. 01h: with X flow control
+;   02h  CX = characters received   03h  send AL   04h  receive: CH, status CL
+;   05h  CL to the 8251             06h  CH = the 8251's status, CL = port 33h
+; and back AH = 0, or 1 not initialized, 2 the receive buffer overflowed, 3 timeout.
+; Not done: SI / SO when sending (the book does not say where the state is kept).
+RS_CH0          equ 0556h       ; far pointer to the receive buffer
+RS_S_FLAG       equ 055Bh       ; bit 7: take SI / SO as shifts, bit 4: shifted out
+RS_D_FLAG       equ 05C1h       ; bit 0: memory switch 3 bit 7 turns DEL into NUL
+MSW3            equ MSW1 + 8
+
+R_INT           equ 0           ; bit 7: something was received
+R_BFLG          equ 1           ; BASIC's
+R_FLAG          equ 2
+R_CMD           equ 3           ; the last command
+R_STIME         equ 4
+R_RTIME         equ 5
+R_XOFF          equ 6           ; 1/4 of the buffer: XON goes out
+R_XON           equ 8           ; 3/4 of it: XOFF goes out
+R_HEADP         equ 0Ah
+R_TAILP         equ 0Ch
+R_CNT           equ 0Eh         ; in words: a character and its status
+R_PUTP          equ 10h
+R_GETP          equ 12h
+R_DATA          equ 14h
+F_INIT          equ 80h
+F_FULL          equ 40h
+F_OVF           equ 20h
+F_XON           equ 10h         ; X flow control on
+F_XOFF          equ 08h         ; XOFF was sent
+
+int19:  sti
+        cld
+        cmp     ah, 07h
+        jb      .do
+        xor     ah, ah
+        iret
+.do:    push    ds
+        push    si
+        push    bp
+        cmp     ah, 02h
+        jae     .open
+        call    rs_init
+        jmp     .x
+.open:  xor     si, si
+        mov     ds, si
+        mov     bp, [RS_CH0]
+        or      bp, [RS_CH0+2]
+        jz      .no
+        lds     si, [RS_CH0]
+        test    byte [si+R_FLAG], F_INIT
+        jz      .no
+        mov     bp, ax
+        mov     al, ah
+        cbw
+        shl     ax, 1
+        xchg    ax, bp                  ; BP = AH * 2, AX as it was
+        mov     ah, 0
+        call    [cs:rs_calls-4+bp]
+        jmp     .x
+.no:    mov     ah, 1
+.x:     pop     bp
+        pop     si
+        pop     ds
+        iret
+
+rs_calls:
+        dw      rs_count, rs_send, rs_recv, rs_cmd, rs_status
+
+; the overflow: AH = 2 when the call went well otherwise
+rs_ovf: test    byte [si+R_FLAG], F_OVF
+        jz      .x
+        or      ah, ah
+        jnz     .x
+        mov     ah, 2
+.x:     ret
+
+rs_count:
+        mov     cx, [si+R_CNT]
+        jmp     rs_ovf
+
+rs_status:
+        in      al, 32h
+        mov     ch, al
+        in      al, 33h
+        mov     cl, al
+        jmp     rs_ovf
+
+; ------------------------------------------------------------------ AH = 00h, 01h
+rs_init:
+        push    ax
+        push    bx
+        push    dx
+        cli
+        call    rs_mask
+        ; counter 2: 16 or 64 times the speed
+        cmp     al, 08h
+        jb      .al
+        mov     al, 04h
+.al:    push    cx
+        mov     cl, al
+        in      al, 42h                 ; bit 5: the 8MHz clock
+        test    al, 20h
+        mov     si, 2048                ; 75 baud * 16 from 2.4576MHz
+        jz      .clk
+        mov     si, 1664                ; from 1.9968MHz
+.clk:   shr     si, cl
+        and     ch, 03h
+        cmp     ch, 03h
+        jne     .cnt
+        shr     si, 1                   ; * 64
+        shr     si, 1
+.cnt:   pop     cx
+        mov     al, 0B6h
+        out     77h, al
+        mov     ax, si
+        out     75h, al
+        mov     al, ah
+        out     75h, al
+        ; the 8251: to the mode instruction from wherever it was
+        xor     al, al
+        out     32h, al
+        out     32h, al
+        out     32h, al
+        mov     al, 40h
+        out     32h, al
+        mov     al, ch
+        out     32h, al
+        mov     al, cl
+        out     32h, al
+        in      al, 30h
+        ; the control block
+        xor     si, si
+        mov     ds, si
+        mov     [RS_CH0], di
+        mov     [RS_CH0+2], es
+        and     byte [RS_S_FLAG], 0EFh
+        push    es
+        pop     ds
+        mov     word [di+R_INT], 0
+        mov     [di+R_CMD], cl
+        or      bh, bh
+        jnz     .st
+        mov     bh, 02h
+.st:    mov     [di+R_STIME], bh
+        or      bl, bl
+        jnz     .rt
+        mov     bl, 1Eh
+.rt:    mov     [di+R_RTIME], bl
+        lea     si, [di+R_DATA]
+        mov     [di+R_HEADP], si
+        mov     [di+R_PUTP], si
+        mov     [di+R_GETP], si
+        and     dl, 0FEh
+        add     si, dx
+        mov     [di+R_TAILP], si
+        mov     word [di+R_CNT], 0
+        shr     dx, 1                   ; in words
+        shr     dx, 1
+        shr     dx, 1                   ; a quarter
+        mov     [di+R_XOFF], dx
+        mov     ax, dx
+        shl     ax, 1
+        add     ax, dx
+        mov     [di+R_XON], ax
+        pop     dx
+        pop     bx
+        pop     ax
+        shl     ah, 1
+        shl     ah, 1
+        shl     ah, 1
+        shl     ah, 1                   ; 01h: F_XON
+        test    cl, 40h
+        jnz     .fl
+        or      ah, F_INIT
+.fl:    mov     [di+R_FLAG], ah
+        mov     ah, cl
+        call    rs_irq
+        mov     ah, 0
+        sti
+        ret
+
+; the receive interrupt as the command AH has it: on with RXE, off with IR or no RXE
+rs_irq: and     ah, 44h
+        cmp     ah, 04h
+        jne     rs_mask
+        push    ax
+        mov     al, 01h                 ; RXRE
+        out     37h, al
+        in      al, 02h
+        and     al, 0EFh
+        out     02h, al
+        pop     ax
+        ret
+rs_mask:
+        push    ax
+        mov     al, 00h
+        out     37h, al
+        in      al, 02h
+        or      al, 10h
+        out     02h, al
+        pop     ax
+        ret
+
+; ------------------------------------------------------------------ AH = 05h
+rs_cmd: push    ax
+        cli
+        mov     al, cl
+        out     32h, al
+        mov     [si+R_CMD], cl
+        test    cl, 40h
+        jz      .on
+        and     byte [si+R_FLAG], ~F_INIT & 0FFh
+.on:    mov     ah, cl
+        call    rs_irq
+        sti
+        pop     ax
+        jmp     rs_ovf
+
+; ------------------------------------------------------------------ AH = 03h
+rs_send:
+        push    bx
+        push    dx
+        mov     dl, [si+R_STIME]
+        call    rs_time
+.wait:  cli                             ; the interrupt may send XOFF
+        push    ax
+        in      al, 32h
+        test    al, 01h
+        pop     ax
+        jnz     .go
+        sti
+        call    rs_tick
+        jnz     .wait
+        mov     ah, 3
+        jmp     .x
+.go:    out     30h, al
+        sti
+.x:     pop     dx
+        pop     bx
+        jmp     rs_ovf
+
+; ------------------------------------------------------------------ AH = 04h
+rs_recv:
+        cmp     word [si+R_CNT], 0
+        jne     .got
+        push    bx
+        push    dx
+        mov     dl, [si+R_RTIME]
+        call    rs_time
+.wait:  cmp     word [si+R_CNT], 0
+        jne     .ok
+        call    rs_tick
+        jnz     .wait
+        mov     ah, 3
+.ok:    pop     dx
+        pop     bx
+        or      ah, ah
+        jnz     rs_ovf
+.got:   cli
+        push    bx
+        mov     bx, [si+R_GETP]
+        mov     cx, [bx]                ; the character first, then its status
+        xchg    ch, cl
+        inc     bx
+        inc     bx
+        cmp     bx, [si+R_TAILP]
+        jb      .in
+        mov     bx, [si+R_HEADP]
+.in:    mov     [si+R_GETP], bx
+        dec     word [si+R_CNT]
+        call    rs_ovf
+        and     byte [si+R_FLAG], ~(F_FULL | F_OVF) & 0FFh
+        test    byte [si+R_FLAG], F_XOFF
+        jz      .x
+        mov     bx, [si+R_CNT]
+        cmp     bx, [si+R_XOFF]
+        ja      .x
+        mov     bl, 11h                 ; XON
+        call    rs_x
+        jc      .x
+        and     byte [si+R_FLAG], ~F_XOFF & 0FFh
+.x:     pop     bx
+        sti
+        ret
+
+; send XON or XOFF (BL) from the block at DS:SI; carry: it did not go
+rs_x:   push    ax
+        push    cx
+        test    byte [si+R_CMD], 01h    ; TXEN
+        jz      .no
+        xor     cx, cx
+.w:     in      al, 32h
+        test    al, 01h
+        jnz     .go
+        loop    .w
+.no:    stc
+        jmp     .x
+.go:    mov     al, bl
+        out     30h, al
+        clc
+.x:     pop     cx
+        pop     ax
+        ret
+
+; DL * 500ms to wait: 28 frames each, counted in DX by the vertical sync; BL is the
+; sync's last state. rs_tick: Z when the time is up.
+rs_time:
+        push    ax
+        mov     al, 28
+        mul     dl
+        mov     dx, ax
+        in      al, 60h
+        and     al, 20h
+        mov     bl, al
+        pop     ax
+        ret
+rs_tick:
+        push    ax
+        in      al, 60h
+        and     al, 20h
+        cmp     al, bl
+        mov     bl, al
+        je      .same
+        or      al, al
+        jz      .same
+        dec     dx
+        jmp     .x
+.same:  or      dx, dx
+.x:     pop     ax
+        ret
+
+; ------------------------------------------------------------------ INT 0Ch: received
+int0c:  push    ax
+        push    bx
+        push    cx
+        push    si
+        push    ds
+        cld
+        xor     si, si
+        mov     ds, si
+        mov     bh, [RS_S_FLAG]
+        mov     bl, [RS_D_FLAG]
+        lds     si, [RS_CH0]
+        in      al, 33h                 ; CS and CD to bits 1 and 0
+        mov     cl, 5
+        shr     al, cl
+        and     al, 03h
+        mov     ah, al
+        in      al, 32h
+        and     al, 0FCh
+        or      ah, al
+        in      al, 30h
+        test    byte [si+R_FLAG], F_INIT
+        jz      .eoi
+        test    ah, 38h                 ; an error: reset it
+        jz      .ok
+        push    ax
+        mov     al, [si+R_CMD]
+        or      al, 10h
+        out     32h, al
+        pop     ax
+.ok:    or      byte [si+R_INT], 80h
+        test    byte [si+R_FLAG], F_FULL
+        jz      .room
+        or      byte [si+R_FLAG], F_OVF
+        jmp     .eoi
+.room:  test    bh, 80h                 ; SI / SO
+        jz      .del
+        cmp     al, 0Eh
+        je      .so
+        cmp     al, 0Fh
+        je      .si
+        cmp     al, 20h
+        jb      .del
+        and     al, 7Fh
+        test    bh, 10h
+        jz      .del
+        or      al, 80h
+.del:   test    bl, 01h
+        jz      .put
+        mov     bh, al
+        and     bh, 7Fh
+        cmp     bh, 7Fh
+        jne     .put
+        push    ds
+        mov     bx, TVRAM
+        mov     ds, bx
+        test    byte [MSW3], 80h
+        pop     ds
+        jz      .put
+        xor     al, al
+.put:   mov     bx, [si+R_PUTP]
+        mov     [bx], ax
+        inc     bx
+        inc     bx
+        cmp     bx, [si+R_TAILP]
+        jb      .in
+        mov     bx, [si+R_HEADP]
+.in:    mov     [si+R_PUTP], bx
+        inc     word [si+R_CNT]
+        cmp     bx, [si+R_GETP]
+        jne     .flow
+        or      byte [si+R_FLAG], F_FULL
+.flow:  mov     al, [si+R_FLAG]
+        and     al, F_XON | F_XOFF
+        cmp     al, F_XON
+        jne     .eoi
+        mov     bx, [si+R_CNT]
+        cmp     bx, [si+R_XON]
+        jb      .eoi
+        mov     bl, 13h                 ; XOFF
+        call    rs_x
+        jc      .eoi
+        or      byte [si+R_FLAG], F_XOFF
+.eoi:   mov     al, 20h
+        out     00h, al
+        pop     ds
+        pop     si
+        pop     cx
+        pop     bx
+        pop     ax
+        iret
+.so:    mov     al, 10h
+        jmp     .shift
+.si:    mov     al, 00h
+.shift: xor     bx, bx
+        mov     ds, bx
+        and     byte [RS_S_FLAG], 0EFh
+        or      [RS_S_FLAG], al
+        jmp     .eoi
 
 ; ================================================================== key tables
 ; FD80:0E00h: 8 tables of 60h bytes (the shift states: normal, SHIFT, CAPS,

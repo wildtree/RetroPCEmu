@@ -5,10 +5,12 @@
 //!          `clkN` input signal's rising edges, e.g. for cascades)
 //!          audio = n or [n, ...]   counter(s) whose output is rendered as sound (square
 //!          wave) instead of scheduled events; audio_rate (48000); volume
+//!          rate = n or [n, ...]    counter(s) that clock a UART: `hzN` has the frequency
+//!          instead of an event at every edge of `outN`
 //! inputs:  gate0..gate2 (default 1), clk0..clk2 (edge-clocked counters),
 //!          sound0..sound2 (default 1: 0 disconnects that counter from the speaker,
 //!          e.g. the PCG-8100's per-channel key-on bits)
-//! outputs: out0..out2
+//! outputs: out0..out2; hz0..hz2 (`rate` counters: Hz, 0 while stopped)
 
 use emu_core::audio::StreamId;
 use emu_core::state::StateField;
@@ -57,6 +59,7 @@ pub struct I8253 {
     id: DevId,
     c: Vec<Counter>,
     audio: Vec<usize>,
+    rate: Vec<(usize, SigId)>,
     stream: Option<StreamId>,
     audio_rate: f64,
     phase: [f64; 3],
@@ -91,18 +94,23 @@ impl I8253 {
             let gate = bc.input_listen(&format!("gate{}", i), 1, i as u32);
             c.push(Counter { clock, _clk_sig: clk_sig, gate, out_sig: bc.output(&format!("out{}", i)), out: true, ..Default::default() });
         }
-        let audio: Vec<usize> = match bc.table.get("audio") {
-            Some(toml::Value::Integer(n)) => vec![*n as usize],
-            Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_integer()).map(|n| n as usize).collect(),
-            _ => vec![],
+        let list = |key: &str| -> Result<Vec<usize>, String> {
+            let v: Vec<usize> = match bc.table.get(key) {
+                Some(toml::Value::Integer(n)) => vec![*n as usize],
+                Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_integer()).map(|n| n as usize).collect(),
+                _ => vec![],
+            };
+            if v.iter().any(|&n| n > 2) {
+                return Err(format!("i8253 '{}': {} counter out of range", bc.name, key));
+            }
+            Ok(v)
         };
-        if audio.iter().any(|&n| n > 2) {
-            return Err(format!("i8253 '{}': audio counter out of range", bc.name));
-        }
+        let audio = list("audio")?;
+        let rate = list("rate")?.into_iter().map(|n| (n, bc.output(&format!("hz{}", n)))).collect();
         let audio_rate = bc.float("audio_rate", 48000.0);
         let stream = if audio.is_empty() { None } else { Some(bc.add_stream(Freq::from_hz(audio_rate))) };
         let sound_en = [0, 1, 2].map(|i| bc.input_listen(&format!("sound{}", i), 1, 20 + i as u32));
-        Ok(I8253 { id: bc.id, c, audio, stream, audio_rate, phase: [0.0; 3], sound_en })
+        Ok(I8253 { id: bc.id, c, audio, rate, stream, audio_rate, phase: [0.0; 3], sound_en })
     }
 
     fn freq(&self, i: usize, ctx: &Ctx) -> Freq {
@@ -146,6 +154,9 @@ impl I8253 {
 
     /// Schedule the next output transition of a clock-domain counter.
     fn schedule(&mut self, i: usize, ctx: &mut Ctx) {
+        if self.rate.iter().any(|r| r.0 == i) {
+            return self.update_rate(i, ctx);
+        }
         let c = &self.c[i];
         if !c.running || c.clock.is_none() || self.audio.contains(&i) {
             ctx.cancel(self.id, i as u32);
@@ -180,6 +191,13 @@ impl I8253 {
         // round up so that, when the event fires, `elapsed` really has reached `next`
         let at = (c.start + f.cycles_to_time_ceil(next)).max(ctx.now() + 1);
         ctx.schedule(self.id, i as u32, at);
+    }
+
+    fn update_rate(&self, i: usize, ctx: &mut Ctx) {
+        let Some(&(_, sig)) = self.rate.iter().find(|r| r.0 == i) else { return };
+        let c = &self.c[i];
+        let on = c.running && matches!(c.mode, 2 | 3);
+        ctx.set_signal(sig, if on { (self.freq(i, ctx).hz() / n_of(c) as f64).round() as u32 } else { 0 });
     }
 
     fn start(&mut self, i: usize, ctx: &mut Ctx) {
@@ -276,6 +294,7 @@ impl Device for I8253 {
             c.read_hi = false;
             self.set_out(i, true, ctx);
             ctx.cancel(self.id, i as u32);
+            self.update_rate(i, ctx);
         }
     }
     fn io_regs(&self) -> u32 {
@@ -337,6 +356,7 @@ impl Device for I8253 {
             let out = c.mode != 0;
             self.set_out(i, out, ctx);
             ctx.cancel(self.id, i as u32);
+            self.update_rate(i, ctx);
             return;
         }
         let i = reg as usize;
@@ -395,6 +415,7 @@ impl Device for I8253 {
             self.c[i].running = false;
             self.set_out(i, true, ctx);
             ctx.cancel(self.id, i as u32);
+            self.update_rate(i, ctx);
         }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {

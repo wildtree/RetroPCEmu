@@ -2,16 +2,17 @@
 #
 # V30 at 10MHz (or 8MHz, a switch), 640KB of RAM at 00000h-9FFFFh, the BIOS and
 # N88-BASIC(86) ROM at E8000h-FFFFFh, and its I/O:
-#   00h/02h   8259A master (IR0 timer, IR1 keyboard, IR2 CRTV, IR3 INT0, IR5 INT1,
-#             IR6 INT2, IR7 the slave)
+#   00h/02h   8259A master (IR0 timer, IR1 keyboard, IR2 CRTV, IR3 INT0, IR4
+#             RS-232C, IR5 INT1, IR6 INT2, IR7 the slave)
 #   08h/0Ah   8259A slave (IR10 INT41: 640KB FDD, IR11 INT42: 1MB FDD, IR12 INT5,
 #             IR13 INT6)
 #   01h-1Fh   8237A DMA (odd ports), 21h/23h/25h/27h its bank registers (ch 1, 2,
 #             3, 0)
 #   20h       uPD1990A calendar clock (bits 2-0 command, 3 STB, 4 CLK, 5 DATA IN;
 #             its data comes back on 33h bit 0)
+#   30h/32h   RS-232C (8251)
 #   31h-37h   8255 system port (A: DIP switch 2, B: calendar / status, C: bit 3 =
-#             1 buzzer off)
+#             1 buzzer off, bits 2-0 the RS-232C's interrupts)
 #   40h-46h   8255 printer port (B: system information)
 #   41h/43h   keyboard (8251)
 #   60h/62h   text GDC, 64h CRTV interrupt reset, 68h / 6Ah mode flip-flops
@@ -40,7 +41,7 @@
 # its picture are tested with small programs of our own
 # (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh; interrupt INT6
 # by default, a switch) is the host mouse once a click on the screen captures
-# it. Not emulated: the RS-232C, the printer, the hard disk.
+# it. Not emulated: the printer, the hard disk.
 
 include = ["parts/pc9801vm2_hw.toml"]
 

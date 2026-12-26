@@ -3,6 +3,7 @@
 
 use emu_core::audio::StreamId;
 use emu_core::memory::RegionId;
+use emu_core::serial::{Parity, SerialFormat};
 use emu_core::{key_code, BuildCtx, Ctx, DevId, Device, Freq, KeyCode, SigId, StateIo, Time, SEC};
 
 // ---------------------------------------------------------------- priority_intc
@@ -513,54 +514,144 @@ impl Device for Beeper {
 /// Intel 8251 USART (asynchronous use).
 ///
 /// regs:    0 = data, 1 = mode/command (w) / status (r)
-/// inputs:  rxd (a new byte each time the value changes; low 8 bits = data), dsr (default 1)
+/// inputs:  rxd (a new byte each time the value changes; low 8 bits = data), rxd2 (another
+///          source of them, cut to the data bits set), dsr, cts (default 1), rate (bits
+///          per second when the mode divides the clock by 16; 0, the default: what is
+///          written is sent at once)
 /// outputs: rxrdy, txrdy, txd (changes once per transmitted byte; low 8 bits = data),
-///          rxen (receiver enabled)
+///          txempty (nothing waits or goes out), rxen (receiver enabled), rts, dtr, brk, baud (the speed the mode makes of
+///          `rate`), format (`emu_core::serial::SerialFormat::pack`)
 pub struct I8251 {
+    id: DevId,
     expect_mode: bool,
+    mode: u8,
     command: u8,
     rx_data: u8,
     rx_ready: bool,
     overrun: bool,
     tx_seq: u32,
+    /// the character waiting for its turn, and the one going out
+    tx_buf: Option<u8>,
+    tx_shift: Option<u8>,
     rxrdy: SigId,
     txrdy: SigId,
+    txempty: SigId,
     txd: SigId,
     rxen: SigId,
+    rts: SigId,
+    dtr: SigId,
+    brk: SigId,
+    baud: SigId,
+    format: SigId,
     dsr: SigId,
+    cts: SigId,
+    rate: SigId,
 }
+
+const IN_RXD: u32 = 0;
+const IN_RXD2: u32 = 1;
+const EV_SENT: u32 = 0;
 
 impl I8251 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         let s = I8251 {
+            id: bc.id,
             expect_mode: true,
+            mode: 0,
             command: 0,
             rx_data: 0,
             rx_ready: false,
             overrun: false,
             tx_seq: 0,
+            tx_buf: None,
+            tx_shift: None,
             rxrdy: bc.output("rxrdy"),
             txrdy: bc.output("txrdy"),
+            txempty: bc.output("txempty"),
             txd: bc.output("txd"),
             rxen: bc.output("rxen"),
+            rts: bc.output("rts"),
+            dtr: bc.output("dtr"),
+            brk: bc.output("brk"),
+            baud: bc.output("baud"),
+            format: bc.output("format"),
             dsr: bc.input("dsr", 1),
+            cts: bc.input_listen("cts", 1, 2),
+            rate: bc.input_listen("rate", 0, 2),
         };
-        bc.input_listen("rxd", 0, 0);
+        bc.input_listen("rxd", 0, IN_RXD);
+        bc.input_listen("rxd2", 0, IN_RXD2);
         Ok(s)
     }
+
+    /// What the mode byte says: bits 1-0 the clock's divisor (1, 16, 64), 3-2 the data
+    /// bits, 4 parity, 5 even, 7-6 the stop bits.
+    fn line_format(&self, ctx: &Ctx) -> SerialFormat {
+        let rate = ctx.signal(self.rate);
+        SerialFormat {
+            baud: match self.mode & 3 {
+                2 => rate,
+                3 => rate / 4,
+                _ => rate.saturating_mul(16),
+            },
+            data_bits: 5 + (self.mode >> 2 & 3),
+            parity: match self.mode >> 4 & 3 {
+                1 => Parity::Odd,
+                3 => Parity::Even,
+                _ => Parity::None,
+            },
+            stop_half_bits: match self.mode >> 6 {
+                2 => 3,
+                3 => 4,
+                _ => 2,
+            },
+        }
+    }
+
     fn update(&self, ctx: &mut Ctx) {
+        let bit = |b: u8| (self.command & b != 0) as u32;
         ctx.set_signal(self.rxrdy, (self.rx_ready && self.command & 0x04 != 0) as u32);
-        ctx.set_signal(self.txrdy, (self.command & 0x01 != 0) as u32);
-        ctx.set_signal(self.rxen, (self.command & 0x04 != 0) as u32);
+        let can_send = self.command & 0x01 != 0 && ctx.signal(self.cts) != 0;
+        ctx.set_signal(self.txrdy, (can_send && self.tx_buf.is_none()) as u32);
+        ctx.set_signal(self.txempty, (self.tx_buf.is_none() && self.tx_shift.is_none()) as u32);
+        ctx.set_signal(self.rxen, bit(0x04));
+        ctx.set_signal(self.rts, bit(0x20));
+        ctx.set_signal(self.dtr, bit(0x02));
+        ctx.set_signal(self.brk, bit(0x08));
+        if !self.expect_mode {
+            let f = self.line_format(ctx);
+            ctx.set_signal(self.baud, f.baud);
+            ctx.set_signal(self.format, f.pack());
+        }
+    }
+
+    fn put_out(&mut self, v: u8, ctx: &mut Ctx) {
+        self.tx_seq = self.tx_seq.wrapping_add(1);
+        ctx.set_signal(self.txd, (self.tx_seq << 8) | v as u32);
+    }
+
+    /// Start on the waiting character, when nothing is in its way.
+    fn send(&mut self, ctx: &mut Ctx) {
+        if self.tx_shift.is_some() || self.command & 0x01 == 0 || ctx.signal(self.cts) == 0 {
+            return;
+        }
+        if let Some(v) = self.tx_buf.take() {
+            let f = self.line_format(ctx);
+            self.tx_shift = Some(v & (0xFFu16 >> (8 - f.data_bits)) as u8);
+            ctx.schedule_in(self.id, EV_SENT, f.char_time().max(1));
+        }
     }
 }
 
 impl Device for I8251 {
     fn reset(&mut self, ctx: &mut Ctx) {
         self.expect_mode = true;
+        self.mode = 0;
         self.command = 0;
         self.rx_ready = false;
         self.overrun = false;
+        self.tx_buf = None;
+        self.tx_shift = None;
         self.update(ctx);
     }
     fn io_regs(&self) -> u32 {
@@ -572,7 +663,8 @@ impl Device for I8251 {
             self.update(ctx);
             self.rx_data
         } else {
-            0x01 | 0x04
+            (if self.tx_buf.is_none() { 0x01 } else { 0 })
+                | if self.tx_buf.is_none() && self.tx_shift.is_none() { 0x04 } else { 0 }
                 | if self.rx_ready { 0x02 } else { 0 }
                 | if self.overrun { 0x10 } else { 0 }
                 | if ctx.signal(self.dsr) != 0 { 0x80 } else { 0 }
@@ -580,24 +672,33 @@ impl Device for I8251 {
     }
     fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
         if reg == 0 {
-            self.tx_seq = self.tx_seq.wrapping_add(1);
-            ctx.set_signal(self.txd, (self.tx_seq << 8) | v as u32);
+            if ctx.signal(self.rate) == 0 {
+                return self.put_out(v, ctx);
+            }
+            self.tx_buf = Some(v);
         } else if self.expect_mode {
             self.expect_mode = false;
+            self.mode = v;
+        } else if v & 0x40 != 0 {
+            self.expect_mode = true;
+            self.command = 0;
+            self.tx_buf = None;
+            self.tx_shift = None;
+            ctx.cancel(self.id, EV_SENT);
         } else {
-            if v & 0x40 != 0 {
-                self.expect_mode = true;
-                self.command = 0;
-            } else {
-                self.command = v;
-                if v & 0x10 != 0 {
-                    self.overrun = false;
-                }
+            self.command = v;
+            if v & 0x10 != 0 {
+                self.overrun = false;
             }
-            self.update(ctx);
         }
+        self.send(ctx);
+        self.update(ctx);
     }
-    fn on_signal(&mut self, _input: u32, value: u32, ctx: &mut Ctx) {
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input > IN_RXD2 {
+            self.send(ctx);
+            return self.update(ctx);
+        }
         if self.command & 0x04 == 0 {
             return; // receiver disabled: the byte is lost
         }
@@ -605,8 +706,21 @@ impl Device for I8251 {
             self.overrun = true;
         }
         self.rx_data = value as u8;
+        if input == IN_RXD2 {
+            self.rx_data &= (0xFFu16 >> (3 - (self.mode >> 2 & 3))) as u8;
+        }
         self.rx_ready = true;
         self.update(ctx);
+    }
+    fn on_event(&mut self, _tag: u32, ctx: &mut Ctx) {
+        if let Some(v) = self.tx_shift.take() {
+            self.put_out(v, ctx);
+        }
+        self.send(ctx);
+        self.update(ctx);
+    }
+    fn debug_state(&self) -> String {
+        format!("mode={:02X} command={:02X} rx={:?} tx={:?}/{:?}", self.mode, self.command, self.rx_ready.then_some(self.rx_data), self.tx_buf, self.tx_shift)
     }
 
     fn state(&mut self, s: &mut StateIo) {
@@ -616,6 +730,9 @@ impl Device for I8251 {
         s.f(&mut self.rx_ready);
         s.f(&mut self.overrun);
         s.f(&mut self.tx_seq);
+        s.f(&mut self.mode);
+        s.f(&mut self.tx_buf);
+        s.f(&mut self.tx_shift);
     }
 }
 

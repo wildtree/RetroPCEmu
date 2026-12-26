@@ -10,6 +10,7 @@
 //! * [`machine`] – the scheduler loop and host API
 //! * [`debug`]   – breakpoints, stepping and the CPU-agnostic debugger view
 //! * [`battery`] – memory a battery keeps while the machine is off
+//! * [`serial`]  – the machine's serial ports, as the host plugs into them
 //! * [`state`]   – machine state snapshots (save and restore)
 
 pub mod audio;
@@ -26,6 +27,7 @@ pub mod media;
 pub mod memory;
 pub mod registry;
 pub mod sched;
+pub mod serial;
 pub mod signal;
 pub mod state;
 pub mod time;

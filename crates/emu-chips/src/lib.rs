@@ -47,6 +47,7 @@ pub mod mc68901;
 pub mod hd63450;
 pub mod z8530;
 pub mod msm6258;
+pub mod serial;
 
 use emu_core::Registry;
 
@@ -100,6 +101,7 @@ pub fn register(reg: &mut Registry) {
     reg.add("bitplane", "Planar or packed bitmap layer", |bc| Ok(Box::new(video::Bitplane::new(bc)?)));
     reg.add("char_display", "Character-cell text layer (VRAM + attributes + font)", |bc| Ok(Box::new(video::CharDisplay::new(bc)?)));
     reg.add("upd3301_text", "uPD3301 text layer (rows with attribute pairs via DMA)", |bc| Ok(Box::new(video::Upd3301Text::new(bc)?)));
+    reg.add("serial_port", "Serial port (RS-232C): the host's plug behind a UART", |bc| Ok(Box::new(serial::SerialPort::new(bc)?)));
     reg.add("serial_tape", "Cassette deck read through a UART (.cmt/.t88)", |bc| Ok(Box::new(tape::SerialTape::new(bc)?)));
     reg.add("t77_tape", "Cassette deck for XM7 .t77 images (Fujitsu FM-7 series)", |bc| Ok(Box::new(t77::T77Tape::new(bc)?)));
     reg.add("pulse_tape", "Pulse-width cassette deck (Sharp MZ .mzf/.mzt)", |bc| Ok(Box::new(tape::PulseTape::new(bc)?)));

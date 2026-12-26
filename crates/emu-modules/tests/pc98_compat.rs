@@ -3,7 +3,7 @@
 //! DOS33-1.fdi, DOS5WORK.fdi) run when they are in the folder $PC98_DISKS names; they
 //! are skipped otherwise.
 
-use emu_modules::emu_core::{self, key_code, FileSystem, Machine, StdFs, MS, SEC};
+use emu_modules::emu_core::{self, key_code, serial::SerialIn, FileSystem, Machine, StdFs, MS, SEC};
 use std::path::PathBuf;
 
 /// The stock files from the source tree, the ROMs from the built-in set only.
@@ -135,6 +135,177 @@ fn the_start_up_beep_goes_pi_po() {
     assert_eq!(counts.first(), Some(&1229), "2kHz first: {:?}", counts);
     assert_eq!(counts.last(), Some(&2458), "then 1kHz: {:?}", counts);
     assert_eq!(m.signal_value("sys_pc").unwrap() & 8, 8, "off at the end");
+}
+
+/// The compatible machine with a boot sector that makes the INT 19h calls the test asks
+/// for: registers at 2F002h (AX, BX, CX, DX), the receive buffer at 30000h.
+fn rs_machine(sw: &[(&str, u32)]) -> Machine {
+    let src = "
+        cpu 8086
+        org 0
+        cli
+        mov ax, 2F00h
+        mov ds, ax
+        mov ss, ax
+        mov sp, 0F00h
+        sti
+        mov byte [0], 0
+    l:  cmp byte [0], 1
+        jne l
+        mov ax, [2]
+        mov bx, [4]
+        mov cx, [6]
+        mov dx, [8]
+        mov si, 3000h
+        mov es, si
+        xor di, di
+        int 19h
+        mov [2], ax
+        mov [4], bx
+        mov [6], cx
+        mov [8], dx
+        mov byte [0], 2
+        jmp l
+    ";
+    let mut m = machine();
+    for &(n, v) in sw {
+        m.set_switch(n, v).unwrap();
+    }
+    m.reset();
+    m.insert_media("fdd0", fdi_2hd(&emu_asm::assemble(src).unwrap().bytes), "t.fdi").unwrap();
+    m.serial_connect(0, true, SerialIn::READY);
+    m.run_for(2 * SEC);
+    m
+}
+
+/// One INT 19h call: (AX, CX) after it and how many ms it took.
+fn rs_call(m: &mut Machine, ax: u16, bx: u16, cx: u16, dx: u16) -> (u16, u16, u64) {
+    for (i, v) in [ax, bx, cx, dx].into_iter().enumerate() {
+        m.mem_write("main", 0x2F002 + i as u32 * 2, v as u8);
+        m.mem_write("main", 0x2F003 + i as u32 * 2, (v >> 8) as u8);
+    }
+    let t = m.now();
+    m.mem_write("main", 0x2F000, 1);
+    while rd(m, 0x2F000) == 1 {
+        m.run_for(MS / 4);
+        assert!(m.now() - t < 30 * SEC, "INT 19h AX={:04X} does not return", ax);
+    }
+    assert_eq!((word(m, 0x2F004), word(m, 0x2F008)), (bx, dx), "BX and DX are kept");
+    (word(m, 0x2F002), word(m, 0x2F006), (m.now() - t) / MS)
+}
+
+/// INT 19h: send, receive, the status and the buffer's control block, as in chapter
+/// 11 of NEC's BIOS data book.
+#[test]
+fn int19_sends_and_receives() {
+    let mut m = rs_machine(&[]);
+    for ah in 2..=6 {
+        assert_eq!(rs_call(&mut m, ah << 8, 0, 0, 0).0, 0x0100, "AH={:02X}: not initialized", ah);
+    }
+    assert_eq!(rs_call(&mut m, 0x0900, 0, 0x1234, 0), (0, 0x1234, 0), "no such command");
+    assert_eq!(rs_call(&mut m, 0x0007, 0, 0x4E37, 0x40).0, 0x0007);
+    let block = |m: &Machine| (0..0x14).map(|i| rd(m, 0x30000 + i)).collect::<Vec<u8>>();
+    assert_eq!(block(&m), [0, 0, 0x80, 0x37, 2, 0x1E, 8, 0, 0x18, 0, 0x14, 0, 0x54, 0, 0, 0, 0x14, 0, 0x14, 0]);
+    assert_eq!((word(&m, 0x556), word(&m, 0x558)), (0, 0x3000));
+    assert_eq!(m.serial_ports()[0].format.to_string(), "9600 8N1");
+
+    for c in b"Hello" {
+        assert_eq!(rs_call(&mut m, 0x0300 | *c as u16, 0, 0, 0).0, *c as u16);
+    }
+    m.run_for(5 * MS);
+    assert_eq!(m.serial_take(0), b"Hello");
+
+    m.serial_receive(0, b"xyz");
+    m.run_for(10 * MS);
+    assert_eq!(rs_call(&mut m, 0x0200, 0, 0, 0).1, 3);
+    assert_eq!((rd(&m, 0x30000), rd(&m, 0x30014), rd(&m, 0x30015)), (0x80, b'x', 0x84), "a character, then its status");
+    for c in b"xyz" {
+        assert_eq!(rs_call(&mut m, 0x0400, 0, 0, 0).1, (*c as u16) << 8 | 0x84);
+    }
+    // the 8251 (DSR, TxEMPTY, TxRDY) and port 33h (CI off, CS and CD on)
+    let (ax, cx, _) = rs_call(&mut m, 0x0600, 0, 0, 0);
+    assert_eq!((ax >> 8, cx), (0, 0x8588));
+
+    // the receiver off, then the line closed
+    rs_call(&mut m, 0x0500, 0, 0x0033, 0);
+    assert_eq!(m.signal_value("sys_pc").unwrap() & 1, 0);
+    rs_call(&mut m, 0x0500, 0, 0x0040, 0);
+    assert_eq!(rs_call(&mut m, 0x0200, 0, 0, 0).0, 0x0100);
+}
+
+#[test]
+fn int19_overflow_and_timeouts() {
+    let mut m = rs_machine(&[]);
+    rs_call(&mut m, 0x0007, 0x0102, 0x4E37, 0x20);
+    let (ax, _, ms) = rs_call(&mut m, 0x0400, 0, 0, 0);
+    assert_eq!(ax, 0x0300);
+    assert!((950..=1050).contains(&ms), "2 * 500ms: {}", ms);
+    m.serial_receive(0, b"0123456789ABCDEFGH"); // 16 fit
+    m.run_for(30 * MS);
+    assert_eq!(rs_call(&mut m, 0x0200, 0, 0, 0), (0x0200, 16, 0));
+    assert_eq!(rs_call(&mut m, 0x0400, 0, 0, 0).0, 0x0200, "the first one read says so and ends it");
+    for c in b"123456789ABCDEF" {
+        let (ax, cx, _) = rs_call(&mut m, 0x0400, 0, 0, 0);
+        assert_eq!((ax, cx >> 8), (0, *c as u16));
+    }
+    m.serial_receive(0, b"I");
+    let (ax, cx, _) = rs_call(&mut m, 0x0400, 0, 0, 0);
+    assert_eq!((ax, cx >> 8), (0, b'I' as u16), "it goes on");
+}
+
+/// AH = 01h: XOFF at 3/4 of the buffer, XON at 1/4; so a sender that heeds them loses
+/// nothing however slowly the program reads.
+#[test]
+fn int19_x_flow_control() {
+    let mut m = rs_machine(&[]);
+    rs_call(&mut m, 0x0107, 0, 0x4E37, 0x40);
+    m.serial_xon_xoff(0, true);
+    let text: Vec<u8> = (0..200u8).map(|i| 0x20 + i % 90).collect();
+    let mut sent = 0;
+    let mut got = vec![];
+    while got.len() < text.len() {
+        let n = m.serial_room(0).min(text.len() - sent);
+        m.serial_receive(0, &text[sent..sent + n]);
+        sent += n;
+        m.run_for(3 * MS);
+        let (ax, cx, _) = rs_call(&mut m, 0x0400, 0, 0, 0);
+        assert_eq!(ax, 0);
+        got.push((cx >> 8) as u8);
+    }
+    assert_eq!(got, text);
+}
+
+#[test]
+fn int19_speeds_on_both_clocks() {
+    for clock10 in [0, 1] {
+        let mut m = rs_machine(&[("clock10", clock10)]);
+        for (al, baud) in [(0, 75), (1, 150), (2, 300), (3, 600), (4, 1200), (5, 2400), (6, 4800), (7, 9600), (8, 1200)] {
+            rs_call(&mut m, al, 0, 0x4E37, 0x40);
+            assert_eq!(m.serial_ports()[0].format.to_string(), format!("{} 8N1", baud), "AL={}, clock10={}", al, clock10);
+        }
+        rs_call(&mut m, 5, 0, 0xFB37, 0x40);
+        assert_eq!(m.serial_ports()[0].format.to_string(), "2400 7E2", "x64");
+    }
+}
+
+/// SI / SO on receipt (055Bh bit 7) and DEL as NUL (05C1h bit 0, memory switch 3).
+#[test]
+fn int19_shifts_and_del() {
+    let mut m = rs_machine(&[]);
+    rs_call(&mut m, 0x0007, 0, 0x4A37, 0x40); // 7 bits
+    m.mem_write("main", 0x55B, 0x80);
+    m.serial_receive(0, b"A\x0E1\x0D\x0F1");
+    m.run_for(10 * MS);
+    let got: Vec<u8> = (0..rs_call(&mut m, 0x0200, 0, 0, 0).1).map(|_| (rs_call(&mut m, 0x0400, 0, 0, 0).1 >> 8) as u8).collect();
+    assert_eq!(got, [b'A', 0xB1, 0x0D, b'1']);
+    assert_eq!(rd(&m, 0x55B), 0x80);
+    m.mem_write("main", 0x5C1, 0x01);
+    m.serial_receive(0, b"\x7F");
+    assert_eq!(rs_call(&mut m, 0x0400, 0, 0, 0).1 >> 8, 0x7F, "memory switch 3 bit 7 = 0");
+    m.io_write("io", 0x68, 0x0D).unwrap(); // the memory switches may be written
+    m.mem_write("main", 0xA3FEA, 0x80);
+    m.serial_receive(0, b"\x7F");
+    assert_eq!(rs_call(&mut m, 0x0400, 0, 0, 0).1 >> 8, 0x00, "memory switch 3 bit 7 = 1");
 }
 
 /// Software that finds no LIO driver copies INT A0h-AFh from the table at

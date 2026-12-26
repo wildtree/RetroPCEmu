@@ -6,7 +6,7 @@
 //! palettes, GDC drawing, the CG ports, the PC-9801-26K (and its absence), the I/O
 //! bank memory (EMS) and a floppy sector read by DMA.
 
-use emu_modules::emu_core::{self, key_code, Machine, MemFs, MS};
+use emu_modules::emu_core::{self, key_code, serial::SerialIn, Machine, MemFs, MS};
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "../ROM/PC-9801VM2";
@@ -820,4 +820,99 @@ fn system_ports() {
     assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(8));
     out(&mut m, 0x37, 0x06);
     assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(0));
+}
+
+// ---------------------------------------------------------------- RS-232C
+
+/// The 8251 at 30h / 32h with `count` in timer 2, ×16, 8N1, both directions on.
+fn uart_on(m: &mut Machine, count: u16) {
+    out(m, 0x77, 0xB6);
+    out(m, 0x75, count as u8);
+    out(m, 0x75, (count >> 8) as u8);
+    for v in [0, 0, 0, 0x40, 0x4E, 0x37] {
+        out(m, 0x32, v);
+    }
+}
+
+#[test]
+fn rs232c_speeds_follow_the_system_clock() {
+    // 2.4576MHz (10MHz) divides into 19200; 1.9968MHz (8MHz) only into 9600
+    for (clock10, count, baud) in [(1, 8, 19200), (1, 16, 9600), (1, 128, 1200), (0, 13, 9600), (0, 104, 1200), (0, 6, 20800)] {
+        let mut m = idle(&[("clock10", clock10)]);
+        uart_on(&mut m, count);
+        m.run_for(MS);
+        assert_eq!(m.serial_ports()[0].format.to_string(), format!("{} 8N1", baud), "clock10 = {}, count {}", clock10, count);
+    }
+}
+
+#[test]
+fn rs232c_sends_and_receives_at_its_speed() {
+    let mut m = idle(&[]);
+    m.serial_connect(0, true, SerialIn::READY);
+    uart_on(&mut m, 128); // 1200 baud: 8.33ms a character
+    assert_eq!(inp(&mut m, 0x32) & 0x05, 0x05, "TxRDY and TxEMPTY");
+    out(&mut m, 0x30, b'A');
+    out(&mut m, 0x30, b'B');
+    assert_eq!(inp(&mut m, 0x32) & 0x05, 0, "both places taken");
+    m.run_for(10 * MS);
+    assert_eq!(m.serial_take(0), b"A");
+    m.run_for(8 * MS);
+    assert_eq!(m.serial_take(0), b"B");
+    assert_eq!(inp(&mut m, 0x32) & 0x05, 0x05);
+    m.serial_receive(0, b"xy");
+    m.run_for(5 * MS);
+    assert_eq!(inp(&mut m, 0x32) & 0x02, 0, "still coming in");
+    m.run_for(5 * MS);
+    assert_eq!((inp(&mut m, 0x32) & 0x3A, inp(&mut m, 0x30)), (0x02, b'x'));
+    m.run_for(10 * MS);
+    assert_eq!((inp(&mut m, 0x32) & 0x3A, inp(&mut m, 0x30)), (0x02, b'y'));
+}
+
+#[test]
+fn rs232c_modem_lines() {
+    let mut m = idle(&[]);
+    assert_eq!(inp(&mut m, 0x33) & 0xE0, 0xE0, "nothing plugged in: CI, CS, CD off");
+    assert_eq!(inp(&mut m, 0x32) & 0x80, 0, "DSR off");
+    m.serial_connect(0, true, SerialIn::READY);
+    m.run_for(MS);
+    assert_eq!(inp(&mut m, 0x33) & 0xE0, 0x80, "0 = on");
+    assert_eq!(inp(&mut m, 0x32) & 0x80, 0x80, "1 = on");
+    m.serial_connect(0, true, SerialIn { cts: false, dsr: true, cd: false });
+    m.run_for(MS);
+    assert_eq!(inp(&mut m, 0x33) & 0xE0, 0xE0);
+}
+
+/// IR4 (INT 0Ch) with each of 35h's three enables.
+#[test]
+fn rs232c_interrupts() {
+    let mut a = start();
+    a.vector(0x0C, 0x100);
+    a.out(0x00, 0x11).out(0x02, 0x08).out(0x02, 0x80).out(0x02, 0x1D).out(0x02, 0xEF);
+    a.raw(&[0xFB, 0xF4, 0xEB, 0xFD]);
+    // count, keep the character, EOI
+    a.at(0x100).raw(&[0x50]).inc(0x600).raw(&[0xE4, 0x30, 0xA2, 0x02, 0x06]).out(0x00, 0x20).raw(&[0x58, 0xCF]);
+    let mut m = machine(&a.b, &[]);
+    m.serial_connect(0, true, SerialIn::READY);
+    m.run_for(MS);
+    out(&mut m, 0x37, 0x92);
+    uart_on(&mut m, 16);
+    m.serial_receive(0, b"?");
+    m.run_for(3 * MS);
+    assert_eq!(word(&m, 0x600), 0, "not allowed");
+    inp(&mut m, 0x30);
+    out(&mut m, 0x37, 0x01); // RXRE
+    m.serial_receive(0, b"UV");
+    m.run_for(5 * MS);
+    assert_eq!((word(&m, 0x600), rd(&m, 0x602)), (2, b'V'));
+    out(&mut m, 0x37, 0x00);
+    out(&mut m, 0x37, 0x05); // TXRE: the transmitter is ready at once
+    m.run_for(MS);
+    assert_eq!(word(&m, 0x600), 3);
+    out(&mut m, 0x37, 0x04);
+    out(&mut m, 0x30, b'1');
+    out(&mut m, 0x37, 0x03); // TXEE: only when the character has gone
+    m.run_for(MS / 2);
+    assert_eq!(word(&m, 0x600), 3);
+    m.run_for(2 * MS);
+    assert_eq!(word(&m, 0x600), 4);
 }

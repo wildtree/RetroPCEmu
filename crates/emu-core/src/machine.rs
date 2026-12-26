@@ -9,9 +9,13 @@ use crate::io::IoId;
 use crate::media::{MediaCmd, MediaInfo, MediaStatus};
 use crate::memory::SpaceId;
 use crate::signal::{SigId, SigKind};
+use crate::serial::{SerialIn, SerialPlug};
 use crate::state::{StateHeader, StateIo, MAGIC, VERSION};
 use crate::time::Time;
 use std::collections::{BTreeMap, HashMap};
+
+/// Characters kept for a serial port before the frontend has to hold on to the rest.
+const SERIAL_QUEUE: usize = 1024;
 
 pub struct Machine {
     pub w: World,
@@ -360,6 +364,61 @@ impl Machine {
         }
         ctx.flush_pending();
         done
+    }
+
+    /// The machine's serial ports. The frontend plugs into them by their place here.
+    pub fn serial_ports(&self) -> &[SerialPlug] {
+        &self.w.serial
+    }
+
+    /// Something is plugged into serial port `i`, or taken out of it (what was on its
+    /// way is gone). `lines`: what the other side drives.
+    pub fn serial_connect(&mut self, i: usize, on: bool, lines: SerialIn) {
+        let Some(p) = self.w.serial.get_mut(i) else { return };
+        if (p.connected, p.lines_in) == (on, lines) {
+            return;
+        }
+        if p.connected != on {
+            p.rx.clear();
+            p.tx.clear();
+        }
+        p.connected = on;
+        p.lines_in = lines;
+        self.serial_event(i);
+    }
+
+    /// Serial port `i` obeys the machine's XOFF and XON itself, or passes them on.
+    pub fn serial_xon_xoff(&mut self, i: usize, on: bool) {
+        let Some(p) = self.w.serial.get_mut(i) else { return };
+        if std::mem::replace(&mut p.xon_xoff, on) != on {
+            self.serial_event(i);
+        }
+    }
+
+    /// How many more characters serial port `i` takes for now.
+    pub fn serial_room(&self, i: usize) -> usize {
+        self.w.serial.get(i).filter(|p| p.connected).map_or(0, |p| SERIAL_QUEUE.saturating_sub(p.rx.len()))
+    }
+
+    /// Characters arrive at serial port `i`: the machine gets them at its own speed.
+    pub fn serial_receive(&mut self, i: usize, data: &[u8]) {
+        let Some(p) = self.w.serial.get_mut(i) else { return };
+        if p.connected && !data.is_empty() {
+            p.rx.extend(data);
+            self.serial_event(i);
+        }
+    }
+
+    /// What the machine sent on serial port `i` since the last call.
+    pub fn serial_take(&mut self, i: usize) -> Vec<u8> {
+        self.w.serial.get_mut(i).map(|p| std::mem::take(&mut p.tx)).unwrap_or_default()
+    }
+
+    fn serial_event(&mut self, i: usize) {
+        let dev = self.w.serial[i].dev as usize;
+        let mut ctx = Ctx::new(&mut self.w, &self.devs[..]);
+        self.devs[dev].borrow_mut().serial_event(&mut ctx);
+        ctx.flush_pending();
     }
 
     /// Ways the definition offers to drive the keyboard with a gamepad.
@@ -939,6 +998,10 @@ impl Machine {
         self.state_body(&mut s);
         if let Some(e) = s.error() {
             return Err(e.to_string());
+        }
+        // what is plugged in here has not changed: the machine sees it as it is now
+        for i in 0..self.w.serial.len() {
+            self.serial_event(i);
         }
         // the host's side of the mixer starts afresh: emulated time has jumped
         let now = self.w.now;

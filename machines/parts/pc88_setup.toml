@@ -14,7 +14,7 @@
 # Defaults as shipped, but for 20 lines (the FH's). Use it with
 #   include = ["parts/pc88_setup.toml"]
 # Not here, as what they do to the hardware is not known: the expansion slot type and
-# CMD SING. The serial port is not emulated: its settings are only read back.
+# CMD SING. The speed is the serial port's; BASIC reads the rest of that page.
 
 [[switch_group]]
 name = "setup"

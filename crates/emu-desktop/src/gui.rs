@@ -6,7 +6,9 @@
 
 use crate::audio::{self, AudioBuf};
 use crate::filebrowser::{BrowserLabels, BrowserResult, FileBrowser};
+use crate::serial::{Link, State as LinkState, Target};
 use crate::settings::Settings;
+use emu_modules::emu_core::serial::SerialIn;
 use emu_modules::emu_core::{key_code, KeyCode, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use glutin::config::{ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
@@ -14,6 +16,7 @@ use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
 use std::collections::{HashMap, VecDeque};
+use std::io::ErrorKind;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -157,6 +160,12 @@ enum Action {
     Gamepad(PadMode),
     RescanPads,
     TapeTurbo(bool),
+    /// where this serial port of the machine leads now (None: unplugged)
+    Serial(usize, Option<Target>),
+    /// a COM port's CTS, DSR and CD reach the machine, or not
+    SerialLines(bool),
+    /// a TCP connection stops at the machine's XOFF, or not
+    SerialXon(bool),
     UiScale(f32),
     SoftKeyboard(bool),
     /// a new tape (MediaCmd::Record), blank disk (NewBlank) or hard disk
@@ -344,6 +353,8 @@ enum Panel {
     Speed,
     Gamepad,
     KeyInput,
+    /// where a serial port leads
+    Serial(usize),
     /// what the machine's battery keeps, and clearing it
     Battery,
     Display,
@@ -368,7 +379,7 @@ impl Panel {
             Panel::Machines | Panel::BootKeys => Some(Panel::System),
             Panel::Slot(_) => Some(Panel::Media),
             Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
-            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Battery => Some(Panel::Settings),
+            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Serial(_) | Panel::Battery => Some(Panel::Settings),
             _ => None,
         }
     }
@@ -458,6 +469,10 @@ pub struct Gui {
     soft_kbd: emu_ui::SoftKeyboard,
     /// keys of the host's keyboard the machine has down
     host_keys: Vec<KeyCode>,
+    /// what each serial port of the machine leads to
+    links: Vec<Option<Link>>,
+    /// the addresses being typed on the serial port's page: to call, to listen on
+    serial_edit: [String; 2],
     generic_kbd: emu_modules::emu_core::config::KeyboardLayout,
     shift: bool,
     alt: bool,
@@ -645,7 +660,10 @@ impl Gui {
         let rate = out.as_ref().map(|o| o.rate).unwrap_or(48000.0);
         let scale = scale.or_else(|| settings.scale.as_deref().and_then(Scale::parse)).unwrap_or(Scale::Smooth);
         let machine_path = clean_path(machine_path);
+        let serial_edit = [settings.serial_connect.clone().unwrap_or_default(), settings.serial_listen.clone().unwrap_or_else(|| "127.0.0.1:2323".into())];
         let mut g = Gui {
+            links: vec![],
+            serial_edit,
             m,
             machine_path,
             gl: None,
@@ -677,6 +695,7 @@ impl Gui {
                 "speed" => Some(Panel::Speed),
                 "gamepad" => Some(Panel::Gamepad),
                 "keys" => Some(Panel::KeyInput),
+                "serial" => Some(Panel::Serial(0)),
                 "battery" => Some(Panel::Battery),
                 "display" => Some(Panel::Display),
                 "help" => Some(Panel::Help),
@@ -749,6 +768,7 @@ impl Gui {
             g.insert(slot, p);
         }
         g.attach_kept(&initial_media);
+        g.plug_serial();
         g
     }
 
@@ -1166,9 +1186,80 @@ impl Gui {
                 let name = self.m.info.name.clone();
                 self.notify(name);
                 self.attach_kept(&[]);
+                self.plug_serial();
             }
             Err(e) => self.notify(load_error_text(&path, &e)),
         }
+    }
+
+    /// Connect a machine's serial ports as its settings say.
+    fn plug_serial(&mut self) {
+        // (the old links first: a port may be the same one)
+        self.links.clear();
+        let saved = self.settings.machine(&self.machine_path).serial.clone();
+        self.links = self.m.serial_ports().iter().map(|p| saved.get(&p.name).and_then(|s| Target::parse(s)).map(Link::new)).collect();
+        for l in self.links.iter().flatten() {
+            match &l.target {
+                Target::Connect(a) => self.serial_edit[0] = a.clone(),
+                Target::Listen(a) => self.serial_edit[1] = a.clone(),
+                Target::Com(_) => {}
+            }
+        }
+    }
+
+    /// This machine's `serial_lines` and `serial_xon`.
+    fn serial_options(&self) -> (bool, bool) {
+        self.settings.machines.get(self.machine_path.to_string_lossy().as_ref()).map_or((false, false), |s| (s.serial_lines, s.serial_xon))
+    }
+
+    /// What came in at the serial ports goes to the machine.
+    fn serial_in(&mut self) {
+        if self.links.is_empty() {
+            return;
+        }
+        let (lines, xon) = self.serial_options();
+        for (i, l) in self.links.iter_mut().enumerate() {
+            let Some(l) = l else {
+                self.m.serial_connect(i, false, Default::default());
+                continue;
+            };
+            let with = if lines { l.lines() } else { SerialIn::READY };
+            self.m.serial_connect(i, l.state() == LinkState::Open, with);
+            self.m.serial_xon_xoff(i, xon && !l.target.is_com());
+            let data = l.receive(self.m.serial_room(i));
+            self.m.serial_receive(i, &data);
+        }
+    }
+
+    /// What the machine sent, and how it set its ports up, goes out.
+    fn serial_out(&mut self) {
+        for (i, l) in self.links.iter_mut().enumerate() {
+            let Some(l) = l else { continue };
+            l.send(self.m.serial_take(i));
+            let p = &self.m.serial_ports()[i];
+            l.setup(p.format, p.lines_out);
+        }
+    }
+
+    /// Where serial port `i` leads and whether it is there, for the menu.
+    fn serial_text(&self, i: usize) -> String {
+        let Some(l) = self.links.get(i).and_then(|l| l.as_ref()) else { return t("接続なし", "not connected").into() };
+        let to = l.target.shown();
+        let how = match l.state() {
+            LinkState::Opening => t("接続中…", "connecting…").to_string(),
+            LinkState::Waiting => t("相手を待っています", "waiting for a caller").to_string(),
+            LinkState::Open => match l.refused() {
+                Some(f) => format!("{} {}", f, t("には対応していないポートです", "is not possible on this port")),
+                None => t("接続済み", "connected").to_string(),
+            },
+            LinkState::Failed(ErrorKind::NotFound, _) if l.target.is_com() => t("見つかりません", "not found").to_string(),
+            LinkState::Failed(ErrorKind::PermissionDenied, _) if l.target.is_com() => t("ほかのソフトが使っています", "in use by another program").to_string(),
+            LinkState::Failed(ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset, _) => t("切断されました。接続し直しています…", "cut off; calling again…").to_string(),
+            LinkState::Failed(ErrorKind::AddrInUse, _) => t("このポート番号は使用中です", "this port number is in use").to_string(),
+            LinkState::Failed(ErrorKind::ConnectionRefused | ErrorKind::TimedOut, _) => t("相手が応答しません", "no answer").to_string(),
+            LinkState::Failed(_, e) => e,
+        };
+        format!("{} ({})", to, how)
     }
 
     /// Give a machine just built what its battery kept (`<data>/<machine>/battery.dat`).
@@ -1527,6 +1618,33 @@ impl Gui {
                     self.send_soft_pad();
                 }
             }
+            Action::Serial(i, to) => {
+                let Some(name) = self.m.serial_ports().get(i).map(|p| p.name.clone()) else { return };
+                match &to {
+                    Some(Target::Connect(a)) => self.settings.serial_connect = Some(a.clone()),
+                    Some(Target::Listen(a)) => self.settings.serial_listen = Some(a.clone()),
+                    _ => {}
+                }
+                let path = self.machine_path.clone();
+                let s = &mut self.settings.machine(&path).serial;
+                match &to {
+                    Some(t) => s.insert(name, t.to_string()),
+                    None => s.remove(&name),
+                };
+                self.settings.save();
+                self.links[i] = None; // let go of the old one first
+                self.links[i] = to.map(Link::new);
+            }
+            Action::SerialLines(on) => {
+                let path = self.machine_path.clone();
+                self.settings.machine(&path).serial_lines = on;
+                self.settings.save();
+            }
+            Action::SerialXon(on) => {
+                let path = self.machine_path.clone();
+                self.settings.machine(&path).serial_xon = on;
+                self.settings.save();
+            }
             Action::TapeTurbo(on) => {
                 self.settings.tape_turbo = Some(on);
                 self.settings.save();
@@ -1646,6 +1764,7 @@ impl Gui {
         let turbo = self.settings.tape_turbo.unwrap_or(true)
             && self.m.media_slots().iter().any(|s| self.m.media_status(&s.name).and_then(|st| st.tape).is_some_and(|t| t.moving));
         let speed = if turbo { Speed::Max } else { self.speed };
+        self.serial_in();
         match speed {
             Speed::X1 => self.m.run_for(ps),
             Speed::X2 => self.m.run_for(ps * 2),
@@ -1658,6 +1777,7 @@ impl Gui {
                 self.last = Instant::now();
             }
         }
+        self.serial_out();
         let samples = self.m.take_audio();
         // EMU_AUDIO_DUMP=<file>: append what the machine produced (f32 stereo) and a
         // per-step log line to <file>.log, to diagnose sound problems without listening
@@ -2408,6 +2528,12 @@ impl Gui {
                 if pick_icon(ui, "📼", tt, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
                     acts.push(Action::TapeTurbo(!tt));
                 }
+                for (i, p) in self.m.serial_ports().iter().enumerate() {
+                    let to = self.links.get(i).and_then(|l| l.as_ref()).map_or(t("接続なし", "not connected").to_string(), |l| l.target.shown());
+                    if sub(ui, "🔌", &format!("{}: {}", ja_or(&p.label_ja, &p.label), to)).clicked() {
+                        *nav = Some(Some(Panel::Serial(i)));
+                    }
+                }
                 if sub(ui, "🎮", t("ゲームパッド", "Gamepad")).clicked() {
                     *nav = Some(Some(Panel::Gamepad));
                 }
@@ -2415,6 +2541,65 @@ impl Gui {
                     let now = if self.char_input { t("文字", "characters") } else { t("位置", "positions") };
                     if sub(ui, "⌨", &format!("{}: {}", t("キー入力", "Keyboard input"), now)).clicked() {
                         *nav = Some(Some(Panel::KeyInput));
+                    }
+                }
+            }
+            Panel::Serial(i) => {
+                let Some(p) = self.m.serial_ports().get(*i) else { return };
+                title(ui, ja_or(&p.label_ja, &p.label));
+                let now = self.links.get(*i).and_then(|l| l.as_ref()).map(|l| l.target.clone());
+                ui.label(self.serial_text(*i));
+                if now.is_some() {
+                    ui.small(format!("{}: {}", t("ソフトが設定した速度と形式", "Set by the software"), p.format));
+                }
+                ui.separator();
+                if pick(ui, now.is_none(), t("つながない", "Not connected")).clicked() {
+                    acts.push(Action::Serial(*i, None));
+                }
+                if crate::serial::HAS_COM {
+                    let mut ports = crate::serial::com_ports();
+                    // the one chosen stays listed while its adapter is out
+                    if let Some(Target::Com(c)) = &now {
+                        if !ports.contains(c) {
+                            ports.push(c.clone());
+                        }
+                    }
+                    if ports.is_empty() {
+                        ui.small(t("(この PC に COM ポートはありません)", "(this computer has no COM port)"));
+                    }
+                    for c in ports {
+                        let to = Target::Com(c.clone());
+                        if pick(ui, now.as_ref() == Some(&to), &c).clicked() {
+                            acts.push(Action::Serial(*i, Some(to)));
+                        }
+                    }
+                }
+                let (calls, listens) = (matches!(now, Some(Target::Connect(_))), matches!(now, Some(Target::Listen(_))));
+                for (k, on, label, hint) in [
+                    (0, calls, t("TCP で接続する", "Connect by TCP"), "host:port"),
+                    (1, listens, t("TCP で待ち受ける", "Listen on TCP"), "address:port"),
+                ] {
+                    let to = if k == 0 { Target::connect(&self.serial_edit[0]) } else { Target::listen(&self.serial_edit[1]) };
+                    if ui.add_enabled_ui(to.is_some(), |ui| pick(ui, on, label)).inner.clicked() {
+                        acts.push(Action::Serial(*i, to.clone()));
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.serial_edit[k]).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).hint_text(hint));
+                    if r.lost_focus() && to.is_some() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        acts.push(Action::Serial(*i, to));
+                    }
+                }
+                ui.small(t("待ち受けは 127.0.0.1 ならこの PC の中だけ、0.0.0.0 ならほかの PC からも接続できます", "Listening on 127.0.0.1 is for this computer alone; on 0.0.0.0 others can call too"));
+                let (on, xon) = self.serial_options();
+                if calls || listens {
+                    ui.separator();
+                    if pick_icon(ui, "↔", xon, t("XOFF / XON で受信を止める", "Stop at the machine's XOFF")).on_hover_text(t("画面への表示が追いつかずに文字が欠けるときに選びます (13h と 11h は相手に届かなくなります)", "For text that arrives faster than the machine shows it (13h and 11h no longer reach the other side)")).clicked() {
+                        acts.push(Action::SerialXon(!xon));
+                    }
+                }
+                if now.is_some_and(|n| n.is_com()) {
+                    ui.separator();
+                    if pick_icon(ui, "↔", on, t("相手の制御線 (CTS / DSR / CD) に従う", "Obey the other side's CTS / DSR / CD")).on_hover_text(t("外すと、いつも送受信できるものとして扱います (3 線だけのケーブル向き)", "Off: they count as on all the time, for cables without them")).clicked() {
+                        acts.push(Action::SerialLines(!on));
                     }
                 }
             }
@@ -3069,6 +3254,62 @@ mod panel_tests {
         frame(&mut g, &ctx, vec![tab(false)]);
         frame(&mut g, &ctx, vec![]);
         assert!(ctx.wants_keyboard_input() && g.kbd_menu);
+    }
+
+    /// The serial port's page: a TCP port to listen on, a caller, bytes both ways, kept
+    /// for the next start, and unplugged again.
+    #[test]
+    fn a_serial_port_is_plugged_in_from_its_page() {
+        let _alone = SETTINGS_FILE.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut g) = gui() else { return };
+        let ctx = egui::Context::default();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        g.machine_path = clean_path(g.machine_path.canonicalize().unwrap());
+        frame(&mut g, &ctx, vec![]);
+        g.panel = Some(Panel::Serial(0));
+        g.serial_edit[1] = "nowhere".into();
+        frame(&mut g, &ctx, vec![]);
+        tap(&mut g, &ctx, "Listen on TCP");
+        assert!(g.actions.is_empty() && g.links[0].is_none(), "not an address");
+        g.serial_edit[1] = port.to_string();
+        tap(&mut g, &ctx, "Listen on TCP");
+        run_actions(&mut g);
+        let to = format!("listen:127.0.0.1:{}", port);
+        assert_eq!(g.settings.machine(&g.machine_path.clone()).serial.get("rs232c"), Some(&to));
+        // the UART on RS-232C, 9600 baud 8N1
+        for (p, v) in [(0x6F, 7), (0x30, 0x20), (0x21, 0), (0x21, 0), (0x21, 0), (0x21, 0x40), (0x21, 0x4E), (0x21, 0x37)] {
+            g.m.io_write("main_io", p, v).unwrap();
+        }
+        let mut c = None;
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut got = None;
+        while got.is_none() {
+            assert!(Instant::now() < end, "nothing came in: {}", g.serial_text(0));
+            c = c.or_else(|| {
+                use std::io::Write;
+                let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+                c.write_all(b"K").ok()?;
+                Some(c)
+            });
+            std::thread::sleep(Duration::from_millis(5));
+            g.serial_in();
+            g.m.run_for(5 * emu_modules::emu_core::MS);
+            g.serial_out();
+            if g.m.io_read("main_io", 0x21).unwrap() & 2 != 0 {
+                got = g.m.io_read("main_io", 0x20);
+            }
+        }
+        assert_eq!(got, Some(b'K'));
+        let out = frame(&mut g, &ctx, vec![]);
+        assert!(find(&out, "connected").is_some() && find(&out, "9600 8N1").is_some());
+        // the next start finds it plugged in, and no other machine does
+        let path = g.machine_path.clone();
+        g.load_machine(path.clone());
+        assert_eq!(g.links[0].as_ref().map(|l| l.target.to_string()), Some(to));
+        g.panel = Some(Panel::Serial(0));
+        tap(&mut g, &ctx, "Not connected");
+        run_actions(&mut g);
+        assert!(g.links[0].is_none() && g.settings.machine(&path).serial.is_empty());
     }
 
     /// Reset with a key held: chosen on a page behind the reset's row.

@@ -123,6 +123,10 @@ pub trait Device {
         false
     }
 
+    /// The host did something at this device's serial plug (`World::serial`): plugged in
+    /// or out, changed a line, or handed over characters.
+    fn serial_event(&mut self, _ctx: &mut Ctx) {}
+
     /// Removable media (disk drives, tape decks...): one name per slot.
     fn media_slots(&self) -> Vec<String> {
         vec![]
@@ -256,6 +260,8 @@ pub struct World {
     pub joysticks: u32,
     /// Some device takes the host mouse (`mouse_event`).
     pub mouse: bool,
+    /// The machine's serial ports (a `serial_port` device adds its own).
+    pub serial: Vec<crate::serial::SerialPlug>,
     /// Host pads whose joystick port reads SELECT and START itself; on the
     /// others they press keys instead (`host::PAD_SELECT_KEY`, `PAD_START_KEY`).
     pub pad_select_start: Vec<u32>,

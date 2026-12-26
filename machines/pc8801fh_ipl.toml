@@ -182,6 +182,7 @@ name = "port71"   # extended ROM select (active low)
 reset = 0xFF
 [[latch]]
 name = "port6F"   # RS-232C baud rate (FH onwards), bits 3-0
+reset = 7
 [[latch]]
 name = "portE2"   # expansion RAM: bit 0 reads from it, bit 4 writes to it
 [[latch]]
@@ -471,7 +472,7 @@ write = "port35"
 space = "main_io"
 port = 0x40
 write = "port40"
-read = "0xC0 | (vrtc << 5) | (rtc_dout << 4) | (monitor24k ? 0 : 2)"
+read = "0xC0 | (vrtc << 5) | (rtc_dout << 4) | ((port30[5] && rs_cd) << 2) | (monitor24k ? 0 : 2)"
 
 [[io]]
 space = "main_io"
@@ -517,7 +518,7 @@ port = 0x6F
 write = "port6F"
 value = "data & 0x0F"
 read = "port6F"
-comment = "RS-232C baud rate (FH onwards); nothing is attached to the serial port"
+comment = "RS-232C baud rate (FH onwards)"
 
 [[io]]
 space = "main_io"
@@ -600,7 +601,15 @@ io = { space = "main_io", base = 0x00, dir = "r" }
 name = "usart"
 type = "i8251"
 io = { space = "main_io", base = 0x20 }
-outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd" }
+# port 30h bits 5-4: 0x = the cassette, 1x = RS-232C, whose speed is for a mode with the clock / 16
+inputs = { rxd2 = "rs_rxd", dsr = "rs_dsr", cts = "!port30[5] || rs_cts", rate = "port30[5] ? 75 << port6F : 0" }
+outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd", rts = "usart_rts", dtr = "usart_dtr", brk = "usart_brk", baud = "usart_baud", format = "usart_format" }
+
+[[device]]
+name = "rs232c"         # the host plugs into it (Machine::serial_ports)
+type = "serial_port"
+inputs = { txd = "usart_txd", rate = "usart_baud", format = "usart_format", select = "port30[5]", hold = "usart_rxrdy", rts = "usart_rts", dtr = "usart_dtr", brk = "usart_brk" }
+outputs = { rxd = "rs_rxd", cts = "rs_cts", dsr = "rs_dsr", cd = "rs_cd" }
 
 [[device]]
 name = "kanji1rom"

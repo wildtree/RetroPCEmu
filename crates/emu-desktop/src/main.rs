@@ -21,6 +21,7 @@ mod paths;
 mod png;
 #[cfg(windows)]
 mod rawmouse;
+mod serial;
 mod settings;
 
 use emu_modules::emu_core::{self, key_code, Machine, MS, SEC, US};

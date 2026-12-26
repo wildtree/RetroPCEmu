@@ -385,8 +385,9 @@ layers = [                      # 奥から手前へ
 | `mc68000` | MC68000 CPU (24 ビットアドレス。アドレスエラー、バスエラー (`bus_error`: マップの無いアドレス)、トレース、STOP、RESET 命令) | `space`, `reset_base` (リセットベクタを読むアドレス), `bus_error`, `int_ack` (レベル → ベクタを返す部品。他のレベルはオートベクタ); in: `irq1`〜`irq7` (7 は立ち上がりで受け付ける); out: `reset` |
 | `m6809` | MC6809 CPU (I/O 空間は無く、周辺はメモリマップに置く) | `space`, 調査用 `trace`/`trace_len`; in: `irq`, `firq` (レベル), `nmi` (立ち上がりで受け付ける。プログラムが S を設定するまでは無視), `halt` (0 でない間、命令の切れ目で止まる) |
 | `i8255` | PPI (モード 0) | in/out: `pa`, `pb`, `pc`; `sync`, `idle` (入力に設定されている間の出力の値。既定 0xFF、0 ならプルダウン) |
-| `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2` |
-| `i8251` | USART | in: `rxd`, `dsr`; out: `rxrdy`, `txrdy`, `txd`, `rxen` (受信許可) |
+| `i8253` | インターバルタイマ | `clocks`, `audio` (カウンタ番号またはその配列), `rate` (同じく。UART のクロックにするカウンタで、`outN` の変化の代わりに周波数を `hzN` に出す); in: `gate0-2`, `clk0-2`, `sound0-2` (スピーカーへの接続); out: `out0-2`, `hz0-2` |
+| `i8251` | USART (調歩同期) | in: `rxd`, `rxd2` (2 つめの受信元), `dsr`, `cts`, `rate` (16 分周のときのビット/秒。0 = 書いたらすぐ送る。既定); out: `rxrdy`, `txrdy`, `txempty`, `txd`, `rxen` (受信許可), `rts`, `dtr`, `brk`, `baud` (実際の速度), `format` (データ長など) |
+| `serial_port` | シリアルポートの端子。ホストが COM ポートや TCP をつなぐ (`Machine::serial_ports`)。届いた文字は `rate` の速さで 1 つずつ UART に渡す | `label`, `label_ja`; in: `txd`, `rate`, `format`, `select` (UART がこのポートを使っている。既定 1), `hold` (UART が前の文字を持っている間は 200ms まで待つ), `rts`, `dtr`, `brk`; out: `rxd`, `cts`, `dsr`, `cd` (何もつないでいなければ `cts` と `dsr` は 1、`cd` は 0), `plugged` (何かつないである) |
 | `serial_tape` | UART で読むテープ (.cmt/.t88) | `leader_s`, `frame_bits`; in: `motor`, `select`, `baud`, `txd`, `hold` (UART が受け取れない間は待つ), `fast` (高速読み込み); out: `rxd`, `carrier` |
 | `pulse_tape` | パルス幅方式テープ (MZ .mzf/.mzt)。録音も可。`remote` をつなぐと MZ の M-ON: 立ち上がりごとにモーターのフリップフロップが入り切りし (電源投入時は切)、入っている間だけテープが動く | `short_us`, `long_us`; in: `motor`, `wdata`, `remote`; out: `rdata`, `sense` (PLAY / RECORD が押されている), `motor_on` (押されていてモーターも入っている。MZ の PC4) |
 | `i8257` | DMAC (レジスタ) | query: `ch2.addr` など |

@@ -20,6 +20,13 @@ pub struct MachineSettings {
     pub recent: BTreeMap<String, Vec<String>>,
     /// hard disk slot -> the image attached at every start ("Keep attached")
     pub attached: BTreeMap<String, String>,
+    /// serial port (its device's name) -> where it leads: "COM3", "tcp:host:port",
+    /// "listen:address:port"
+    pub serial: BTreeMap<String, String>,
+    /// a COM port's CTS, DSR and CD reach the machine (else they count as on)
+    pub serial_lines: bool,
+    /// a TCP connection stops at the machine's XOFF until its XON
+    pub serial_xon: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -39,6 +46,9 @@ pub struct Settings {
     pub ui_scale: Option<f32>,
     /// Show the on-screen keyboard (for touch screens)
     pub soft_keyboard: Option<bool>,
+    /// The addresses last typed for a serial port: to call, to listen on
+    pub serial_connect: Option<String>,
+    pub serial_listen: Option<String>,
     /// No sound (the status bar's 🔊 / 🔇)
     pub muted: Option<bool>,
     /// Where the GUI writes its messages: a file (relative: inside the settings
@@ -67,10 +77,15 @@ impl Settings {
         for (k, v) in old {
             let e = s.machines.entry(strip(&k)).or_default();
             // (named one by one: a setting added later cannot be left behind here)
-            let MachineSettings { switches, gamepad, recent, attached } = v;
+            let MachineSettings { switches, gamepad, recent, attached, serial, serial_lines, serial_xon } = v;
             e.gamepad = e.gamepad.take().or(gamepad);
             for (sw, val) in switches {
                 e.switches.entry(sw).or_insert(val);
+            }
+            e.serial_lines |= serial_lines;
+            e.serial_xon |= serial_xon;
+            for (port, to) in serial {
+                e.serial.entry(port).or_insert(to);
             }
             for (slot, file) in attached {
                 e.attached.entry(slot).or_insert(file);

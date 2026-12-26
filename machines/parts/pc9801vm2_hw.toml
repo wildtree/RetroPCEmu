@@ -210,7 +210,7 @@ type = "i8259"
 io = [{ space = "io", base = 0x00, reg = 0, count = 1 },
       { space = "io", base = 0x02, reg = 1, count = 1 }]
 slaves = { "7" = "pic2" }
-inputs = { ir0 = "timer_out0", ir1 = "kb_int", ir2 = "crtv", ir3 = "int0", ir5 = "int1", ir6 = "int2", ir7 = "pic2_int" }
+inputs = { ir0 = "timer_out0", ir1 = "kb_int", ir2 = "crtv", ir3 = "int0", ir4 = "rs_int", ir5 = "int1", ir6 = "int2", ir7 = "pic2_int" }
 outputs = { int = "pic_int" }
 
 [[device]]
@@ -333,6 +333,7 @@ choices = [{ label = "Kept at reset", label_ja = "保持する", value = 0 }, { 
 
 # Port B (33h): bits 7-5 the RS-232C CI / CS / CD (1 = off), bit 3 a 24kHz
 # (400-line) monitor, bits 2-1 no parity errors, bit 0 the calendar's data.
+# Port C (35h): bits 2-0 the RS-232C's TxRDY, TxEMPTY and RxRDY interrupts allowed.
 # MS-DOS picks 8-line text rows for a 200-line monitor when bit 3 is 0.
 [[device]]
 name = "sysport"
@@ -340,7 +341,7 @@ type = "i8255"
 sync = "none"
 io = [{ space = "io", base = 0x31, reg = 0, count = 1 }, { space = "io", base = 0x33, reg = 1, count = 1 },
       { space = "io", base = 0x35, reg = 2, count = 1 }, { space = "io", base = 0x37, reg = 3, count = 1 }]
-inputs = { pa = "dipsw2", pb = "0xE8 | cal_dout" }
+inputs = { pa = "dipsw2", pb = "0x88 | (rs_plugged && rs_cts ? 0 : 0x40) | (rs_plugged && rs_cd ? 0 : 0x20) | cal_dout" }
 outputs = { pc = "sys_pc" }
 
 # Port B (42h): bits 7-6 the system type (10), bit 5 the 8MHz system clock (the
@@ -376,13 +377,36 @@ name = "timer"
 type = "i8253"
 clocks = ["timer", "timer", "timer"]
 audio = 1
+rate = 2
 volume = 0.4
 io = [{ space = "io", base = 0x71, reg = 0, count = 1 }, { space = "io", base = 0x73, reg = 1, count = 1 },
       { space = "io", base = 0x75, reg = 2, count = 1 }, { space = "io", base = 0x77, reg = 3, count = 1 },
       # the beep counter and the control word again at 3FDBh / 3FDFh
       { space = "io", base = 0x3FDB, reg = 1, count = 1 }, { space = "io", base = 0x3FDF, reg = 3, count = 1 }]
 inputs = { sound1 = "!sys_pc[3]" }
-outputs = { out0 = "timer_out0" }
+outputs = { out0 = "timer_out0", hz2 = "timer_hz2" }
+
+# RS-232C: 30h data, 32h mode / command / status. Counter 2 is the 8251's clock: 16
+# times the speed in the usual mode, so 19200 baud comes out exact of 2.4576MHz (a count
+# of 8) and not of 1.9968MHz (9600: 13). CTS only shows on 33h, and does not hold the
+# transmitter. (NEC's PC-9800 technical data book; UNDOCUMENTED 9801/9821 Vol. 2:
+# https://www.webtech.co.jp/company/doc/undocumented_mem/io_rs.txt, io_tcu.txt)
+[[device]]
+name = "uart"
+type = "i8251"
+io = [{ space = "io", base = 0x30, reg = 0, count = 1 }, { space = "io", base = 0x32, reg = 1, count = 1 }]
+inputs = { rxd2 = "rs_rxd", dsr = "rs_plugged && rs_dsr", rate = "timer_hz2 < 16 ? 1 : timer_hz2 / 16" }
+outputs = { rxrdy = "uart_rxrdy", txrdy = "uart_txrdy", txempty = "uart_txempty", rxen = "uart_rxen", txd = "uart_txd", rts = "uart_rts", dtr = "uart_dtr", brk = "uart_brk", baud = "uart_baud", format = "uart_format" }
+
+[[device]]
+name = "rs232c"         # the host plugs into it (Machine::serial_ports)
+type = "serial_port"
+inputs = { txd = "uart_txd", rate = "uart_baud", format = "uart_format", hold = "uart_rxrdy", rts = "uart_rts", dtr = "uart_dtr", brk = "uart_brk" }
+outputs = { rxd = "rs_rxd", cts = "rs_cts", dsr = "rs_dsr", cd = "rs_cd", plugged = "rs_plugged" }
+
+[[signal]]
+name = "rs_int"
+expr = "(uart_rxrdy && sys_pc[0]) || (uart_txempty && sys_pc[1]) || (uart_txrdy && sys_pc[2])"
 
 # ======================================================================= floppy disks
 

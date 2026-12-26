@@ -74,6 +74,23 @@ label_ja = "テープ高速読み込み"
 default = 1
 choices = [{ label = "Off (real time)", label_ja = "しない (実時間)", value = 0 }, { label = "On", label_ja = "する", value = 1 }]
 
+[[switch]]
+name = "rs_baud"
+label = "RS-232C speed (baud)"
+label_ja = "RS-232C の通信速度 (ボー)"
+default = 7               # a jumper inside; software divides it by 4 with the 8251's mode
+choices = [
+  { label = "75", value = 0 },
+  { label = "150", value = 1 },
+  { label = "300", value = 2 },
+  { label = "600", value = 3 },
+  { label = "1200", value = 4 },
+  { label = "2400", value = 5 },
+  { label = "4800", value = 6 },
+  { label = "9600", value = 7 },
+  { label = "19200", value = 8 },
+]
+
 [[hotkey]]
 key = "F12"
 action = "reset"
@@ -440,7 +457,7 @@ write = "port35"
 space = "main_io"
 port = 0x40
 write = "port40"
-read = "(vrtc << 5) | (rtc_dout << 4) | (tape_carrier << 2)"
+read = "(vrtc << 5) | (rtc_dout << 4) | ((port30[5] ? rs_cd : tape_carrier) << 2)"
 
 [[io]]
 space = "main_io"
@@ -532,8 +549,15 @@ io = { space = "main_io", base = 0xE8 }
 name = "usart"
 type = "i8251"
 io = { space = "main_io", base = 0x20 }
-inputs = { rxd = "tape_rxd" }
-outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd" }
+# port 30h bits 5-4: 0x = the cassette, 1x = RS-232C, whose speed is for a mode with the clock / 16
+inputs = { rxd = "tape_rxd", rxd2 = "rs_rxd", dsr = "rs_dsr", cts = "!port30[5] || rs_cts", rate = "port30[5] ? 75 << rs_baud : 0" }
+outputs = { rxrdy = "usart_rxrdy", rxen = "usart_rxen", txd = "usart_txd", rts = "usart_rts", dtr = "usart_dtr", brk = "usart_brk", baud = "usart_baud", format = "usart_format" }
+
+[[device]]
+name = "rs232c"         # the host plugs into it (Machine::serial_ports)
+type = "serial_port"
+inputs = { txd = "usart_txd", rate = "usart_baud", format = "usart_format", select = "port30[5]", hold = "usart_rxrdy", rts = "usart_rts", dtr = "usart_dtr", brk = "usart_brk" }
+outputs = { rxd = "rs_rxd", cts = "rs_cts", dsr = "rs_dsr", cd = "rs_cd" }
 
 [[device]]
 name = "cmt"            # data recorder on the 8251 (CMT mode: port 30h bit5 = 0)
