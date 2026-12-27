@@ -52,7 +52,10 @@
 //!
 //! Text VRAM words: an ANK character has its code in the low byte and 0 in the
 //! high byte; a kanji has JIS first byte - 20h in the low byte (bit 7 set in the
-//! right half's cell) and the second byte in the high byte. Attributes (even
+//! right half's cell) and the second byte in the high byte. The cell after a
+//! full-width character's left half shows its right half whatever its code (NEC's
+//! N88-BASIC(86) puts a mark there, 0087h), except after a user character: there
+//! the cell's own code counts. Attributes (even
 //! bytes at A2000h): bit 0 shown (0 = secret), 1 blink, 2 reverse, 3 underline,
 //! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B. Secret
 //! and blink hide the character only; reverse then inverts the cell (a secret one
@@ -513,12 +516,17 @@ impl Pc98Video {
                 let row_addr = sad as usize + r * pitch;
                 let dst = &mut out.pixels[yy * 640..(yy + 1) * 640];
                 let mut cursor_next = false;
+                let mut left_half = None;
                 for c in 0..cols {
                     let word = (row_addr + if wide { c * 2 } else { c }) & 0xFFF;
                     let code = u16::from_le_bytes([tv[word * 2], tv[word * 2 + 1]]);
                     let attr = tv[0x2000 + word * 2];
                     // bit 7 marks a kanji's right half; ANK codes use all 8 bits
                     let kanji = code & 0xFF00 != 0;
+                    let right_of = left_half.take();
+                    if right_of.is_none() && kanji && code & 0x80 == 0 && full_width_rom(code) {
+                        left_half = Some(code);
+                    }
                     let shown = attr & 0x01 != 0 && (attr & 0x02 == 0 || blink_on);
                     let mut bits = if !shown {
                         0
@@ -527,8 +535,11 @@ impl Pc98Video {
                         let k = (l * 4 / rl).min(3);
                         ((code as u8 >> k) & 1) * 0xF0 | ((code as u8 >> (k + 4)) & 1) * 0x0F
                     } else if let Some(gl) = glyph_line {
-                        let right = kanji && code & 0x80 != 0;
-                        self.pattern(font, if kanji { code & !0x80 } else { code }, gl, right)
+                        match right_of {
+                            Some(k) => self.pattern(font, k, gl, true),
+                            None if kanji => self.pattern(font, code & !0x80, gl, code & 0x80 != 0),
+                            None => self.pattern(font, code, gl, false),
+                        }
                     } else {
                         0
                     };
@@ -576,6 +587,13 @@ impl Pc98Video {
             }
         }
     }
+}
+
+/// The left half (bit 7 clear) of a full-width character of the ROM: not a
+/// half-width one (rows 29h-2Bh) nor a user character.
+fn full_width_rom(code: u16) -> bool {
+    let c1 = (code & 0x7F) as usize;
+    c1 != 0 && !(0x09..=0x0B).contains(&c1) && !(0x56..0x56 + USER_ROWS).contains(&c1)
 }
 
 /// A digital colour (bit 0 blue, 1 red, 2 green).

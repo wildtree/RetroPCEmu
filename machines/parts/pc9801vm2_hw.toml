@@ -240,11 +240,11 @@ expr = "hdd_board && sasi_irq"
 
 [[signal]]
 name = "int41"
-expr = "(fdc_int && !fdmode[1]) || (snd_int == 1 && snd_irq)"
+expr = "(fdc_int && !fdmode[0]) || (snd_int == 1 && snd_irq)"
 
 [[signal]]
 name = "int42"
-expr = "fdc_int && fdmode[1]"
+expr = "fdc_int && fdmode[0]"
 
 [[signal]]
 name = "int5"
@@ -274,7 +274,7 @@ io = [
   { space = "io", base = 0x21, reg = 17, count = 1 }, { space = "io", base = 0x23, reg = 18, count = 1 },
   { space = "io", base = 0x25, reg = 19, count = 1 }, { space = "io", base = 0x27, reg = 16, count = 1 },
 ]
-inputs = { dreq0 = "sasi_drq", dreq2 = "fdc_drq && fdmode[1]", dreq3 = "fdc_drq && !fdmode[1]" }
+inputs = { dreq0 = "sasi_drq", dreq2 = "fdc_drq && fdmode[0]", dreq3 = "fdc_drq && !fdmode[0]" }
 outputs = { tc = "dma_tc" }
 
 # ======================================================================= system ports
@@ -287,9 +287,12 @@ space = "io"
 port = 0x20
 write = "cal"
 
+# A VM2 has the uPD1990A; the uPD4990A of the later models does all it does, and
+# takes the serial commands (C2-C0 = 7) their BIOS gives.
 [[device]]
 name = "calendar"
 type = "upd1990"
+variant = "4990"
 time_source = "host"
 inputs = { cmd = "cal & 7", stb = "cal[3]", clk = "cal[4]", din = "cal[5]" }
 outputs = { dout = "cal_dout" }
@@ -410,11 +413,13 @@ expr = "(uart_rxrdy && sys_pc[0]) || (uart_txempty && sys_pc[1]) || (uart_txrdy 
 
 # ======================================================================= floppy disks
 
-# BEh bit 1: the interface the drives answer to (1MB / 640KB); bit 0 the drive
-# motor's mode. Bit 3 reads 1 (the drives are 2HD / 2DD drives).
+# BEh bit 0: the interface the drives answer to (1 = 1MB: INT42, DMA channel 2;
+# 0 = 640KB: INT41, channel 3); bit 1: what the drives read (1 = 2HD, 0 = 2DD).
+# The two are apart: NEC's BIOS reads a 2DD disk on the 1MB interface. Bit 3 reads
+# 1 (DIP switch 3-2: the 1MB interface at power on).
 [[latch]]
 name = "fdmode"
-reset = 0x02
+reset = 0x03
 
 [[io]]
 space = "io"
@@ -423,7 +428,9 @@ write = "fdmode"
 read = "0x08 | (fdmode & 3)"
 
 # 94h / CCh: control (bit 7 the FDC's reset, bit 6 ready, bit 4 DMA, bit 3 motor).
-# Read: the interface's ID (94h: the 1MB one, 48h; CCh: the 640KB one, 78h).
+# Read: bits 7-4 the interface (94h: the 1MB one, 4; CCh: the 640KB one, 7 with
+# READY), bits 3-2 = 01 the internal drives are #1 and #2 (DIP switch 1-4 off).
+# NEC's BIOS takes the drives for 2HD / 2DD ones by these two bits.
 [[latch]]
 name = "fdctl"
 
@@ -431,13 +438,13 @@ name = "fdctl"
 space = "io"
 port = 0x94
 write = "fdctl"
-read = "0x48"
+read = "0x44"
 
 [[io]]
 space = "io"
 port = 0xCC
 write = "fdctl"
-read = "0x78"
+read = "0x74"
 
 [[device]]
 name = "fdc"

@@ -9,9 +9,9 @@
 //! Figure drawing (dots, lines, rectangles, arcs, graphic characters) follows the
 //! uPD7220's parameters: FIGS sets the direction and DC / D / D2 / D1 / DM, FIGD
 //! or GCHRD draws from the cursor (EAD / dAD) with the pattern in PRAM bytes 8-15
-//! and the mode of the last WDAT (replace / complement / reset / set). An arc's
-//! cursor is its centre (D = radius - 1, DC = the last step, DM = the first one
-//! drawn), one octant per FIGD.
+//! and the mode of the last WDAT (replace / complement / reset / set). An arc
+//! (D = radius - 1, DC = the last step, DM = the first one drawn), one octant per
+//! FIGD, starts from a cursor on the circle: the top, bottom, left or right of it.
 
 use std::collections::VecDeque;
 
@@ -284,8 +284,9 @@ impl Gdc {
     fn draw_arc(&mut self, vram: &mut dyn GdcVram, pat: u16) {
         let r = (self.d as i32 & 0x3FFF) + 1;
         let oct = self.fig_dir as usize & 7;
-        // radial and tangential unit steps of this octant
-        let (rad, tan) = if oct & 1 == 0 { (oct, (oct + 2) & 7) } else { ((oct + 1) & 7, (oct + 7) & 7) };
+        // the cursor is on the circle, at one end of its horizontal or vertical
+        // diameter: the arc runs from there along `tan` and bends towards `inw`
+        let (tan, inw) = if oct & 1 == 0 { (oct, (oct + 2) & 7) } else { ((oct + 1) & 7, oct - 1) };
         let (cx, cd) = (self.ead, self.dad);
         let mut y = r;
         let mut err = 1 - r;
@@ -293,9 +294,9 @@ impl Gdc {
         let dc = self.dc as i32 & 0x3FFF;
         for t in 0..=dc {
             if t >= dm {
-                // offset from the centre in dots / lines
-                let dx = X_DIR[rad] * y + X_DIR[tan] * t;
-                let dy = Y_DIR[rad] * y + Y_DIR[tan] * t;
+                // offset from the cursor in dots / lines
+                let dx = X_DIR[tan] * t + X_DIR[inw] * (r - y);
+                let dy = Y_DIR[tan] * t + Y_DIR[inw] * (r - y);
                 let dot = cd as i32 + dx;
                 let ead = cx as i32 + dot.div_euclid(16) + dy * self.pitch as i32;
                 self.ead = ead as u32 & ADDR_MASK;
@@ -517,5 +518,57 @@ impl Gdc {
         let mut f: Vec<u8> = self.rfifo.iter().copied().collect();
         s.f(&mut f);
         self.rfifo = f.into_iter().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plane(Vec<u16>);
+
+    impl GdcVram for Plane {
+        fn read_word(&mut self, addr: u32) -> u16 {
+            self.0[addr as usize]
+        }
+        fn write_word(&mut self, addr: u32, v: u16) {
+            self.0[addr as usize] = v;
+        }
+    }
+
+    /// The commands NEC's BIOS gives for a circle at (320, 200) of radius 100: two
+    /// arcs from each of its top, bottom, right and left.
+    #[test]
+    fn eight_arcs_from_points_on_the_circle_make_it() {
+        let mut v = Plane(vec![0; 40 * 400]);
+        let mut g = Gdc::default();
+        let mut send = |c: u8, p: &[u8]| {
+            g.command(c, &mut v);
+            for &b in p {
+                g.param(b, &mut v);
+            }
+        };
+        send(0x47, &[40]);
+        send(0x78, &[0xFF, 0xFF]);
+        send(0x23, &[]);
+        for (x, y, dir) in [(320u32, 100u32, 1u8), (320, 100, 6), (320, 300, 2), (320, 300, 5), (420, 200, 4), (420, 200, 7), (220, 200, 0), (220, 200, 3)] {
+            let ead = y * 40 + x / 16;
+            send(0x49, &[ead as u8, (ead >> 8) as u8, ((x % 16) << 4) as u8]);
+            // DC 71, D 99, D2 198, D1 -1, DM 0
+            send(0x4C, &[0x20 | dir, 71, 0, 99, 0, 198, 0, 0xFF, 0x3F, 0, 0]);
+            send(0x6C, &[]);
+        }
+        let mut dots = 0;
+        for y in 0..400i32 {
+            for x in 0..640i32 {
+                if v.0[(y * 40 + x / 16) as usize] >> (x % 16) & 1 != 0 {
+                    let d = (((x - 320).pow(2) + (y - 200).pow(2)) as f64).sqrt();
+                    assert!((d - 100.0).abs() < 0.8, "({}, {}) is {} from the centre", x, y, d);
+                    dots += 1;
+                }
+            }
+        }
+        // 71 steps an octant and the four starting points: closed, nothing missing
+        assert!((560..=572).contains(&dots), "{} dots", dots);
     }
 }

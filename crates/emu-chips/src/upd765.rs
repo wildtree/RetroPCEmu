@@ -422,7 +422,8 @@ impl Upd765 {
         let d = self.drives[self.us].disk()?;
         let track = d.tracks.get(t)?;
         let any = !self.check_density;
-        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && (any || (s.density & 0x40 == 0) == mf))
+        let fm0 = fm_track0(d, t);
+        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && (any || (s.density & 0x40 == 0 && !fm0) == mf))
     }
 
     fn start_rw(&mut self, write: bool, ctx: &mut Ctx) {
@@ -490,7 +491,13 @@ impl Upd765 {
         self.drives[self.us].activity += 1;
         let t = self.track_index();
         let sec = &self.drives[self.us].disk().unwrap().tracks[t].sectors[si];
-        let len = if self.n == 0 { self.cmd[8] as usize } else { 128usize << self.n.min(7) };
+        // N = 0: DTL bytes, but no more than the sector's 128 (NEC's PC-98 BIOS always
+        // gives FFh). READ DIAGNOSTIC goes on into the gap.
+        let len = match self.n {
+            0 if self.diag_pos.is_some() => self.cmd[8] as usize,
+            0 => self.cmd[8].min(128) as usize,
+            n => 128usize << n.min(7),
+        };
         let read_cmd = self.cmd[0] & 0x1F;
         if !write {
             let want_deleted = read_cmd == 0x0C;
@@ -722,13 +729,14 @@ impl Upd765 {
                 let t = self.track_index();
                 let mf = self.cmd[0] & 0x40 != 0;
                 let drive = &mut self.drives[us];
+                let fm0 = fm_track0(drive.disk().unwrap(), t);
                 let secs: Vec<(u8, u8, u8, u8)> = drive
                     .disk()
                     .unwrap()
                     .tracks
                     .get(t)
                     .map(|tr| {
-                        tr.sectors.iter().filter(|s| !self.check_density || (s.density & 0x40 == 0) == mf).map(|s| (s.c, s.h, s.r, s.n)).collect()
+                        tr.sectors.iter().filter(|s| !self.check_density || (s.density & 0x40 == 0 && !fm0) == mf).map(|s| (s.c, s.h, s.r, s.n)).collect()
                     })
                     .unwrap_or_default();
                 if secs.is_empty() {
@@ -1151,10 +1159,29 @@ impl Device for Upd765 {
     }
 }
 
+/// Track 0 of a standard 2HD disk is single density (26 sectors of 128 bytes), but
+/// some tools write it in a D88 image as MFM like the rest. NEC's BIOS tells the two
+/// apart by READ ID, and cannot read such a track as MFM (N = 0 is FM's alone).
+fn fm_track0(d: &Disk, track: usize) -> bool {
+    track == 0 && d.media == 0x20 && d.tracks.first().is_some_and(|t| t.sectors.len() == 26 && t.sectors.iter().all(|s| s.n == 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::d88::Sector;
+    use crate::d88::{Sector, Track};
+    #[test]
+    fn a_2hd_track_0_of_128_byte_sectors_is_fm() {
+        let s = |n: u8| Sector { c: 0, h: 0, r: 1, n, density: 0, deleted: false, status: 0, data: vec![0; 128 << n] };
+        let mut d = Disk::blank(0x20);
+        d.tracks = vec![Track { sectors: vec![s(0); 26] }, Track { sectors: vec![s(1); 26] }];
+        assert!(fm_track0(&d, 0) && !fm_track0(&d, 1));
+        d.tracks[0].sectors[0] = s(1);
+        assert!(!fm_track0(&d, 0));
+        d.tracks[0].sectors = vec![s(0); 26];
+        d.media = 0x00;
+        assert!(!fm_track0(&d, 0));
+    }
     fn sec(r: u8, fill: u8) -> Sector {
         Sector { c: 1, h: 0, r, n: 1, density: 0, deleted: false, status: 0, data: vec![fill; 256] }
     }

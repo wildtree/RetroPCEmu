@@ -396,6 +396,19 @@ fn text_screen_ank_kanji_and_attributes() {
     assert_eq!(pixel(&m, 0, 16), 0, "row 1 is hidden");
     assert_eq!(pixel(&m, 40, 0), 0);
 
+    // the kanji's second cell shows its right half whatever its code: NEC's BASIC
+    // puts 0087h there; without a left half before it, 0041h is an 'A' again
+    for (lo, hi) in [(0x87, 0x00), (0x41, 0x00)] {
+        wr(&mut m, 0xA0000 + 4, lo);
+        wr(&mut m, 0xA0000 + 5, hi);
+        m.run_for(40 * MS);
+        assert_eq!((pixel(&m, 16, 0), pixel(&m, 17, 0)), (0, red), "{:02X}{:02X}h", hi, lo);
+    }
+    wr(&mut m, 0xA0000 + 2, 0x20);
+    wr(&mut m, 0xA0000 + 3, 0x00);
+    m.run_for(40 * MS);
+    assert_eq!((pixel(&m, 16, 0), pixel(&m, 20, 0)), (red, 0));
+
     // flip-flop 7 off: no text
     out(&mut m, 0x68, 0x0E);
     m.run_for(40 * MS);
@@ -784,6 +797,53 @@ fn fdc_reads_a_2hd_sector_by_dma() {
     assert_eq!(inp(&mut m, 0x11) & 0x04, 0x04, "status TC2");
 }
 
+/// A standard 2HD disk's track 0 is FM, 26 sectors of 128 bytes, even when the image
+/// says MFM; NEC's BIOS reads it with DTL = FFh.
+#[test]
+fn fdc_reads_the_fm_track_0() {
+    let mut d = emu_chips::d88::Disk::blank(0x20);
+    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0, deleted: false, status: 0, data: vec![r; 128] };
+    d.tracks[0].sectors = (1..=26).map(sec).collect();
+    let mut m = idle(&[]);
+    m.insert_media("fdd0", d.to_d88(), "t.d88").unwrap();
+    out(&mut m, 0x19, 0x00);
+    out(&mut m, 0x17, 0x46);
+    out(&mut m, 0x09, 0x00);
+    out(&mut m, 0x09, 0x00);
+    out(&mut m, 0x23, 0x01);
+    out(&mut m, 0x0B, 0xFF);
+    out(&mut m, 0x0B, 0x01); // 512 bytes: four sectors
+    out(&mut m, 0x15, 0x02);
+    fdc_cmd(&mut m, &[0x03, 0xC1, 0x0A]);
+    fdc_cmd(&mut m, &[0x4A, 0x00]); // READ ID as MFM: no address mark
+    m.run_for(100 * MS);
+    assert_eq!(fdc_result(&mut m)[0] & 0xC0, 0x40);
+    fdc_cmd(&mut m, &[0x06, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1A, 0x07, 0xFF]);
+    m.run_for(100 * MS);
+    let r = fdc_result(&mut m);
+    assert_eq!(&r[..3], &[0x00, 0x00, 0x00], "{:02X?}", r);
+    for i in 0..512u32 {
+        assert_eq!(rd(&m, 0x10000 + i), (i / 128 + 1) as u8, "byte {}", i);
+    }
+}
+
+/// BEh bit 0 chooses the interface (its interrupt and DMA channel), bit 1 the
+/// density: NEC's BIOS reads a 2DD disk on the 1MB interface.
+#[test]
+fn fdc_interface_and_density_are_apart() {
+    for (be, lit, dark, reads_2hd) in [(3, "int42", "int41", true), (1, "int42", "int41", false), (2, "int41", "int42", true), (0, "int41", "int42", false)] {
+        let mut m = idle(&[]);
+        m.insert_media("fdd0", d88_2hd(), "t.d88").unwrap();
+        out(&mut m, 0xBE, be);
+        fdc_cmd(&mut m, &[0x4A, 0x00]); // READ ID
+        m.run_for(100 * MS);
+        assert_eq!(m.signal_value(lit), Some(1), "BEh = {}", be);
+        assert_eq!(m.signal_value(dark), Some(0), "BEh = {}", be);
+        let r = fdc_result(&mut m);
+        assert_eq!(r[0] & 0xC0 == 0, reads_2hd, "BEh = {}: {:02X?}", be, r);
+    }
+}
+
 #[test]
 fn system_ports() {
     let mut m = idle(&[]);
@@ -792,11 +852,11 @@ fn system_ports() {
     assert_eq!(inp(&mut m, 0x42) & 0x20, 0x00, "10MHz");
     assert_eq!(inp(&mut m, 0x42) & 0x02, 0x02, "a V30");
     // the floppy interfaces' IDs and the mode port
-    assert_eq!(inp(&mut m, 0x94), 0x48, "the 1MB interface");
-    assert_eq!(inp(&mut m, 0xCC), 0x78, "the 640KB interface");
-    assert_eq!(inp(&mut m, 0xBE), 0x0A, "the 1MB mode");
+    assert_eq!(inp(&mut m, 0x94), 0x44, "the 1MB interface");
+    assert_eq!(inp(&mut m, 0xCC), 0x74, "the 640KB interface");
+    assert_eq!(inp(&mut m, 0xBE), 0x0B, "the 1MB interface, 2HD");
     out(&mut m, 0xBE, 0x00);
-    assert_eq!(inp(&mut m, 0xBE), 0x08, "the 640KB mode");
+    assert_eq!(inp(&mut m, 0xBE), 0x08, "the 640KB interface, 2DD");
     // 94h bit 7 resets the FDC: a half-written command is dropped
     out(&mut m, 0x92, 0x03);
     assert_eq!(inp(&mut m, 0x90) & 0x10, 0x10, "SPECIFY under way");
@@ -820,6 +880,61 @@ fn system_ports() {
     assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(8));
     out(&mut m, 0x37, 0x06);
     assert_eq!(m.signal_value("sys_pc").map(|v| v & 8), Some(0));
+}
+
+/// The uPD4990A at 20h (data out: 33h bit 0): its serial commands move 48 bits with the
+/// year, the uPD1990A's commands on C2-C0 move 40.
+#[test]
+fn the_calendar_takes_serial_and_parallel_commands() {
+    fn bit(m: &mut Machine, c: u8, b: u8) {
+        out(m, 0x20, c | b << 5);
+        out(m, 0x20, c | b << 5 | 0x10);
+        out(m, 0x20, c);
+    }
+    fn strobe(m: &mut Machine, c: u8) {
+        out(m, 0x20, c);
+        out(m, 0x20, c | 8);
+        out(m, 0x20, c);
+    }
+    fn serial(m: &mut Machine, cmd: u8) {
+        for i in 0..4 {
+            bit(m, 7, cmd >> i & 1);
+        }
+        strobe(m, 7);
+    }
+    fn read(m: &mut Machine, c: u8, bytes: usize) -> Vec<u8> {
+        let mut byte = || (0..8).fold(0, |v, i| {
+            let b = inp(m, 0x33) & 1;
+            bit(m, c, 0);
+            v | b << i
+        });
+        (0..bytes).map(|_| byte()).collect()
+    }
+    let mut m = idle(&[]);
+    // 1992-11-24 (Tuesday) 12:34:00, set and read back serially
+    serial(&mut m, 1);
+    for v in [0x00, 0x34, 0x12, 0x24, 0xB2, 0x92u8] {
+        for i in 0..8 {
+            bit(&mut m, 7, v >> i & 1);
+        }
+    }
+    serial(&mut m, 2);
+    serial(&mut m, 3);
+    serial(&mut m, 1);
+    assert_eq!(read(&mut m, 7, 6)[1..], [0x34, 0x12, 0x24, 0xB2, 0x92]);
+    // the same by C2-C0 = 3 and 1; then 08:15 on the 5th of March set by 1 and 2
+    strobe(&mut m, 3);
+    strobe(&mut m, 1);
+    assert_eq!(read(&mut m, 1, 5)[1..], [0x34, 0x12, 0x24, 0xB2]);
+    for v in [0x00, 0x15, 0x08, 0x05, 0x34u8] {
+        for i in 0..8 {
+            bit(&mut m, 1, v >> i & 1);
+        }
+    }
+    strobe(&mut m, 2);
+    serial(&mut m, 3);
+    serial(&mut m, 1);
+    assert_eq!(read(&mut m, 7, 6)[1..], [0x15, 0x08, 0x05, 0x34, 0x92]);
 }
 
 // ---------------------------------------------------------------- RS-232C

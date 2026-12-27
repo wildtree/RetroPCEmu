@@ -373,6 +373,23 @@ fn boots_a_144mb_disk_into_1fe0() {
     assert_eq!(rd(&m, 0x1FE00), 0xB8, "the boot sector at 1FE0:0000");
 }
 
+/// An N88-BASIC(86) disk: track 0 is single density, 26 sectors of 128 bytes.
+#[test]
+fn boots_a_2hd_disk_with_an_fm_track_0_into_1fe0() {
+    let mut data = boot_sector();
+    data.resize(26 * 128, 0);
+    let mut d = emu_chips::d88::Disk::blank(0x20);
+    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0x40, deleted: false, status: 0, data: data[(r as usize - 1) * 128..][..128].to_vec() };
+    d.tracks[0].sectors = (1..=26).map(sec).collect();
+    let mut m = machine();
+    m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();
+    m.run_for(1500 * MS);
+    let s = screen(&m);
+    assert_eq!(&s[0][..2], "OK", "{:#?}", s);
+    assert_eq!(rd(&m, 0x0584), 0x90, "DISK_BOOT");
+    assert_eq!(rd(&m, 0x1FE00), 0xB8, "the boot sector at 1FE0:0000");
+}
+
 /// A 2DD D88 image (640KB: 80 cylinders, 2 heads, 16 sectors of 256 bytes, as the
 /// 2DD games are) with `boot` from cylinder 0 head 0 sector 1 on.
 fn d88_2dd(boot: &[u8]) -> Vec<u8> {

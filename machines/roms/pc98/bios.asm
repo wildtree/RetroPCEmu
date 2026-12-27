@@ -34,7 +34,7 @@
 ;     jumps there) and INT 1Eh: "ROM BASIC is not available."
 ;   boot: the first drive with a readable disk: 1024 bytes of track 0 to 1FC0:0000h
 ;     (1MB / 640KB disks), or 512 bytes to 1FE0:0000h (1.44MB disks: 512-byte
-;     sectors), DISK_BOOT (0584h) = its DA/UA, then a jump there; then hard disks
+;     sectors; 1MB disks with a single density track 0), DISK_BOOT (0584h) = its DA/UA, then a jump there; then hard disks
 ;     #1 and #2 (1024 bytes of sector 0 to 1FC0:0000h, if formatted). The boot
 ;     code gets SS:SP = 0030:00E6h, as from NEC's BIOS.
 ; Not done: the graphics drawing calls (INT 18h 45h-4Ah, LIO), the CRT's 20-line row
@@ -1289,7 +1289,7 @@ int1b:
         ; the interface
         mov     bl, al
         and     bl, 0F0h
-        mov     ah, 2               ; BEh: 1MB
+        mov     ah, 3               ; BEh: the 1MB interface, 2HD
         mov     bh, 2               ; DMA channel 2
         cmp     bl, 90h
         je      .if
@@ -1299,7 +1299,7 @@ int1b:
         je      .if
         cmp     bl, 10h
         je      .if
-        xor     ah, ah              ; 640KB, DMA channel 3
+        xor     ah, ah              ; the 640KB one, 2DD, DMA channel 3
         mov     bh, 3
         cmp     bl, 70h
         je      .if
@@ -2080,8 +2080,21 @@ try_boot:
         xor     dx, dx
         int     1Bh
         pop     ax
+        jnc     .mfm
+        test    al, 20h
+        jnz     .x
+        push    ax                  ; 2HD: a single density track 0 (N88-BASIC(86))
+        mov     ah, 0Ah
+        xor     cx, cx
+        xor     dx, dx
+        int     1Bh
+        pop     ax
         jc      .x
-        mov     bx, 1FC0h           ; 1024 bytes to 1FC0:0000h
+        mov     bx, 1FE0h           ; 512 bytes to 1FE0:0000h
+        mov     si, 512
+        mov     ah, 16h             ; read (FM, seek)
+        jmp     .rd2
+.mfm:   mov     bx, 1FC0h           ; 1024 bytes to 1FC0:0000h
         mov     si, 1024
         cmp     ch, 2
         jne     .rd
@@ -2091,12 +2104,12 @@ try_boot:
         or      al, 30h
         mov     bx, 1FE0h
         mov     si, 512
-.rd:    mov     es, bx
+.rd:    mov     ah, 0D6h            ; read (MT, MFM, seek)
+.rd2:   mov     es, bx
         mov     bx, si
         xor     bp, bp
         xor     cl, cl
         mov     dx, 0001h           ; head 0, sector 1
-        mov     ah, 0D6h            ; read (MT, MFM, seek)
         push    ax
         int     1Bh
         pop     ax

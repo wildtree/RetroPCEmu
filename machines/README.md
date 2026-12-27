@@ -18,7 +18,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc6601.toml` | NEC PC-6601 (PC-6001mkII + 内蔵 3.5 インチドライブ) |
 | `pc6001mk2sr.toml` | NEC PC-6001mkIISR (OPN、SR の画面・メモリ・割り込み、PC-6031SR) |
 | `pc6601sr.toml` | NEC PC-6601SR (PC-6001mkIISR + 内蔵 3.5 インチ 1DD ドライブ) |
-| `pc9801vm2.toml` | NEC PC-9801VM2 (V30、640KB、16 色ボード・PC-9801-26K・I/O バンクメモリをスイッチで。実機 BIOS での確認はまだ) |
+| `pc9801vm2.toml` | NEC PC-9801VM2 (V30、640KB、16 色ボード・PC-9801-26K・I/O バンクメモリをスイッチで。PC-9821 から吸い出した BIOS を V30 向けに直した ROM で、N88-BASIC(86)・MS-DOS・ゲームの起動を確認) |
 | `pc9801vm2_compat.toml` | PC-9801VM2-COMPAT (同じハードウェアに内蔵の互換 BIOS `roms/pc98/bios.asm` と FONT.ROM。E8000h には ROM BASIC が無いことを示す入口だけ (`roms/pc98/basic.asm`)。NEC の ROM なしでフロッピーと SASI ハードディスクから起動 (INT 1Bh のハードディスクの呼び出しも BIOS が持つ)。ハードウェアは `parts/pc9801vm2_hw.toml` を include)。実機の ROM を吸い出す 1.44MB の起動ディスク (`roms/pc98/romdump.asm`) は `cargo run -p emu-modules --bin pc98_romdisk -- FILE.IMG` で作る |
 | `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |

@@ -8,8 +8,9 @@
 //!          fast-forwarding the machine moves it accordingly),
 //!          utc_offset_hours (time zone; default: the host's local time zone)
 //!
-//! The 4990A adds the year (48-bit time register) and a serial command mode: four command
-//! bits are clocked in through DIN (in any mode) and executed by a strobe with C2-C0 = 7.
+//! The 4990A adds a serial command mode: four command bits are clocked in through DIN (in
+//! any mode) and executed by a strobe with C2-C0 = 7. Its time register then has the year
+//! too (48 bits); with the 1990A's commands on C2-C0 it has the 1990A's 40.
 //! Setting the time from the program keeps an offset to the clock above, so the set
 //! time keeps running; the battery keeps that offset.
 
@@ -88,6 +89,9 @@ pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// `mode`: the command came serially (4990A)
+const SERIAL: u8 = 0x10;
+
 impl Upd1990 {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         // edge detection starts from "low"; the ids are only needed for notifications
@@ -136,7 +140,7 @@ impl Upd1990 {
             | bcd(d) << 24
             | (wday as u64) << 32
             | (m as u64) << 36;
-        if self.is4990 {
+        if self.mode & SERIAL != 0 {
             self.shift |= bcd(y.rem_euclid(100)) << 40;
         }
     }
@@ -150,7 +154,7 @@ impl Upd1990 {
         let month = ((s >> 36) & 0xF) as i64;
         let now = self.local_now(emu_s);
         let (mut y, _, _) = civil(now.div_euclid(86400));
-        if self.is4990 {
+        if self.mode & SERIAL != 0 {
             // two-digit year: 80-99 = 19xx, 00-79 = 20xx
             let yy = from_bcd((s >> 40) & 0xFF);
             y = if yy >= 80 { 1900 + yy } else { 2000 + yy };
@@ -173,12 +177,12 @@ impl Device for Upd1990 {
             if rising {
                 self.mode = (ctx.signal(self.cmd) & 7) as u8;
                 if self.mode == 7 && self.is4990 {
-                    self.mode = self.cmdreg & 0x0F;
+                    self.mode = self.cmdreg & 0x0F | SERIAL;
                 }
-                match self.mode {
+                match self.mode & !SERIAL {
                     2 => {
                         self.set_time((ctx.now() / emu_core::SEC) as i64);
-                        self.mode = 1;
+                        self.mode = 1 | self.mode & SERIAL;
                     }
                     3 => {
                         // load only; shifting starts with the shift command
@@ -191,17 +195,22 @@ impl Device for Upd1990 {
             rising = value != 0 && !self.clk;
             self.clk = value != 0;
             if rising {
-                let din = (ctx.signal(self.din) & 1) as u64;
+                let mut din = (ctx.signal(self.din) & 1) as u64;
+                let through = (self.cmdreg & 1) as u64;
                 if self.is4990 {
                     self.cmdreg = (self.cmdreg >> 1) | ((din as u8) << 3);
                 }
-                if self.mode == 1 {
-                    let top = if self.is4990 { 47 } else { 39 };
+                if self.mode & !SERIAL == 1 {
+                    if self.mode & SERIAL != 0 {
+                        // through the command register: the time, then the command to set it
+                        din = through;
+                    }
+                    let top = if self.mode & SERIAL != 0 { 47 } else { 39 };
                     self.shift = (self.shift >> 1) | (din << top);
                 }
             }
         }
-        let out = if self.mode == 1 || self.mode == 3 { (self.shift & 1) as u32 } else { 0 };
+        let out = if matches!(self.mode & !SERIAL, 1 | 3) { (self.shift & 1) as u32 } else { 0 };
         ctx.set_signal(self.dout, out);
     }
     fn debug_state(&self) -> String {

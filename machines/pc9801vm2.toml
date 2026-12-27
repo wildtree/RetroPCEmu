@@ -8,7 +8,7 @@
 #             IR13 INT6)
 #   01h-1Fh   8237A DMA (odd ports), 21h/23h/25h/27h its bank registers (ch 1, 2,
 #             3, 0)
-#   20h       uPD1990A calendar clock (bits 2-0 command, 3 STB, 4 CLK, 5 DATA IN;
+#   20h       uPD4990A calendar clock (bits 2-0 command, 3 STB, 4 CLK, 5 DATA IN;
 #             its data comes back on 33h bit 0)
 #   30h/32h   RS-232C (8251)
 #   31h-37h   8255 system port (A: DIP switch 2, B: calendar / status, C: bit 3 =
@@ -18,11 +18,12 @@
 #   60h/62h   text GDC, 64h CRTV interrupt reset, 68h / 6Ah mode flip-flops
 #   71h-77h   8253 timer (2.4576MHz, 1.9968MHz in the 8MHz mode: ch 0 interval
 #             timer on IR0, ch 1 the buzzer, ch 2 RS-232C)
-#   90h-94h   uPD765A, 1MB interface (2HD, DMA ch 2, IR11)
+#   90h-94h   uPD765A, 1MB interface (DMA ch 2, IR11)
 #   A0h/A2h   graphic GDC, A4h/A6h display / access page, A8h-AEh palette,
 #             A1h/A3h/A5h/A9h character generator
-#   BEh       FDD interface mode (bit 1: 1 = 1MB (2HD), 0 = 640KB (2DD))
-#   C8h-CCh   the same uPD765A, 640KB interface (2DD, DMA ch 3, IR10)
+#   BEh       FDD mode (bit 0: 1 = the 1MB interface, 0 = the 640KB one;
+#             bit 1: 1 = 2HD, 0 = 2DD)
+#   C8h-CCh   the same uPD765A, 640KB interface (DMA ch 3, IR10)
 #   188h/18Ah PC-9801-26K sound board (YM2203), a switch, on by default
 #   ECh       I/O bank memory (EMS board), a switch, off by default
 # Video: text VRAM A0000h-A3FFFh (A4000h-A4FFFh the CG window), graphic VRAM
