@@ -4,8 +4,10 @@
 
 use crate::glue;
 use crate::loader::{self, MachineRef, RomEntry, RomSrc};
+use crate::serial::{self, Link, State as LinkState};
 use eframe::egui;
 use emu_ui::{item, pick, pick_icon, sub, tool_button};
+use emu_modules::emu_core::serial::SerialIn;
 use emu_modules::emu_core::{key_code, Machine, MediaCmd, MediaKind, MediaStatus, StepAction, TapeState};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -103,6 +105,8 @@ enum Panel {
     Speed,
     Gamepad,
     KeyInput,
+    /// where one of the machine's serial ports leads
+    Serial(usize),
     /// what the machine's battery keeps, and clearing it
     Battery,
     Display,
@@ -128,7 +132,7 @@ impl Panel {
             Panel::Slot(_) => Some(Panel::Media),
             Panel::Stored(s) | Panel::Server(s) => Some(Panel::Slot(s.clone())),
             Panel::Choice(_, Some(g)) => Some(Panel::Group(g.clone())),
-            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Battery => Some(Panel::Settings),
+            Panel::Choice(_, None) | Panel::Group(_) | Panel::Speed | Panel::Gamepad | Panel::KeyInput | Panel::Serial(_) | Panel::Battery => Some(Panel::Settings),
             _ => None,
         }
     }
@@ -165,6 +169,8 @@ enum Done {
     ServerPick(ServerItem),
     UserMachines(Vec<(String, Vec<u8>)>),
     RomsStored(usize),
+    /// a port of this computer picked for a machine's serial port
+    SerialPicked(String, usize, Result<Option<String>, String>),
     Note(String),
 }
 
@@ -201,6 +207,12 @@ enum Action {
     CharInput(bool),
     Gamepad(PadMode),
     TapeTurbo(bool),
+    /// connect a serial port of the machine (its place, a port of this computer)
+    Serial(usize, Option<String>),
+    /// the same with a port to be picked in the browser's list
+    SerialPick(usize),
+    /// the other side's CTS, DSR and CD reach the machine, or not
+    SerialLines(bool),
     UiScale(f32),
     SoftKeyboard(bool),
     /// where the on-screen keyboard goes (below the screen, or split at its sides)
@@ -382,6 +394,10 @@ pub struct WebApp {
     /// the battery-backed memory as it was last stored, and when it was last compared
     battery_saved: Vec<u8>,
     battery_check: Instant,
+    /// where the machine's serial ports lead, by their place
+    links: Vec<Option<Link>>,
+    /// the machine sees the other side's CTS, DSR and CD (else they count as on)
+    serial_lines: bool,
     dip: Option<(String, u32)>,
     about: bool,
     files_window: bool,
@@ -542,6 +558,8 @@ impl WebApp {
             autosave: Instant::now(),
             battery_saved: vec![],
             battery_check: Instant::now(),
+            links: vec![],
+            serial_lines: false,
             dip: None,
             about: false,
             files_window: false,
@@ -733,6 +751,7 @@ impl WebApp {
                 }
                 glue::mouse_unlock();
                 self.m = Some(m);
+                self.connect_serial();
                 self.soft_pad = 0;
                 self.pad_mode = self.saved_pad_mode();
                 self.stored.clear();
@@ -755,6 +774,7 @@ impl WebApp {
                     self.flush_media();
                     self.store_battery();
                     self.release_input();
+                    self.links.clear();
                     self.m = None;
                 }
                 self.load_error = Some(e);
@@ -795,6 +815,44 @@ impl WebApp {
             glue::pref_set(&format!("battery.{}", m.info.name), &to_hex(&data));
             self.battery_saved = data;
         }
+    }
+
+    /// Connect a machine just built as it was the last time.
+    fn connect_serial(&mut self) {
+        // (the old links first: a port may be the same one)
+        self.links.clear();
+        let Some(m) = &self.m else { return };
+        let saved = if glue::serial_support() == 1 { glue::pref_get(&format!("serial.{}", m.info.name)) } else { None }.unwrap_or_default();
+        self.links = m.serial_ports().iter().map(|p| saved.split(',').filter_map(|kv| kv.split_once('=')).find(|(n, _)| *n == p.name).map(|(_, k)| Link::new(k))).collect();
+        self.serial_lines = glue::pref_get(&format!("serial_lines.{}", m.info.name)).as_deref() == Some("1");
+    }
+
+    /// Serial port `i` leads to this port of the computer from now on.
+    fn set_serial(&mut self, i: usize, key: Option<String>) {
+        let Some(m) = &self.m else { return };
+        if i >= self.links.len() {
+            return;
+        }
+        self.links[i] = None; // let go of the old one first
+        self.links[i] = key.map(|k| Link::new(&k));
+        let all: Vec<String> = m.serial_ports().iter().zip(&self.links).filter_map(|(p, l)| Some(format!("{}={}", p.name, l.as_ref()?.key))).collect();
+        glue::pref_set(&format!("serial.{}", m.info.name), &all.join(","));
+    }
+
+    /// Where serial port `i` leads and whether it is there, for the menu.
+    fn serial_text(&self, i: usize) -> String {
+        let Some(l) = self.links.get(i).and_then(|l| l.as_ref()) else { return t("接続なし", "not connected").into() };
+        let how = match l.state() {
+            LinkState::Opening => t("接続中…", "connecting…").to_string(),
+            LinkState::Open if l.refused() => match self.m.as_ref().and_then(|m| m.serial_ports().get(i)) {
+                Some(p) => format!("{} {}", p.format, t("には対応していないポートです", "is not possible on this port")),
+                None => String::new(),
+            },
+            LinkState::Open => t("接続済み", "connected").to_string(),
+            LinkState::Missing => t("見つかりません。挿してあれば、選び直してください", "not found: if it is plugged in, pick it again").to_string(),
+            LinkState::Failed(e) => format!("{}: {}", t("開けません。ほかのソフトが使っているかもしれません", "cannot be opened: another program may be using it"), e),
+        };
+        format!("{} ({})", serial::shown(&l.key, JA.load(Ordering::Relaxed)), how)
     }
 
     fn save_switch(&self, name: &str, v: u32) {
@@ -1372,6 +1430,19 @@ impl WebApp {
                 self.kbd_place = p;
                 glue::pref_set("kbd_place", p.name());
             }
+            Action::Serial(i, key) => self.set_serial(i, key),
+            Action::SerialPick(i) => {
+                let machine = self.machine_name();
+                let inbox = self.inbox.clone();
+                spawn(async move {
+                    let r = glue::serial_pick().await;
+                    inbox.borrow_mut().push(Done::SerialPicked(machine, i, r));
+                });
+            }
+            Action::SerialLines(on) => {
+                self.serial_lines = on;
+                glue::pref_set(&format!("serial_lines.{}", self.machine_name()), if on { "1" } else { "0" });
+            }
             Action::AddRoms | Action::ReplaceRoms if self.roms_locked() => {}
             Action::AddRoms => {
                 self.pick(Purpose::Roms, "", true);
@@ -1477,6 +1548,13 @@ impl WebApp {
                 }
                 self.reload();
             }
+            // (another machine may run by now)
+            Done::SerialPicked(machine, i, r) if machine == self.machine_name() => match r {
+                Ok(None) => {}
+                Ok(key) => self.set_serial(i, key),
+                Err(e) => self.notify(format!("{}: {}", t("シリアルポートを使えません", "no serial port"), e)),
+            },
+            Done::SerialPicked(..) => {}
             Done::Note(s) => self.notify(s),
         }
     }
@@ -1815,6 +1893,17 @@ impl WebApp {
         if self.paused {
             return;
         }
+        // what came in at the serial ports goes to the machine
+        for (i, l) in self.links.iter().enumerate() {
+            let Some(l) = l else {
+                m.serial_connect(i, false, Default::default());
+                continue;
+            };
+            let with = if self.serial_lines { l.lines() } else { SerialIn::READY };
+            m.serial_connect(i, l.state() == LinkState::Open, with);
+            let data = l.receive(m.serial_room(i));
+            m.serial_receive(i, &data);
+        }
         let ps = dt.as_nanos() as u64 * 1000;
         let turbo = self.tape_turbo && m.media_slots().iter().any(|s| m.media_status(&s.name).and_then(|st| st.tape).is_some_and(|t| t.moving));
         let speed = if turbo { Speed::Max } else { self.speed };
@@ -1829,6 +1918,13 @@ impl WebApp {
                 }
                 self.last = Instant::now();
             }
+        }
+        // what the machine sent, and how it set its ports up, goes out
+        for (i, l) in self.links.iter_mut().enumerate() {
+            let Some(l) = l else { continue };
+            l.send(&m.serial_take(i));
+            let p = &m.serial_ports()[i];
+            l.setup(p.format, p.lines_out);
         }
         let samples = m.take_audio();
         if speed == Speed::X1 && !self.muted && glue::audio_running() {
@@ -2757,6 +2853,12 @@ impl WebApp {
                 if pick_icon(ui, "📼", self.tape_turbo, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
                     acts.push(Action::TapeTurbo(!self.tape_turbo));
                 }
+                for (i, p) in m.serial_ports().iter().enumerate().filter(|_| glue::serial_support() >= 0) {
+                    let to = self.links.get(i).and_then(|l| l.as_ref()).map_or(t("接続なし", "not connected").to_string(), |l| serial::shown(&l.key, JA.load(Ordering::Relaxed)));
+                    if sub(ui, "🔌", &format!("{}: {}", ja_or(&p.label_ja, &p.label), to)).clicked() {
+                        *nav = Some(Some(Panel::Serial(i)));
+                    }
+                }
                 if sub(ui, "🎮", t("ゲームパッド", "Gamepad")).clicked() {
                     *nav = Some(Some(Panel::Gamepad));
                 }
@@ -2764,6 +2866,45 @@ impl WebApp {
                     let now = if self.char_input { t("文字", "characters") } else { t("位置", "positions") };
                     if sub(ui, "⌨", &format!("{}: {}", t("キー入力", "Keyboard input"), now)).clicked() {
                         *nav = Some(Some(Panel::KeyInput));
+                    }
+                }
+            }
+            Panel::Serial(i) => {
+                let Some(p) = self.m.as_ref().and_then(|m| m.serial_ports().get(*i)) else { return };
+                title(ui, ja_or(&p.label_ja, &p.label));
+                if glue::serial_support() != 1 {
+                    ui.label(t(
+                        "このブラウザ (またはこのページ) ではシリアルポートを使えません。https か localhost で開いたページを、Chrome や Edge などで使ってください",
+                        "No serial ports in this browser, or on this page: it takes a page opened by https or from localhost, in Chrome or Edge for one",
+                    ));
+                } else {
+                    let now = self.links.get(*i).and_then(|l| l.as_ref()).map(|l| l.key.clone());
+                    ui.label(self.serial_text(*i));
+                    if now.is_some() {
+                        ui.small(format!("{}: {}", t("ソフトが設定した速度と形式", "Set by the software"), p.format));
+                    }
+                    ui.separator();
+                    if pick(ui, now.is_none(), t("つながない", "Not connected")).clicked() {
+                        acts.push(Action::Serial(*i, None));
+                    }
+                    let mut ports = glue::serial_ports();
+                    // the one chosen stays listed while its adapter is out
+                    ports.extend(now.iter().filter(|k| !ports.contains(k)).cloned().collect::<Vec<_>>());
+                    for k in ports {
+                        if pick(ui, now.as_ref() == Some(&k), &serial::shown(&k, JA.load(Ordering::Relaxed))).clicked() {
+                            acts.push(Action::Serial(*i, Some(k)));
+                        }
+                    }
+                    if item(ui, "🔌", t("ポートを選ぶ…", "Pick a port…")).clicked() {
+                        acts.push(Action::SerialPick(*i));
+                    }
+                    ui.small(t("ブラウザがポートの一覧を出します。一度選んだポートは、次からここに並びます", "The browser lists the ports there are. One picked before is offered here"));
+                    if now.is_some() {
+                        ui.separator();
+                        let on = self.serial_lines;
+                        if pick_icon(ui, "↔", on, t("相手の制御線 (CTS / DSR / CD) に従う", "Obey the other side's CTS / DSR / CD")).on_hover_text(t("外すと、いつも送受信できるものとして扱います (3 線だけのケーブル向き)", "Off: they count as on all the time, for cables without them")).clicked() {
+                            acts.push(Action::SerialLines(!on));
+                        }
                     }
                 }
             }

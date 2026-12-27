@@ -60,6 +60,7 @@ export function setup(canvasId) {
         if (document.pointerLockElement !== canvas) mouseButtons = 0;
     });
     watchUpdates();
+    serialWatch();
 }
 
 let mouseDx = 0;
@@ -333,6 +334,318 @@ export function applyUpdate() {
         swReg.waiting.postMessage('activate');
     }
 }
+
+// ------------------------------------------------------------------ serial ports (Web Serial)
+
+// A page sees only the ports the user let it use (serialPick), and of those only what
+// kind they are: `usb:0403:6001`, `bluetooth`, `port`, with #2, #3... for more of a kind.
+
+let serialGranted = [];
+const serialLinks = new Map();
+let serialLast = 0;
+let serialClosing = Promise.resolve();
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** 1: there are serial ports here, 0: not in this browser (or on plain http),
+ * -1: never (the Android app's page). */
+export function serialSupport() { return window.EmuAndroid ? -1 : navigator.serial ? 1 : 0; }
+
+async function serialRefresh() {
+    const seen = {};
+    const hex = (v) => (v || 0).toString(16).padStart(4, '0');
+    serialGranted = (await navigator.serial.getPorts()).map((port) => {
+        const i = port.getInfo();
+        const kind = i.usbVendorId !== undefined ? `usb:${hex(i.usbVendorId)}:${hex(i.usbProductId)}`
+            : i.bluetoothServiceClassId !== undefined ? 'bluetooth' : 'port';
+        const n = seen[kind] = (seen[kind] || 0) + 1;
+        return { key: n > 1 ? `${kind}#${n}` : kind, port };
+    });
+}
+
+function serialWatch() {
+    if (serialSupport() !== 1) return;
+    const refresh = () => serialRefresh().catch(() => { });
+    refresh();
+    navigator.serial.addEventListener('connect', refresh);
+    navigator.serial.addEventListener('disconnect', refresh);
+}
+
+/** The ports the page may use. */
+export function serialPorts() { return serialGranted.map((g) => g.key); }
+
+/** Let the user pick a port in the browser's own list: its key, or "" (cancelled). */
+export async function serialPick() {
+    let port;
+    try {
+        port = await navigator.serial.requestPort();
+    } catch (e) {
+        if (e && e.name === 'NotFoundError') return '';
+        throw e && e.message ? e.message : String(e);
+    }
+    await serialRefresh();
+    const g = serialGranted.find((x) => x.port === port);
+    return g ? g.key : '';
+}
+
+const OPENING = 0, OPEN = 1, MISSING = 2, FAILED = 3;
+/** what a cable without these lines counts as: CTS, DSR, CD on */
+const READY = 7;
+
+/** One open port. What fails is tried again until the link is closed: an adapter can
+ * be pulled out and put back. */
+class SerialLink {
+    constructor(key) {
+        this.key = key;
+        this.state = OPENING;
+        this.error = '';
+        this.refused = false;
+        this.signals = READY;
+        this.format = { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1 };
+        this.lines = { rts: false, dtr: false, brk: false };
+        /** in order: { data }, { format }, { lines } */
+        this.cmds = [];
+        this.wake = () => { };
+        this.rx = [];
+        this.rxBytes = 0;
+        this.gone = false;
+        this.done = this.run();
+    }
+
+    push(c) {
+        this.cmds.push(c);
+        this.wake();
+    }
+
+    close() {
+        this.gone = true;
+        if (this.writer) this.writer.abort().catch(() => { });
+        this.wake();
+    }
+
+    async run() {
+        await serialClosing;
+        // (a moment for the machine to say what format it wants)
+        await this.idle(1);
+        while (!this.gone) {
+            try {
+                await serialRefresh();
+                const g = serialGranted.find((x) => x.key === this.key);
+                if (g) {
+                    await this.serve(g.port);
+                } else {
+                    this.state = MISSING;
+                }
+            } catch (e) {
+                // (a port that was open and broke off is looked for again)
+                this.state = e === this.lost ? MISSING : FAILED;
+                this.error = e && e.message ? e.message : String(e);
+            }
+            this.signals = READY;
+            await this.idle(14);
+        }
+    }
+
+    /** Nothing open: what the machine sends meanwhile is lost, how it sets the port up
+     * is not. */
+    async idle(n) {
+        for (; n > 0 && !this.gone; n--) {
+            await sleep(50);
+            for (const c of this.cmds.splice(0)) this.note(c);
+        }
+    }
+
+    note(c) {
+        if (c.format) this.format = c.format;
+        if (c.lines) this.lines = c.lines;
+    }
+
+    /** Pass bytes both ways until the port is lost (throws) or the link is closed. */
+    async serve(port) {
+        try {
+            await this.open(port);
+            this.state = OPEN;
+            while (!this.gone) {
+                if (this.lost) throw this.lost;
+                if (!this.cmds.length) {
+                    await new Promise((ok) => { this.wake = ok; });
+                    this.wake = () => { };
+                    continue;
+                }
+                const c = this.cmds.shift();
+                this.note(c);
+                if (c.data) await this.write(port, c.data);
+                if (c.lines) await this.drive(port);
+                if (c.format) await this.reformat(port);
+            }
+        } finally {
+            await this.shut(port, false);
+        }
+    }
+
+    async open(port) {
+        // (the default holds 255 bytes)
+        const open = (f) => port.open({ ...f, bufferSize: 16384, flowControl: 'none' });
+        try {
+            await open(this.format);
+            this.opened = this.format;
+            this.refused = false;
+        } catch (e) {
+            // the port may be in use, or not do this format: then it goes on with another
+            const f = this.opened || { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1 };
+            if (same(f, this.format)) throw e;
+            await open(f);
+            this.opened = f;
+            this.refused = true;
+        }
+        this.lost = null;
+        this.stop = false;
+        this.reading = this.read(port);
+        this.broken = false;
+        await this.drive(port);
+        this.watching = this.watch(port);
+    }
+
+    /** `flush`: what was written goes out first. */
+    async shut(port, flush) {
+        this.stop = true;
+        if (this.reader) await this.reader.cancel().catch(() => { });
+        await this.reading;
+        await this.watching;
+        try {
+            if (port.writable) await (flush ? port.writable.close() : port.writable.abort());
+        } catch (e) { }
+        await port.close().catch(() => { });
+    }
+
+    /** The speed of an open port cannot be changed: close it and open it again. */
+    async reformat(port) {
+        // a machine sets its UART up in steps: only what comes out of them counts
+        await sleep(50);
+        for (const c of this.cmds) {
+            if (c.data) break;
+            if (c.format) return;
+        }
+        if (same(this.format, this.opened)) {
+            this.refused = false;
+            return;
+        }
+        await this.shut(port, true);
+        await this.open(port);
+    }
+
+    async write(port, data) {
+        if (!port.writable) return;
+        this.writer = port.writable.getWriter();
+        try {
+            await this.writer.write(data);
+        } catch (e) {
+            // (a port that is gone: the reading side says so)
+            await sleep(20);
+        } finally {
+            this.writer.releaseLock();
+            this.writer = null;
+        }
+    }
+
+    /** RTS, DTR and break; a virtual port may have none. */
+    async drive(port) {
+        const l = this.lines;
+        await port.setSignals({ requestToSend: l.rts, dataTerminalReady: l.dtr }).catch(() => { });
+        if (l.brk !== this.broken) {
+            this.broken = l.brk;
+            await port.setSignals({ break: l.brk }).catch(() => { });
+        }
+    }
+
+    async watch(port) {
+        try {
+            while (!this.stop && !this.lost) {
+                const s = await port.getSignals();
+                this.signals = (s.clearToSend ? 1 : 0) | (s.dataSetReady ? 2 : 0) | (s.dataCarrierDetect ? 4 : 0);
+                await sleep(20);
+            }
+        } catch (e) {
+            this.signals = READY;
+        }
+    }
+
+    async read(port) {
+        let why = null;
+        while (port.readable && !this.stop) {
+            this.reader = port.readable.getReader();
+            try {
+                for (;;) {
+                    const { value, done } = await this.reader.read();
+                    if (done) break;
+                    this.rx.push(value);
+                    this.rxBytes += value.length;
+                    while (this.rxBytes > 65536 && !this.stop) await sleep(20);
+                }
+            } catch (e) {
+                // a framing error, a break, an overrun: a new stream follows. When the
+                // port is gone, none does
+                why = e;
+            }
+            this.reader.releaseLock();
+            this.reader = null;
+            await sleep(1);
+        }
+        if (!this.stop) {
+            this.lost = why || new Error('the port is gone');
+            this.wake();
+        }
+    }
+
+    take(max) {
+        const out = new Uint8Array(Math.min(max, this.rxBytes));
+        let n = 0;
+        while (n < out.length) {
+            const part = this.rx[0].subarray(0, out.length - n);
+            out.set(part, n);
+            n += part.length;
+            if (part.length === this.rx[0].length) this.rx.shift(); else this.rx[0] = this.rx[0].subarray(part.length);
+        }
+        this.rxBytes -= n;
+        return out;
+    }
+}
+
+function same(a, b) {
+    return a.baudRate === b.baudRate && a.dataBits === b.dataBits && a.parity === b.parity && a.stopBits === b.stopBits;
+}
+
+export function serialOpen(key) {
+    serialLinks.set(++serialLast, new SerialLink(key));
+    return serialLast;
+}
+
+export function serialClose(id) {
+    const l = serialLinks.get(id);
+    if (!l) return;
+    serialLinks.delete(id);
+    l.close();
+    // the next link may want the same port
+    serialClosing = Promise.race([Promise.all([serialClosing, l.done]), sleep(3000)]);
+}
+
+export function serialFormat(id, baudRate, dataBits, parity, stopBits) {
+    serialLinks.get(id)?.push({ format: { baudRate, dataBits, parity, stopBits } });
+}
+
+export function serialLines(id, rts, dtr, brk) { serialLinks.get(id)?.push({ lines: { rts, dtr, brk } }); }
+
+export function serialSend(id, data) { serialLinks.get(id)?.push({ data }); }
+
+/** Up to `max` bytes that came in. */
+export function serialTake(id, max) { return serialLinks.get(id)?.take(max) || new Uint8Array(0); }
+
+/** Bits 1-0 the state, 2 the format was refused, 6-4 CD, DSR, CTS. */
+export function serialState(id) {
+    const l = serialLinks.get(id);
+    return l ? l.state | (l.refused ? 4 : 0) | l.signals << 4 : MISSING;
+}
+
+export function serialError(id) { return serialLinks.get(id)?.error || ''; }
 
 // ------------------------------------------------------------------ gamepads
 

@@ -79,6 +79,43 @@ extern "C" {
 
     #[wasm_bindgen(js_name = pollPads)]
     fn poll_pads_raw() -> Array;
+
+    /// Serial ports (Web Serial): 1 yes, 0 not in this browser, -1 never (the Android app).
+    #[wasm_bindgen(js_name = serialSupport)]
+    pub fn serial_support() -> i32;
+    #[wasm_bindgen(js_name = serialPorts)]
+    fn serial_ports_raw() -> Array;
+    #[wasm_bindgen(js_name = serialPick)]
+    fn serial_pick_raw() -> Promise;
+    #[wasm_bindgen(js_name = serialOpen)]
+    pub fn serial_open(key: &str) -> u32;
+    #[wasm_bindgen(js_name = serialClose)]
+    pub fn serial_close(id: u32);
+    #[wasm_bindgen(js_name = serialFormat)]
+    pub fn serial_format(id: u32, baud: u32, data_bits: u8, parity: &str, stop_bits: u8);
+    #[wasm_bindgen(js_name = serialLines)]
+    pub fn serial_lines(id: u32, rts: bool, dtr: bool, brk: bool);
+    #[wasm_bindgen(js_name = serialSend)]
+    pub fn serial_send(id: u32, data: Uint8Array);
+    #[wasm_bindgen(js_name = serialTake)]
+    pub fn serial_take(id: u32, max: u32) -> Vec<u8>;
+    #[wasm_bindgen(js_name = serialState)]
+    pub fn serial_state(id: u32) -> u32;
+    #[wasm_bindgen(js_name = serialError)]
+    pub fn serial_error(id: u32) -> String;
+}
+
+/// The serial ports the user let the page use.
+pub fn serial_ports() -> Vec<String> {
+    serial_ports_raw().iter().filter_map(|k| k.as_string()).collect()
+}
+
+/// Let the user pick a serial port in the browser's list (None: cancelled).
+pub async fn serial_pick() -> Result<Option<String>, String> {
+    match JsFuture::from(serial_pick_raw()).await {
+        Ok(k) => Ok(k.as_string().filter(|k| !k.is_empty())),
+        Err(e) => Err(e.as_string().unwrap_or_else(|| format!("{:?}", e))),
+    }
 }
 
 pub struct KeyEv {
