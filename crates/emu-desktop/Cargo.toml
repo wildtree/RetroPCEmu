@@ -31,6 +31,10 @@ rfd = { version = "0.15", default-features = false }
 # gamepads (Linux reads /dev/input/js* directly, without extra libraries)
 gilrs = "0.11"
 
+# the serial ports' own calls
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["audio"]
 audio = ["dep:cpal"]

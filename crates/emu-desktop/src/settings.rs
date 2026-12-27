@@ -20,10 +20,10 @@ pub struct MachineSettings {
     pub recent: BTreeMap<String, Vec<String>>,
     /// hard disk slot -> the image attached at every start ("Keep attached")
     pub attached: BTreeMap<String, String>,
-    /// serial port (its device's name) -> where it leads: "COM3", "tcp:host:port",
+    /// serial port (its device's name) -> where it leads: "COM3", "/dev/ttyUSB0", "tcp:host:port",
     /// "listen:address:port"
     pub serial: BTreeMap<String, String>,
-    /// a COM port's CTS, DSR and CD reach the machine (else they count as on)
+    /// a serial port's CTS, DSR and CD reach the machine (else they count as on)
     pub serial_lines: bool,
     /// a TCP connection stops at the machine's XOFF until its XON
     pub serial_xon: bool,

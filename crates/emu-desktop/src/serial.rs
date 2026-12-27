@@ -1,4 +1,4 @@
-//! Where a machine's serial port leads: a serial port of this computer (Windows), or a
+//! Where a machine's serial port leads: a serial port of this computer (Windows, Linux), or a
 //! TCP connection, made to another program or taken from one. The bytes are passed on
 //! as they are.
 //!
@@ -14,8 +14,8 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender,
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What to connect to, as written in the settings: `COM3`, `tcp:host:port`,
-/// `listen:address:port`.
+/// What to connect to, as written in the settings: `COM3` (Linux: `/dev/ttyUSB0`),
+/// `tcp:host:port`, `listen:address:port`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Target {
     Com(String),
@@ -31,6 +31,9 @@ impl Target {
         }
         if let Some(a) = s.strip_prefix("listen:") {
             return Target::listen(a);
+        }
+        if cfg!(target_os = "linux") && s.strip_prefix("/dev/").is_some_and(|n| !n.is_empty()) {
+            return Some(Target::Com(s.to_string()));
         }
         let n = s.get(..3).filter(|p| p.eq_ignore_ascii_case("COM")).map(|_| &s[3..])?;
         n.parse::<u32>().ok().map(|n| Target::Com(format!("COM{}", n)))
@@ -379,20 +382,28 @@ impl Port for Tcp {
     }
 }
 
-// ------------------------------------------------------------------ COM ports
+// ------------------------------------------------------------------ serial ports
 
 /// The serial ports this computer has now, in order.
 pub fn com_ports() -> Vec<String> {
-    let mut v: Vec<u32> = com::names().iter().filter_map(|n| n.strip_prefix("COM")?.parse().ok()).collect();
-    v.sort();
-    v.dedup();
-    v.into_iter().map(|n| format!("COM{}", n)).collect()
+    in_order(com::names())
 }
 
-/// Can this program use COM ports here at all?
-pub const HAS_COM: bool = cfg!(windows);
+fn in_order(mut v: Vec<String>) -> Vec<String> {
+    v.retain(|n| Target::parse(n).is_some());
+    // the number at the end as a number: ttyUSB2 before ttyUSB10
+    v.sort_by_cached_key(|n| {
+        let name = n.trim_end_matches(|c: char| c.is_ascii_digit());
+        (name.to_string(), n[name.len()..].parse::<u32>().unwrap_or(0))
+    });
+    v.dedup();
+    v
+}
 
-#[cfg(not(windows))]
+/// Can this program use serial ports here at all?
+pub const HAS_COM: bool = cfg!(any(windows, target_os = "linux"));
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod com {
     use super::*;
 
@@ -401,6 +412,162 @@ mod com {
     }
     pub fn open(_: &str, _: SerialOut) -> io::Result<Tcp> {
         Err(ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod com {
+    use super::*;
+    use emu_modules::emu_core::serial::Parity;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, RawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    pub fn names() -> Vec<String> {
+        names_in(Path::new("/sys/class/tty"))
+    }
+
+    /// The terminals with hardware behind them. The PC's ttyS0-ttyS31 are there with or
+    /// without it; those without have the type 0.
+    pub(super) fn names_in(class: &Path) -> Vec<String> {
+        let Ok(dir) = std::fs::read_dir(class) else { return vec![] };
+        dir.flatten()
+            .filter(|e| {
+                let absent = std::fs::read_to_string(e.path().join("type")).is_ok_and(|t| t.trim() == "0");
+                // (a Bluetooth port has a device only while it is connected)
+                !absent && (e.path().join("device").exists() || e.file_name().to_string_lossy().starts_with("rfcomm"))
+            })
+            .map(|e| format!("/dev/{}", e.file_name().to_string_lossy()))
+            .collect()
+    }
+
+    pub struct Com(File);
+
+    fn ok(r: i32) -> io::Result<()> {
+        if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    pub fn open(name: &str, l: SerialOut) -> io::Result<Com> {
+        // (without O_NONBLOCK the open would wait for a carrier)
+        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(name)?;
+        // SAFETY: the descriptor is open, no memory is passed
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+            return Err(ErrorKind::ResourceBusy.into());
+        }
+        let mut c = Com(file);
+        // nothing is written to what is not a terminal
+        c.get()?;
+        // SAFETY: as above
+        ok(unsafe { libc::ioctl(c.fd(), libc::TIOCEXCL as _) })?;
+        let _ = c.set_format(SerialFormat::default());
+        // SAFETY: as above
+        unsafe { libc::ioctl(c.fd(), libc::TCFLSH as _, libc::TCIFLUSH) };
+        c.set_lines(l)?;
+        Ok(c)
+    }
+
+    /// A virtual port lives on with its other side, and would stay closed to everyone.
+    impl Drop for Com {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor is open, no memory is passed
+            unsafe { libc::ioctl(self.fd(), libc::TIOCNXCL as _) };
+        }
+    }
+
+    /// The state for a format, everything the terminal could do with the characters off.
+    /// One and a half stop bits are there only with five data bits; two do for the others.
+    pub(super) fn termios(t: &mut libc::termios2, f: SerialFormat) {
+        t.c_iflag = libc::IGNBRK;
+        t.c_oflag = 0;
+        t.c_lflag = 0;
+        // no flow control by the driver: the machine's own software sees to that
+        t.c_cflag = libc::BOTHER | libc::CREAD | libc::CLOCAL | libc::HUPCL;
+        t.c_cflag |= match f.data_bits {
+            5 => libc::CS5,
+            6 => libc::CS6,
+            7 => libc::CS7,
+            _ => libc::CS8,
+        };
+        t.c_cflag |= match f.parity {
+            Parity::None => 0,
+            Parity::Odd => libc::PARENB | libc::PARODD,
+            Parity::Even => libc::PARENB,
+        };
+        if f.stop_half_bits > 2 {
+            t.c_cflag |= libc::CSTOPB;
+        }
+        t.c_ispeed = f.usual_baud();
+        t.c_ospeed = f.usual_baud();
+        // a read without a byte is "try again"; one that gives nothing is the end
+        t.c_cc[libc::VMIN] = 1;
+        t.c_cc[libc::VTIME] = 0;
+    }
+
+    /// The driver takes any state and does what it can of it: is that what was asked?
+    pub(super) fn done(asked: &libc::termios2, got: &libc::termios2) -> bool {
+        let what = libc::CSIZE | libc::PARENB | libc::PARODD | libc::CSTOPB;
+        asked.c_cflag & what == got.c_cflag & what && got.c_ospeed.abs_diff(asked.c_ospeed) <= asked.c_ospeed / 40
+    }
+
+    impl Com {
+        fn fd(&self) -> RawFd {
+            self.0.as_raw_fd()
+        }
+
+        fn get(&self) -> io::Result<libc::termios2> {
+            // SAFETY: all zeros are a valid state, and the kernel fills in no more than it
+            unsafe {
+                let mut t: libc::termios2 = std::mem::zeroed();
+                ok(libc::ioctl(self.fd(), libc::TCGETS2 as _, &mut t))?;
+                Ok(t)
+            }
+        }
+    }
+
+    impl Port for Com {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buf) {
+                Ok(0) => Err(ErrorKind::NotFound.into()),
+                r => or_none(r),
+            }
+        }
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            // a little at a time, so that a change of the format does not wait long
+            let mut waiting: libc::c_int = 0;
+            // SAFETY: the kernel writes one int
+            unsafe { libc::ioctl(self.fd(), libc::TIOCOUTQ as _, &mut waiting) };
+            if waiting > 32 {
+                return Ok(0);
+            }
+            or_none(self.0.write(&data[..data.len().min(32)]))
+        }
+        fn set_format(&mut self, f: SerialFormat) -> io::Result<()> {
+            let mut t = self.get()?;
+            termios(&mut t, f);
+            // SAFETY: the structure is the kernel's. (W: once what was written is out)
+            ok(unsafe { libc::ioctl(self.fd(), libc::TCSETSW2 as _, &t) })?;
+            if done(&t, &self.get()?) { Ok(()) } else { Err(ErrorKind::InvalidInput.into()) }
+        }
+        fn set_lines(&mut self, l: SerialOut) -> io::Result<()> {
+            for (on, line) in [(l.rts, libc::TIOCM_RTS), (l.dtr, libc::TIOCM_DTR)] {
+                // (a virtual port may have no such lines)
+                // SAFETY: the kernel reads one int
+                unsafe { libc::ioctl(self.fd(), if on { libc::TIOCMBIS } else { libc::TIOCMBIC } as _, &line) };
+            }
+            // SAFETY: no memory is passed
+            unsafe { libc::ioctl(self.fd(), if l.brk { libc::TIOCSBRK } else { libc::TIOCCBRK } as _) };
+            Ok(())
+        }
+        fn lines(&mut self) -> io::Result<SerialIn> {
+            let mut s: libc::c_int = 0;
+            // SAFETY: the kernel writes one int
+            match ok(unsafe { libc::ioctl(self.fd(), libc::TIOCMGET as _, &mut s) }) {
+                Ok(()) => Ok(SerialIn { cts: s & libc::TIOCM_CTS != 0, dsr: s & libc::TIOCM_DSR != 0, cd: s & libc::TIOCM_CAR != 0 }),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL)) => Ok(SerialIn::READY),
+                Err(e) => Err(e),
+            }
+        }
     }
 }
 
@@ -654,5 +821,137 @@ mod tests {
         let l = Link::new(Target::parse("COM255").unwrap());
         until("no failure reported", || matches!(l.state(), State::Failed(ErrorKind::NotFound, _)));
         assert!(!com_ports().contains(&"COM255".to_string()));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use emu_modules::emu_core::serial::Parity;
+        use std::fs::File;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        /// A pseudo terminal: the other side, and the name of the port.
+        fn pty() -> (File, String) {
+            let mut name = [0u8; 64];
+            // SAFETY: the descriptor is new and handed to the File; the buffer is as long as said
+            let f = unsafe {
+                let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK);
+                assert!(fd >= 0 && libc::grantpt(fd) == 0 && libc::unlockpt(fd) == 0);
+                assert_eq!(libc::ptsname_r(fd, name.as_mut_ptr() as _, name.len()), 0);
+                File::from_raw_fd(fd)
+            };
+            let n = name.iter().position(|b| *b == 0).unwrap();
+            (f, String::from_utf8(name[..n].to_vec()).unwrap())
+        }
+
+        fn link(name: &str) -> Link {
+            let t = Target::parse(name).unwrap();
+            assert_eq!((t.to_string().as_str(), t.shown().as_str(), t.is_com()), (name, name, true));
+            Link::new(t)
+        }
+
+        /// Every byte as it is, both ways: nothing echoed, changed or taken as a command.
+        #[test]
+        fn a_port_passes_every_byte() {
+            let (mut other, name) = pty();
+            let mut l = link(&name);
+            until("does not open", || l.state() == State::Open);
+            let text: Vec<u8> = (0..20_000u32).map(|i| (i * 7 / 3) as u8).collect();
+            let (mut got, mut left) = (vec![], &text[..]);
+            until("bytes are missing on the way in", || {
+                left = &left[other.write(&left[..left.len().min(100)]).unwrap_or(0)..];
+                got.extend(l.receive(300));
+                got.len() >= text.len()
+            });
+            assert!(got == text, "changed on the way in");
+            l.send(text.clone());
+            let (mut back, mut buf) = (Vec::new(), [0u8; 500]);
+            until("bytes are missing on the way out", || {
+                let n = other.read(&mut buf).unwrap_or(0);
+                back.extend_from_slice(&buf[..n]);
+                back.len() >= text.len()
+            });
+            assert!(back == text, "changed on the way out");
+            assert_eq!(l.receive(10), b"", "an echo");
+            // no lines there: they count as on
+            assert_eq!(l.lines(), SerialIn::READY);
+        }
+
+        /// The speed reaches the driver, odd ones too; a format it does not do is said so.
+        #[test]
+        fn a_port_gets_the_machines_format() {
+            let (other, name) = pty();
+            let mut l = link(&name);
+            until("does not open", || l.state() == State::Open);
+            let speed = || {
+                // SAFETY: the kernel fills in the structure
+                unsafe {
+                    let mut t: libc::termios2 = std::mem::zeroed();
+                    assert_eq!(libc::ioctl(other.as_raw_fd(), libc::TCGETS2 as _, &mut t), 0);
+                    t.c_ospeed
+                }
+            };
+            for (baud, want) in [(9765, 9600), (17361, 17361), (19200, 19200)] {
+                l.setup(SerialFormat { baud, ..Default::default() }, SerialOut::default());
+                until("the speed did not change", || speed() == want);
+                assert_eq!(l.refused(), None);
+            }
+            // a pseudo terminal has eight bits and no parity, whatever it is told
+            let f = SerialFormat { data_bits: 7, parity: Parity::Even, ..Default::default() };
+            l.setup(f, SerialOut::default());
+            until("not refused", || l.refused() == Some(f));
+            l.setup(SerialFormat::default(), SerialOut::default());
+            until("still refused", || l.refused().is_none());
+        }
+
+        #[test]
+        fn a_port_is_ours_alone_and_its_end_is_noticed() {
+            let (other, name) = pty();
+            let l = link(&name);
+            until("does not open", || l.state() == State::Open);
+            let second = link(&name);
+            until("opened twice", || matches!(second.state(), State::Failed(ErrorKind::ResourceBusy, _)));
+            drop(l);
+            until("not free again", || second.state() == State::Open);
+            drop(other);
+            until("the end was not noticed", || matches!(second.state(), State::Failed(..)));
+            // no port at all, and something that is not one
+            let l = link("/dev/ttyUSB255");
+            until("no failure reported", || matches!(l.state(), State::Failed(ErrorKind::NotFound, _)));
+            let l = link("/dev/null");
+            until("opened what is no terminal", || matches!(l.state(), State::Failed(..)));
+        }
+
+        #[test]
+        fn the_state_is_what_was_asked_for() {
+            // SAFETY: all zeros are a valid state
+            let mut t: libc::termios2 = unsafe { std::mem::zeroed() };
+            com::termios(&mut t, SerialFormat { baud: 4735, data_bits: 7, parity: Parity::Odd, stop_half_bits: 4 });
+            assert_eq!((t.c_ispeed, t.c_ospeed), (4800, 4800));
+            let what = libc::CSIZE | libc::PARENB | libc::PARODD | libc::CSTOPB | libc::CRTSCTS;
+            assert_eq!(t.c_cflag & what, libc::CS7 | libc::PARENB | libc::PARODD | libc::CSTOPB);
+            let mut got = t;
+            got.c_ospeed = 4808;
+            assert!(com::done(&t, &got));
+            got.c_ospeed = 9600;
+            assert!(!com::done(&t, &got));
+        }
+
+        #[test]
+        fn only_ports_with_hardware_are_listed() {
+            let dir = std::env::temp_dir().join(format!("emu-tty-{}", std::process::id()));
+            for (name, device, kind) in [("ttyS0", true, "4"), ("ttyS1", true, "0"), ("ttyUSB10", true, ""), ("ttyUSB2", true, ""), ("ttyACM0", true, ""), ("tty1", false, ""), ("ptmx", false, ""), ("rfcomm0", false, "")] {
+                std::fs::create_dir_all(dir.join(name)).unwrap();
+                if device {
+                    std::fs::create_dir(dir.join(name).join("device")).unwrap();
+                }
+                if !kind.is_empty() {
+                    std::fs::write(dir.join(name).join("type"), format!("{}\n", kind)).unwrap();
+                }
+            }
+            let v = in_order(com::names_in(&dir));
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(v, ["/dev/rfcomm0", "/dev/ttyACM0", "/dev/ttyS0", "/dev/ttyUSB2", "/dev/ttyUSB10"]);
+        }
     }
 }

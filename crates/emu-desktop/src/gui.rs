@@ -162,7 +162,7 @@ enum Action {
     TapeTurbo(bool),
     /// where this serial port of the machine leads now (None: unplugged)
     Serial(usize, Option<Target>),
-    /// a COM port's CTS, DSR and CD reach the machine, or not
+    /// a serial port's CTS, DSR and CD reach the machine, or not
     SerialLines(bool),
     /// a TCP connection stops at the machine's XOFF, or not
     SerialXon(bool),
@@ -1253,7 +1253,14 @@ impl Gui {
                 None => t("接続済み", "connected").to_string(),
             },
             LinkState::Failed(ErrorKind::NotFound, _) if l.target.is_com() => t("見つかりません", "not found").to_string(),
-            LinkState::Failed(ErrorKind::PermissionDenied, _) if l.target.is_com() => t("ほかのソフトが使っています", "in use by another program").to_string(),
+            LinkState::Failed(ErrorKind::PermissionDenied, _) if l.target.is_com() => {
+                if cfg!(target_os = "linux") {
+                    t("使う権限がありません。dialout グループに入ってください", "no permission: join the dialout group").to_string()
+                } else {
+                    t("ほかのソフトが使っています", "in use by another program").to_string()
+                }
+            }
+            LinkState::Failed(ErrorKind::ResourceBusy, _) if l.target.is_com() => t("ほかのソフトが使っています", "in use by another program").to_string(),
             LinkState::Failed(ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset, _) => t("切断されました。接続し直しています…", "cut off; calling again…").to_string(),
             LinkState::Failed(ErrorKind::AddrInUse, _) => t("このポート番号は使用中です", "this port number is in use").to_string(),
             LinkState::Failed(ErrorKind::ConnectionRefused | ErrorKind::TimedOut, _) => t("相手が応答しません", "no answer").to_string(),
@@ -2565,7 +2572,7 @@ impl Gui {
                         }
                     }
                     if ports.is_empty() {
-                        ui.small(t("(この PC に COM ポートはありません)", "(this computer has no COM port)"));
+                        ui.small(t("(この PC にシリアルポートはありません)", "(this computer has no serial port)"));
                     }
                     for c in ports {
                         let to = Target::Com(c.clone());
