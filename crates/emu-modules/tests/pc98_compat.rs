@@ -496,6 +496,112 @@ fn int1b_read_diagnostic_reads_the_track() {
     assert_ne!(rd(&m, 0x33000), 0, "and the track after it");
 }
 
+/// INT 1Bh reads where the head is unless AH bit 4 asks for the seek, whatever CL says;
+/// DA/UA bit 2 turns the side over, and DH is the H of the IDs in full. Ys has cylinder
+/// 0's IDs also on track 1, with H = 1 on side 0, and Xevious looks for H = 52h.
+#[test]
+fn int1b_seeks_and_turns_the_side_only_when_told() {
+    let src = "
+        cpu 8086
+        org 0
+        mov ax, 3000h
+        mov es, ax
+        xor di, di
+        mov ds, di
+        mov si, 0600h
+        mov ax, 1090h           ; seek to cylinder 5
+        mov cl, 5
+        int 1Bh
+        mov ax, 4690h           ; C = 9: no seek
+        mov cx, 0209h
+        mov dx, 0001h
+        call rd
+        mov ax, 4694h           ; H = 1 on side 0
+        mov cx, 0209h
+        mov dx, 0102h
+        call rd
+        mov ax, 4690h           ; H = 52h
+        mov cx, 0209h
+        mov dx, 5203h
+        call rd
+        mov ax, 5690h           ; with the seek
+        mov cx, 0209h
+        mov dx, 0001h
+        call rd
+        mov byte [0610h], 1
+    stop: hlt
+        jmp stop
+    rd: mov bx, 512
+        mov bp, di
+        push di
+        push si
+        int 1Bh
+        pop si
+        pop di
+        mov [si], ah
+        inc si
+        add di, 512
+        ret
+    ";
+    let mut d = d88_12(&emu_asm::assemble(src).unwrap().bytes);
+    for (i, h) in [(0, 0), (1, 1), (2, 0x52)] {
+        let s = &mut d.tracks[10].sectors[i];
+        (s.c, s.h) = (9, h);
+        s.data[0] = 0xA0 + i as u8;
+    }
+    let mut m = machine();
+    m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();
+    m.run_for(3 * SEC);
+    assert_eq!(rd(&m, 0x610), 1, "all four came back");
+    assert_eq!([0, 1, 2, 3].map(|i| rd(&m, 0x600 + i)), [0; 4], "no error");
+    assert_eq!([0, 1, 2, 3].map(|i| rd(&m, 0x30000 + i * 512)), [0xA0, 0xA1, 0xA2, 18]);
+}
+
+/// INT 1Bh AH = 0Eh / 8Eh: a drive's sides and its 40 or 80 cylinders. With 40 (2D) the
+/// head goes two steps a cylinder. The FDC's result bytes stay at 05D0h.
+#[test]
+fn int1b_mode_makes_the_640kb_drive_step_twice() {
+    let src = "
+        cpu 8086
+        org 0
+        xor ax, ax
+        mov ds, ax
+        mov ax, 0470h           ; as the machine starts: 80 cylinders
+        int 1Bh
+        mov [0600h], ah
+        mov ax, 8E70h           ; 40 cylinders (all units)
+        int 1Bh
+        mov ax, 0470h
+        int 1Bh
+        mov [0601h], ah
+        mov ax, 3000h
+        mov es, ax
+        xor bp, bp
+        mov ax, 5670h
+        mov bx, 256
+        mov cx, 0103h           ; cylinder 3
+        mov dx, 0002h
+        int 1Bh
+        mov [0602h], ah
+        mov byte [0610h], 1
+    stop: hlt
+        jmp stop
+    ";
+    let mut d = emu_chips::d88::Disk::parse_d88(&d88_2dd(&emu_asm::assemble(src).unwrap().bytes)).unwrap().remove(0);
+    for s in &mut d.tracks[12].sectors {
+        s.c = 3; // the 2D disk's cylinder 3 is where a 2DD drive has its 6
+        s.data[0] = 0x33;
+    }
+    let mut m = machine();
+    m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();
+    m.run_for(3 * SEC);
+    assert_eq!(rd(&m, 0x610), 1);
+    assert_eq!((rd(&m, 0x600) & 5, rd(&m, 0x601) & 5), (5, 1), "SENSE: two sides, 80 then 40 cylinders");
+    assert_eq!(rd(&m, 0x5CA), 0x0F, "F2DD_MODE");
+    assert_eq!((rd(&m, 0x602), rd(&m, 0x30000)), (0, 0x33), "read at two steps a cylinder");
+    assert_eq!([0, 1, 6].map(|i| rd(&m, 0x5D0 + i)), [0, 0, 1], "ST0, ST1 and N");
+}
+
 /// An N88-BASIC(86) disk: track 0 is single density, 26 sectors of 128 bytes.
 #[test]
 fn boots_a_2hd_disk_with_an_fm_track_0_into_1fe0() {
@@ -641,6 +747,31 @@ fn int18_42_shows_the_upper_or_lower_200_lines() {
         assert_eq!(px(0, 2) & 0x0000FF, 0x0000FF, "{:02X}: VRAM line 1 on raster 2", ch);
         assert_eq!(px(0, 4), 0, "{:02X}: raster 4 (line 2) empty", ch);
     }
+}
+
+/// Without any mode set, the graphics have 200 lines, each on an even raster with a
+/// blank one after it, as NEC's start-up code leaves them: Ys only starts the GDC.
+#[test]
+fn the_graphics_start_with_200_lines() {
+    let src = "
+        cpu 8086
+        org 0
+        mov al, 0Dh
+        out 0A2h, al
+        mov ax, 0B800h          ; G plane: lines 0, 1 and 199
+        mov es, ax
+        mov byte [es:0], 0FFh
+        mov byte [es:80], 0FFh
+        mov byte [es:199 * 80], 0FFh
+    stop: hlt
+        jmp stop
+    ";
+    let mut m = machine();
+    m.insert_media("fdd0", fdi_2hd(&emu_asm::assemble(src).unwrap().bytes), "boot.fdi").unwrap();
+    m.run_for(2 * SEC);
+    let f = m.screen(0).unwrap();
+    let lit: Vec<usize> = (0..400).filter(|y| f.pixels[y * f.width as usize] & 0xFFFFFF != 0).collect();
+    assert_eq!(lit, [0, 2, 398]);
 }
 
 /// Keys with GRPH, CTRL and SHIFT through INT 18h 00h, then the 20-line mode

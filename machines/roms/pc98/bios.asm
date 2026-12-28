@@ -75,6 +75,7 @@ DISK_EQUIP      equ 055Ch
 DISK_INTL       equ 055Eh       ; bit n: the 1MB interface's unit n; bit 7 (unused by NEC): in INT 1Bh
 DISK_INTH       equ 055Fh       ; bit 4 + n: the 640KB one's
 DISK_RESULT     equ 0564h       ; ST0 .. of the 1MB units, 8 bytes each
+F2DD_RW         equ 05D0h       ; ST0 .. N of the 640KB interface's last command, 7 bytes
 F2DD_RESULT     equ 05D8h       ; ST0, PCN of the 640KB units, 2 bytes each
 DISK_BOOT       equ 0584h
 CA_TIM_CNT      equ 058Ah
@@ -223,9 +224,9 @@ start_beep:
         out     73h, al
         ret
 
-; the memory check, as NEC's BIOS shows it: "MEMORY    KB" at the top left, then the
-; sum as each 64KB block is cleared (30ms each), up to 640KB. NEC's only clears them
-; too. The first two hold the work area and the stack and were cleared at reset, so
+; the memory count: "MEMORY    KB" at the top left, then the sum as each 64KB block is
+; cleared (30ms each), up to 640KB. Nothing is read back, and NEC's " OK" at the end is
+; not shown. The first two hold the work area and the stack and were cleared at reset, so
 ; they are only read, which takes the same time.
 mem_check:
         mov     dx, 0E120h              ; a blank screen
@@ -736,7 +737,9 @@ gprms:  cs lodsb
         loop    gprms
         ret
 
-; the CRT at reset: 80 x 25, 400 lines, both screens set up, text on
+; the CRT at reset: 80 x 25, 400 lines, both screens set up, text on; the graphics
+; with 200 lines, each shown twice, as NEC's ITF leaves them (flip-flop 4 on, CSRFORM
+; 01h 00h 01h): software such as Ys only starts the GDC and draws
 crt_init:
         mov     al, 0Eh                 ; SYNC (display off)
         call    tcmd
@@ -786,10 +789,15 @@ crt_init:
         mov     si, pram_graph
         mov     cx, 8
         call    gprms
+        mov     al, 4Bh                 ; CSRFORM: 2 lines a row
+        call    gcmd
+        mov     si, csr_200
+        mov     cx, 3
+        call    gprms
         mov     al, 0Ch
         call    gcmd
-        ; mode flip-flops: attributes = vertical line, colour, 80 columns, 400
-        ; lines, no dot access to the CG
+        ; mode flip-flops: attributes = vertical line, colour, 80 columns, graphics
+        ; of 200 lines (the odd ones blank), no dot access to the CG
         mov     si, mode1_init
         mov     cx, 7
 .ff:    cs lodsb
@@ -836,9 +844,10 @@ crt_init:
 sync_text:  db  10h, 4Eh, 07h, 25h, 07h, 07h, 90h, 65h
 sync_graph: db  02h, 26h, 03h, 11h, 83h, 07h, 90h, 65h
 csr_25:     db  0Fh, 00h, 7Bh
+csr_200:    db  01h, 00h, 01h
 pram_text:  db  00h, 00h, 00h, 19h, 00h, 00h, 00h, 00h
 pram_graph: db  00h, 00h, 00h, 19h, 00h, 00h, 00h, 00h
-mode1_init: db  00h, 02h, 04h, 06h, 08h, 0Ah, 0Ch
+mode1_init: db  00h, 02h, 04h, 06h, 09h, 0Ah, 0Ch
 
 ; ---- CRT
 ; 0Ah: mode AL (bit 0: 20 lines, 1: 40 columns, 2: simple graphics, 3: CG dot access)
@@ -1335,9 +1344,8 @@ int1b:
         xor     bx, bx
         mov     bl, cl
         mov     [bp+L_C], bx
-        mov     bl, dh
-        and     bl, 1
-        mov     [bp+L_H], bx
+        mov     bl, dh                  ; the whole byte is the IDs' H (Xevious looks for
+        mov     [bp+L_H], bx            ; 52h), bit 0 the head
         mov     bl, dl
         mov     [bp+L_R], bx
         mov     bl, ch
@@ -1419,7 +1427,7 @@ int1b:
         cmp     al, 03h
         je      .ok
         cmp     al, 0Eh
-        je      .ok
+        je      .mode
         cmp     al, 04h
         je      .sense
         cmp     al, 07h
@@ -1438,8 +1446,20 @@ int1b:
         je      .rw
         cmp     al, 01h
         je      .rw
-.ok:    xor     ah, ah                  ; 03h, 0Eh and unknown commands: done
+.ok:    xor     ah, ah                  ; 03h and unknown commands: done
         jmp     .ret
+.mode:  call    fd_mode                 ; 0Eh / 8Eh: AL's bits 0-3 into the drives' mode:
+        mov     al, [bp+L_AX]           ; two sides / 80 cylinders, one bit a unit
+        and     al, 0Fh
+        mov     ah, 0F0h
+        test    byte [bp+L_AX+1], 80h
+        jz      .m
+        mov     cl, 4
+        shl     al, cl
+        mov     ah, 0Fh
+.m:     and     [bx], ah
+        or      [bx], al
+        jmp     .ok
 .sense: mov     al, 04h             ; SENSE DRIVE STATUS
         call    fdc_out
         mov     al, [bp+L_HU]
@@ -1450,17 +1470,21 @@ int1b:
         mov     al, [bp+L_ST]       ; ST3
         test    al, 20h
         jz      .ret
-        mov     ah, 01h             ; double-sided (the 1MB / 640KB drives always)
-        test    byte [bp+L_CH], 1
-        jz      .s1m
-        mov     cl, [bp+L_AX]       ; 640KB: bit 2 = 80 cylinders (F2HD_MODE bit 4 + unit)
+        mov     ah, 01h             ; double-sided
+        mov     cl, [bp+L_AX]
+        test    cl, 80h
+        jnz     .s1m
+        mov     ch, cl
+        and     ch, 0F0h
+        cmp     ch, 30h
+        je      .s1m
+        call    fd_mode             ; 1xh, 5xh, 7xh: as the mode says (0Eh, 8Eh); bit 2 =
+        mov     ch, [bx]            ; 80 cylinders
         and     cl, 3
-        add     cl, 4
-        xor     bx, bx
-        mov     ds, bx              ; (BX and DS are restored on the way out)
-        mov     ch, [F2HD_MODE]
         shr     ch, cl
-        test    ch, 1
+        mov     ah, ch
+        and     ah, 01h
+        test    ch, 10h
         jz      .s1m
         or      ah, 04h
 .s1m:   test    al, 40h
@@ -1476,8 +1500,7 @@ int1b:
         call    fdc_seek
         jmp     .ret
 .readid:
-        mov     al, [bp+L_C]
-        call    fdc_seek
+        call    op_seek
         or      ah, ah
         jnz     .ret
         mov     al, 0Ah
@@ -1501,8 +1524,7 @@ int1b:
         mov     [bp+F_DX], al
         jmp     .ret
 .format:
-        mov     al, [bp+L_C]
-        call    fdc_seek
+        call    op_seek
         or      ah, ah
         jnz     .ret
         mov     cx, [bp+L_SPT]
@@ -1560,20 +1582,20 @@ spt_640:        dw      16, 16, 8, 5, 2, 1, 1, 1
 spt_144:        dw      36, 36, 18, 9, 4, 2, 1, 1
 
 ; L_HU = head << 2 | unit
+; (DA/UA bit 2 turns the disk's side over, as in NEC's BIOS: DH is then only the H of
+; the sectors' IDs. Ys has H = 1 on side 0)
 set_hu: mov     al, [bp+L_H]
         shl     al, 1
         shl     al, 1
-        mov     ah, [bp+L_AX]
-        and     ah, 3
-        or      al, ah
+        xor     al, [bp+L_AX]
+        and     al, 7
         mov     [bp+L_HU], al
         ret
 
 ; read (06h, 02h), write (05h), verify (01h) [bp+L_BYTES] bytes at ES:DI: one
 ; sector a command. AH = result.
 fdc_rw:
-        mov     al, [bp+L_C]
-        call    fdc_seek
+        call    op_seek
         or      ah, ah
         jnz     .x
         mov     al, [bp+L_AX+1]
@@ -1648,16 +1670,15 @@ fdc_rw:
         je      .done
         test    byte [bp+L_AX+1], 80h   ; multi-track: side 1 next
         jz      .cyl
-        cmp     word [bp+L_H], 0
-        jne     .cyl
-        mov     word [bp+L_H], 1
+        test    byte [bp+L_H], 1
+        jnz     .cyl
+        inc     word [bp+L_H]
         call    set_hu
         jmp     .sec
 .cyl:   mov     word [bp+L_H], 0
         test    byte [bp+L_AX+1], 80h
         jnz     .h0
         mov     al, [bp+F_DX+1]         ; without MT: the same side
-        and     al, 1
         mov     [bp+L_H], al
 .h0:    call    set_hu
         inc     word [bp+L_C]
@@ -1847,9 +1868,47 @@ fdc_res:
         pop     cx
         ret
 
-; seek the drive to cylinder AL: AH = 0, or E0h / 60h
+; the seek before a read, write, ID or format, only when AH bit 4 asks for it, as NEC's
+; BIOS: else the head stays where it is, and CL is only the C of the sectors' IDs (a 40
+; track disk in an 80 track drive has them at every other cylinder). AH as fdc_seek
+op_seek:
+        xor     ah, ah
+        test    byte [bp+L_AX+1], 10h
+        jz      .x
+        mov     al, [bp+L_C]
+        jmp     fdc_seek
+.x:     ret
+
+; BX = the address of the interface's mode byte, DS = 0
+fd_mode:
+        xor     bx, bx
+        mov     ds, bx                  ; (int1b gives DS and BX back)
+        mov     bx, F2HD_MODE
+        test    byte [bp+L_CH], 1
+        jz      .x
+        mov     bx, F2DD_MODE
+.x:     ret
+
+; seek the drive to cylinder AL: AH = 0, or E0h / 60h. The head goes two steps a
+; cylinder for a 40 cylinder disk (2D): DA/UA bit 7 = 0 and the unit's mode bit 4-7 = 0
 fdc_seek:
-        push    ax
+        test    byte [bp+L_AX], 80h
+        jnz     .one
+        push    bx
+        push    cx
+        push    ds
+        call    fd_mode
+        mov     cl, [bp+L_AX]
+        and     cl, 3
+        mov     ah, 10h
+        shl     ah, cl
+        test    [bx], ah
+        pop     ds
+        pop     cx
+        pop     bx
+        jnz     .one
+        shl     al, 1
+.one:   push    ax
         mov     al, 0Fh
         call    fdc_out
         mov     al, [bp+L_HU]
@@ -1956,8 +2015,33 @@ fd_keep:
         pop     bx
         ret
 
-; the result of a read / write / ID / format (L_ST): AH
+; the result of a read / write / ID / format (L_ST): AH. The FDC's bytes stay in the
+; work area (1MB: per unit, 640KB: 05D0h) as NEC's BIOS leaves them: Xevious looks there
 fdc_status:
+        push    bx
+        push    cx
+        push    si
+        push    ds
+        xor     bx, bx
+        mov     ds, bx
+        mov     bx, F2DD_RW
+        test    byte [bp+L_CH], 1
+        jnz     .w
+        mov     bl, [bp+L_AX]
+        and     bx, 3
+        mov     cl, 3
+        shl     bx, cl
+        add     bx, DISK_RESULT
+.w:     xor     si, si
+.c:     mov     al, [bp+si+L_ST]
+        mov     [bx+si], al
+        inc     si
+        cmp     si, 7
+        jb      .c
+        pop     ds
+        pop     si
+        pop     cx
+        pop     bx
         xor     ah, ah
         mov     al, [bp+L_ST]       ; ST0
         test    al, 0C0h
