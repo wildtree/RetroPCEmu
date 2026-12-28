@@ -41,8 +41,8 @@
 # CG window follow NEC's PC-9800 technical data books. The machine, its chips and
 # its picture are tested with small programs of our own
 # (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh; interrupt INT6
-# by default, a switch) is the host mouse once a click on the screen captures
-# it. The SASI board has no ROM here (see parts/pc9801vm2_hw.toml), so NEC's BIOS
+# by default, a switch) is the host mouse once a double click on the screen
+# captures it. The SASI board has no ROM here (see parts/pc9801vm2_hw.toml), so NEC's BIOS
 # does not boot from a hard disk. Not emulated: the printer.
 
 include = ["parts/pc9801vm2_hw.toml"]

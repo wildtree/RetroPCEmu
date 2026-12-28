@@ -413,9 +413,10 @@ pub struct WebApp {
     pad_sent: HashMap<u32, (u32, u32)>,
     /// what the on-screen pad (the soft keyboard's gamepad page) last sent
     soft_pad: u32,
-    /// the canvas holds the pointer lock: the mouse drives the machine's (a click on
-    /// the screen of a machine that has one; Esc, the menu key or Ctrl+F10 ends it)
+    /// the canvas holds the pointer lock: the mouse drives the machine's (a double
+    /// click on the screen of a machine that has one; Esc, the menu key or Ctrl+F10 ends it)
     mouse_locked: bool,
+    mouse_clicks: emu_ui::MouseClicks,
     /// its motion not sent yet (less than a pixel)
     mouse_d: (f64, f64),
     mouse_buttons: u32,
@@ -572,6 +573,7 @@ impl WebApp {
             pad_sent: HashMap::new(),
             soft_pad: 0,
             mouse_locked: false,
+            mouse_clicks: Default::default(),
             mouse_d: (0.0, 0.0),
             mouse_buttons: 0,
             pads: vec![],
@@ -2238,12 +2240,13 @@ impl WebApp {
                     };
                     let rect = egui::Rect::from_center_size(avail.center(), size);
                     ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                    // a click on the screen of a machine with a mouse captures it (the
+                    // a double click on the screen of a machine with a mouse captures it (the
                     // browser still counts the click as the user's gesture next frame)
-                    if mouse && !self.mouse_locked && !panel_open && !ctx.is_pointer_over_area() {
-                        if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
-                            glue::mouse_lock();
-                        }
+                    let free = mouse && !self.mouse_locked && !panel_open && !ctx.is_pointer_over_area();
+                    match self.mouse_clicks.update(ctx, rect, free) {
+                        Some(emu_ui::MouseClick::Capture) => glue::mouse_lock(),
+                        Some(emu_ui::MouseClick::Hint) => self.notify(t("ダブルクリックでマウスを使えます", "Double-click to use the mouse in the machine")),
+                        None => {}
                     }
                 }
                 _ => {

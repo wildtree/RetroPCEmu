@@ -503,12 +503,13 @@ pub struct Gui {
     /// last check of the audio output stream
     audio_check: Instant,
     fps: f32,
-    /// the host mouse drives the machine's mouse (a click on the screen of a machine
-    /// that has one; the menu key, Ctrl+F10 or losing the focus lets it go): the
+    /// the host mouse drives the machine's mouse (a double click on the screen of a
+    /// machine that has one; the menu key, Ctrl+F10 or losing the focus lets it go): the
     /// motion not sent yet, and the buttons. `grab_req`: capture (true) or let go,
     /// done where the window is at hand
     mouse_grab: bool,
     grab_req: Option<bool>,
+    mouse_clicks: emu_ui::MouseClicks,
     mouse_d: (f64, f64),
     mouse_buttons: u32,
     quit: bool,
@@ -756,6 +757,7 @@ impl Gui {
             fps: 0.0,
             mouse_grab: false,
             grab_req: None,
+            mouse_clicks: Default::default(),
             mouse_d: (0.0, 0.0),
             mouse_buttons: 0,
             quit: false,
@@ -2105,11 +2107,12 @@ impl Gui {
                 };
                 let rect = egui::Rect::from_center_size(avail.center(), size);
                 ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                // a click on the screen of a machine with a mouse captures the host's
-                if mouse && !self.mouse_grab && !panel_open && !ctx.is_pointer_over_area() {
-                    if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
-                        self.grab_req = Some(true);
-                    }
+                // a double click on the screen of a machine with a mouse captures the host's
+                let free = mouse && !self.mouse_grab && !panel_open && !ctx.is_pointer_over_area();
+                match self.mouse_clicks.update(ctx, rect, free) {
+                    Some(emu_ui::MouseClick::Capture) => self.grab_req = Some(true),
+                    Some(emu_ui::MouseClick::Hint) => self.notify(t("ダブルクリックでマウスを使えます", "Double-click to use the mouse in the machine")),
+                    None => {}
                 }
             }
         });

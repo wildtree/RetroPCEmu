@@ -9,9 +9,11 @@ use egui::{Context, Rect, Response, Ui};
 
 mod debugger;
 mod keyboard;
+mod mouse;
 mod pad;
 pub use debugger::{stop_reason_text, DebugCmd, Debugger};
 pub use keyboard::{fitting, placement, KbdPlace, Placement, SoftKeyboard, MARGIN as KBD_MARGIN};
+pub use mouse::{MouseClick, MouseClicks};
 
 /// Shown under the version in the About dialogs.
 pub const COPYRIGHT: &str = "Copyright © 2026 wildtree with Claude Code";

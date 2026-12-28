@@ -68,7 +68,7 @@ let mouseDy = 0;
 let mouseButtons = 0;
 let pointerMoved = false;
 
-/** Ask for the pointer lock on the canvas (after a click: the browser wants one). */
+/** Ask for the pointer lock on the canvas (after a double click: the browser wants a gesture). */
 export function mouseLock() {
     if (canvas && canvas.requestPointerLock && document.pointerLockElement !== canvas) {
         const r = canvas.requestPointerLock();
