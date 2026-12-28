@@ -57,7 +57,9 @@
 //! full-width character's left half shows its right half whatever its code (NEC's
 //! N88-BASIC(86) puts a mark there, 0087h), except after a user character: there
 //! the cell's own code counts. Two cells with the same right half's code are the
-//! two halves too (the boot sector of MS-DOS 3.3 writes its message so). Attributes (even
+//! two halves too (the boot sector of MS-DOS 3.3 writes its message so). A user
+//! character's right half may have the mark in the second byte instead (NEC's VM
+//! demonstration disk writes 5663h, 56E3h). Attributes (even
 //! bytes at A2000h): bit 0 shown (0 = secret), 1 blink, 2 reverse, 3 underline,
 //! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B. Secret
 //! and blink hide the character only; reverse then inverts the cell (a secret one
@@ -130,16 +132,24 @@ pub struct Pc98Video {
 }
 
 /// The GDC's words on the graphic VRAM: dot 0 is the leftmost pixel, the MSB of
-/// the word's first byte.
+/// the word's first byte. Planes B, R and G are at 4000h, 8000h and C000h, the
+/// 16-colour board's I at 0 (NEC's BIOS and LIO draw there).
 struct GVram<'a> {
     mem: &'a mut [u8],
     page: usize,
     planes: u32,
 }
 
+impl GVram<'_> {
+    /// The plane (B R G I) of a GDC address.
+    fn plane(addr: u32) -> u32 {
+        ((addr >> 14) + 3) & 3
+    }
+}
+
 impl GdcVram for GVram<'_> {
     fn read_word(&mut self, addr: u32) -> u16 {
-        let plane = (addr >> 14) & 3;
+        let plane = Self::plane(addr);
         if plane >= self.planes {
             return 0xFFFF;
         }
@@ -147,7 +157,7 @@ impl GdcVram for GVram<'_> {
         u16::from_le_bytes([self.mem[o].reverse_bits(), self.mem[o + 1].reverse_bits()])
     }
     fn write_word(&mut self, addr: u32, v: u16) {
-        let plane = (addr >> 14) & 3;
+        let plane = Self::plane(addr);
         if plane >= self.planes {
             return;
         }
@@ -541,6 +551,7 @@ impl Pc98Video {
                             left_half = Some(code);
                         }
                     }
+                    let right_mark = code & 0x80 != 0 || (kanji && user_char(code) && code & 0x8000 != 0);
                     let shown = attr & 0x01 != 0 && (attr & 0x02 == 0 || blink_on);
                     let mut bits = if !shown {
                         0
@@ -551,7 +562,7 @@ impl Pc98Video {
                     } else if let Some(gl) = glyph_line {
                         match right_of {
                             Some(k) => self.pattern(font, k, gl, true),
-                            None if kanji => self.pattern(font, code & !0x80, gl, code & 0x80 != 0 && left_half.is_none()),
+                            None if kanji => self.pattern(font, code & !0x80, gl, right_mark && left_half.is_none()),
                             None => self.pattern(font, code, gl, false),
                         }
                     } else {
@@ -570,7 +581,7 @@ impl Pc98Video {
                     if cursor_line && word as u32 == (g.ead & 0xFFF) {
                         cursor = true;
                         // on a full-width character's left half it covers both halves
-                        cursor_next = kanji && (code & 0x80 == 0 || left_half.is_some()) && !(0x09..=0x0B).contains(&(code & 0x7F));
+                        cursor_next = kanji && (!right_mark || left_half.is_some()) && !(0x09..=0x0B).contains(&(code & 0x7F));
                     }
                     if cursor {
                         bits = !bits;
@@ -607,7 +618,12 @@ impl Pc98Video {
 /// half-width one (rows 29h-2Bh) nor a user character.
 fn full_width_rom(code: u16) -> bool {
     let c1 = (code & 0x7F) as usize;
-    c1 != 0 && !(0x09..=0x0B).contains(&c1) && !(0x56..0x56 + USER_ROWS).contains(&c1)
+    c1 != 0 && !(0x09..=0x0B).contains(&c1) && !user_char(code)
+}
+
+/// A user-defined character (JIS rows 76h-77h).
+fn user_char(code: u16) -> bool {
+    (0x56..0x56 + USER_ROWS).contains(&((code & 0x7F) as usize))
 }
 
 /// A digital colour (bit 0 blue, 1 red, 2 green).

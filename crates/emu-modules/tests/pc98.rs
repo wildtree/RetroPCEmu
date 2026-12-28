@@ -577,6 +577,32 @@ fn cg_window_odd_bytes_for_user_characters() {
     assert_eq!(m.mem_read("main", 0xA4001), Some(KANJI.1));
 }
 
+/// The mark of a user character's right half: bit 7 of either byte.
+#[test]
+fn user_character_halves() {
+    let mut m = idle(&[]);
+    text_on(&mut m);
+    // 7663h: the left half solid, the right half with the last dot only
+    out(&mut m, 0x68, 0x0B);
+    out(&mut m, 0xA1, 0x63);
+    out(&mut m, 0xA3, 0x56);
+    for line in 0..16 {
+        out(&mut m, 0xA5, 0x20 | line);
+        out(&mut m, 0xA9, 0xFF);
+        out(&mut m, 0xA5, line);
+        out(&mut m, 0xA9, 0x01);
+    }
+    for (i, b) in [0x56, 0x63, 0x56, 0xE3, 0x56, 0x63, 0xD6, 0x63].into_iter().enumerate() {
+        wr(&mut m, 0xA0000 + i as u32, b);
+        wr(&mut m, 0xA2000 + (i as u32 & !1), 0xE1);
+    }
+    m.run_for(40 * MS);
+    for x in [0, 16] {
+        assert_eq!((pixel(&m, x, 5), pixel(&m, x + 7, 5)), (0xFFFFFF, 0xFFFFFF), "left at {}", x);
+        assert_eq!((pixel(&m, x + 8, 5), pixel(&m, x + 15, 5)), (0, 0xFFFFFF), "right at {}", x + 8);
+    }
+}
+
 #[test]
 fn cg_ports_read_the_font() {
     let mut m = idle(&[]);
@@ -686,20 +712,20 @@ fn gdc_draws_lines_and_rectangles() {
     gdc(&mut m, 0xA2, 0x23, &[]); // WDAT mode: set
     gdc(&mut m, 0xA2, 0x78, &[0xFF, 0xFF]); // PRAM 8-9: solid pattern
     // a 16-dot line along +x from (0, 10) in plane B
-    gdc(&mut m, 0xA2, 0x49, &[0x90, 0x01, 0x00]);
+    gdc(&mut m, 0xA2, 0x49, &[0x90, 0x41, 0x00]);
     gdc(&mut m, 0xA2, 0x4C, &[0x0A, 0x0F, 0x00, 0xF1, 0x3F, 0xE2, 0x3F, 0x00, 0x00]);
     gdc(&mut m, 0xA2, 0x6C, &[]);
     let row = 0xA8000 + 10 * 80;
     assert_eq!((rd(&m, row), rd(&m, row + 1), rd(&m, row + 2)), (0xFF, 0xFF, 0x00));
     // a 45-degree line: (0, 40) to (7, 47) along dir 1
-    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x06, 0x00]);
+    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x46, 0x00]);
     gdc(&mut m, 0xA2, 0x4C, &[0x09, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x0E, 0x00]);
     gdc(&mut m, 0xA2, 0x6C, &[]);
     for i in 0..8 {
         assert_eq!(rd(&m, 0xA8000 + (40 + i) * 80), 0x80 >> i, "diagonal line {}", i);
     }
     // a rectangle in plane G at (0, 20): 8 dots down, 4 right, 8 up, 4 left
-    gdc(&mut m, 0xA2, 0x49, &[0x20, 0x83, 0x00]);
+    gdc(&mut m, 0xA2, 0x49, &[0x20, 0xC3, 0x00]);
     gdc(&mut m, 0xA2, 0x4C, &[0x40, 0x03, 0x00, 0x08, 0x00, 0x04, 0x00, 0xFF, 0x3F]);
     gdc(&mut m, 0xA2, 0x6C, &[]);
     let g = |y: u32| rd(&m, 0xB8000 + y * 80);
@@ -718,6 +744,26 @@ fn gdc_draws_lines_and_rectangles() {
     assert_eq!(inp(&mut m, 0xA0) & 1, 1, "data ready");
     let curd: Vec<u8> = (0..5).map(|_| inp(&mut m, 0xA2)).collect();
     assert_eq!(curd, vec![0x34, 0x12, 0x00, 0x08, 0x00]);
+}
+
+/// The planes in the graphic GDC's addresses: I at 0, B at 4000h, R at 8000h, G at
+/// C000h (N88-BASIC(86) outlines with the GDC, then paints a plane with the CPU).
+#[test]
+fn gdc_addresses_of_the_planes() {
+    let mut m = idle(&[]);
+    graphics_on(&mut m);
+    gdc(&mut m, 0xA2, 0x23, &[]);
+    gdc(&mut m, 0xA2, 0x78, &[0xFF, 0xFF]);
+    for (hi, seg) in [(0x00, 0xE0000u32), (0x40, 0xA8000), (0x80, 0xB0000), (0xC0, 0xB8000)] {
+        // 8 dots from the left of line 0
+        gdc(&mut m, 0xA2, 0x49, &[0x00, hi, 0x00]);
+        gdc(&mut m, 0xA2, 0x4C, &[0x0A, 0x07, 0x00, 0xF9, 0x3F, 0xF2, 0x3F, 0x00, 0x00]);
+        gdc(&mut m, 0xA2, 0x6C, &[]);
+        for s in [0xA8000, 0xB0000, 0xB8000, 0xE0000] {
+            assert_eq!(rd(&m, s), if s == seg { 0xFF } else { 0 }, "{:02X}00h: {:05X}", hi, s);
+        }
+        wr(&mut m, seg, 0);
+    }
 }
 
 /// The graphic GDC at 5MHz, set as NEC's BIOS does: 80 display cycles and PITCH 80
@@ -739,7 +785,7 @@ fn the_graphic_gdc_at_5mhz_has_the_same_screen() {
     // a 45-degree line: (0, 40) to (7, 47) along dir 1
     gdc(&mut m, 0xA2, 0x23, &[]);
     gdc(&mut m, 0xA2, 0x78, &[0xFF, 0xFF]);
-    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x06, 0x00]);
+    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x46, 0x00]);
     gdc(&mut m, 0xA2, 0x4C, &[0x09, 0x07, 0x40, 0x07, 0x00, 0x00, 0x00, 0x0E, 0x00]);
     gdc(&mut m, 0xA2, 0x6C, &[]);
     for i in 0..8 {
