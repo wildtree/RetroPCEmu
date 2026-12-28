@@ -28,7 +28,7 @@
 //!          STATUS answers C0h / C8h + the unit. NEC's PC-98 BIOS files that status in its
 //!          work area, where software waits for a disk to be changed)
 
-use crate::d88::Disk;
+use crate::d88::{Disk, Sector};
 use crate::swap;
 use emu_core::{MediaCmd, MediaInfo, MediaKind, MediaStatus};
 use emu_core::state::StateField;
@@ -426,7 +426,9 @@ impl Upd765 {
         pcn * 2 + self.hd as usize
     }
 
-    /// Locate the sector (C,H,R,N) on the current track.
+    /// Locate the sector (C,H,R,N) on the current track. Of several with the same ID
+    /// the first one, but reading it again gets the next as the disk goes round (an
+    /// image keeps a sector whose bytes change with every read as several of them).
     fn find_sector(&mut self) -> Option<usize> {
         let mf = self.cmd[0] & 0x40 != 0;
         let t = self.track_index();
@@ -435,7 +437,10 @@ impl Upd765 {
         let track = d.tracks.get(t)?;
         let any = !self.check_density;
         let fm0 = fm_track0(d, t);
-        track.sectors.iter().position(|s| s.c == c && s.h == h && s.r == r && s.n == n && (any || (s.density & 0x40 == 0 && !fm0) == mf))
+        let hit = |s: &Sector| s.c == c && s.h == h && s.r == r && s.n == n && (any || (s.density & 0x40 == 0 && !fm0) == mf);
+        let again = self.sec_index.filter(|&i| track.sectors.get(i).is_some_and(hit));
+        let next = again.and_then(|i| track.sectors[i + 1..].iter().position(hit).map(|k| i + 1 + k));
+        next.or_else(|| track.sectors.iter().position(hit))
     }
 
     fn start_rw(&mut self, write: bool, ctx: &mut Ctx) {
@@ -570,7 +575,8 @@ impl Upd765 {
     fn sector_done(&mut self, write: bool, ctx: &mut Ctx) {
         if write {
             let t = self.track_index();
-            let si = self.sec_index.unwrap();
+            // (forgotten: reading it back finds the one written)
+            let si = self.sec_index.take().unwrap();
             let buf = std::mem::take(&mut self.buf);
             let us = self.us;
             if let Some(d) = self.drives[us].disk_mut() {
@@ -585,7 +591,7 @@ impl Upd765 {
         self.set_int(false, ctx);
         self.clear_byte(ctx);
         if self.tc {
-            self.end_normal(ctx);
+            self.end_tc(ctx);
         } else if self.stop_after {
             // error: the result reports the sector that failed
             self.rw_result(0x40, ctx);
@@ -611,6 +617,17 @@ impl Upd765 {
             }
         } else {
             self.r = self.r.wrapping_add(1);
+        }
+    }
+
+    /// TC in a sector or right after it. The chip still reads on to the CRC, and a
+    /// bad one ends the command abnormally (Hydlide 3's copy protection reads 512
+    /// bytes of a 2048 byte sector and wants the error).
+    fn end_tc(&mut self, ctx: &mut Ctx) {
+        if self.stop_after && self.st1 & 0x20 != 0 {
+            self.rw_result(0x40, ctx);
+        } else {
+            self.end_normal(ctx);
         }
     }
 
@@ -850,7 +867,7 @@ impl Upd765 {
                     if self.phase == Phase::ExecWrite {
                         self.sector_done(true, ctx);
                     } else {
-                        self.end_normal(ctx);
+                        self.end_tc(ctx);
                     }
                 }
             }
@@ -1187,7 +1204,7 @@ fn fm_track0(d: &Disk, track: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::d88::{Sector, Track};
+    use crate::d88::Track;
     #[test]
     fn a_2hd_track_0_of_128_byte_sectors_is_fm() {
         let s = |n: u8| Sector { c: 0, h: 0, r: 1, n, density: 0, deleted: false, status: 0, data: vec![0; 128 << n] };

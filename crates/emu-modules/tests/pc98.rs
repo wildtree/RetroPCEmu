@@ -873,6 +873,65 @@ fn fdc_result(m: &mut Machine) -> Vec<u8> {
     r
 }
 
+/// A sector with a bad data CRC, read by DMA whole or in part: TC comes before the
+/// CRC, and the command ends abnormally all the same, at that sector.
+#[test]
+fn fdc_tells_a_crc_error_that_comes_with_tc() {
+    for len in [1024u32, 512] {
+        let mut m = idle(&[]);
+        let mut d = d88_2hd();
+        d[0x2B0 + 8] = 0xB0;
+        m.insert_media("fdd0", d, "t.d88").unwrap();
+        out(&mut m, 0x19, 0x00);
+        out(&mut m, 0x17, 0x46);
+        out(&mut m, 0x09, 0x00);
+        out(&mut m, 0x09, 0x00);
+        out(&mut m, 0x23, 0x01);
+        out(&mut m, 0x0B, (len - 1) as u8);
+        out(&mut m, 0x0B, ((len - 1) >> 8) as u8);
+        out(&mut m, 0x15, 0x02);
+        fdc_cmd(&mut m, &[0x03, 0xC1, 0x0A]);
+        fdc_cmd(&mut m, &[0x46, 0x00, 0x00, 0x00, 0x01, 0x03, 0x01, 0x1B, 0xFF]);
+        m.run_for(100 * MS);
+        assert_eq!(fdc_result(&mut m), vec![0x40, 0x20, 0x20, 0, 0, 1, 3], "{} bytes", len);
+        assert_eq!(rd(&m, 0x10000 + len - 1), ((len - 1) * 7) as u8, "the data comes too");
+    }
+}
+
+/// A sector that is on the track three times (one that reads differently each time):
+/// every read gets the next.
+#[test]
+fn fdc_reads_sectors_with_the_same_id_in_turn() {
+    let mut m = idle(&[]);
+    let mut d = d88_2hd();
+    d.truncate(0x2B0);
+    for i in 1..=3u8 {
+        // C0 H0 R1 N0, 3 sectors, FM, 128 bytes
+        d.extend_from_slice(&[0, 0, 1, 0, 3, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 128, 0]);
+        d.extend_from_slice(&[i; 128]);
+    }
+    let size = d.len() as u32;
+    d[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    m.insert_media("fdd0", d, "t.d88").unwrap();
+    let mut got = vec![];
+    for _ in 0..4 {
+        out(&mut m, 0x19, 0x00);
+        out(&mut m, 0x17, 0x46);
+        out(&mut m, 0x09, 0x00);
+        out(&mut m, 0x09, 0x00);
+        out(&mut m, 0x23, 0x01);
+        out(&mut m, 0x0B, 0x7F);
+        out(&mut m, 0x0B, 0x00);
+        out(&mut m, 0x15, 0x02);
+        fdc_cmd(&mut m, &[0x03, 0xC1, 0x0A]);
+        fdc_cmd(&mut m, &[0x06, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x1B, 0x80]);
+        m.run_for(100 * MS);
+        assert_eq!(fdc_result(&mut m)[0] & 0xC0, 0);
+        got.push(rd(&m, 0x10000));
+    }
+    assert_eq!(got, vec![1, 2, 3, 1]);
+}
+
 #[test]
 fn fdc_reads_a_2hd_sector_by_dma() {
     let mut m = idle(&[]);
