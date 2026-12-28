@@ -432,6 +432,54 @@ fn boots_a_2dd_disk_through_the_640kb_interface() {
     assert!(!screen_has(&m, "compatible BIOS"), "{:#?}", s);
 }
 
+/// A disk put in or taken out leaves ST0 in the drive's result bytes, without an INT
+/// 1Bh: Alice Soft's DOS waits there for the disk it asked for (it has put FFh there).
+/// INT 1Bh finds the new disk after it.
+#[test]
+fn a_disk_change_is_filed_in_the_work_area() {
+    let src = "
+        cpu 8086
+        org 0
+        xor ax, ax
+        mov ds, ax
+        mov byte [056Ch], 0FFh      ; drive 1's ST0
+        mov byte [0600h], 1
+        sti
+    wait: cmp byte [0601h], 0
+        je wait
+        mov ax, 1000h
+        mov es, ax
+        xor bp, bp
+        mov ax, 0D691h              ; read: DA 90h, drive 1
+        mov bx, 1024
+        mov cx, 0300h
+        mov dx, 0001h
+        int 1Bh
+        mov [0602h], ah
+        mov byte [0600h], 2
+    stop: jmp stop
+    ";
+    let mut m = machine();
+    m.insert_media("fdd0", fdi_2hd(&emu_asm::assemble(src).unwrap().bytes), "a.fdi").unwrap();
+    m.run_for(3 * SEC);
+    assert_eq!((rd(&m, 0x600), rd(&m, 0x56C)), (1, 0xFF), "started, no change yet");
+    m.insert_media("fdd1", fdi_2hd(&[0x11; 16]), "b.fdi").unwrap();
+    m.run_for(50 * MS);
+    assert_eq!((rd(&m, 0x56C), rd(&m, 0x55E) & 0x82), (0xC1, 0x02), "drive 1 went ready");
+    m.eject_media("fdd1");
+    m.run_for(50 * MS);
+    assert_eq!(rd(&m, 0x56C), 0xC9, "not ready");
+    m.run_for(300 * MS);
+    m.insert_media("fdd1", fdi_2hd(&[0x22; 16]), "c.fdi").unwrap();
+    m.run_for(50 * MS);
+    assert_eq!(rd(&m, 0x56C), 0xC1);
+    let main = m.space_id("main").unwrap();
+    assert!(m.poke_at(main, 0x601, 1));
+    m.run_for(2 * SEC);
+    assert_eq!((rd(&m, 0x600), rd(&m, 0x602) & 0xF0, rd(&m, 0x10000)), (2, 0, 0x22), "INT 1Bh reads the new disk");
+    assert_eq!(rd(&m, 0x55E) & 0x80, 0, "INT 1Bh is over");
+}
+
 /// The graphic screen in 200-line mode (INT 18h 42h): `ch` 80h the upper half of
 /// the VRAM, 40h the lower; each line shown on the even raster, the odd one blank.
 #[test]

@@ -70,8 +70,10 @@ CRT_W_RASTER    equ 054Ah
 PRXCRT          equ 054Ch
 PRXDUPD         equ 054Dh
 DISK_EQUIP      equ 055Ch
-DISK_INTL       equ 055Eh
-DISK_INTH       equ 055Fh
+DISK_INTL       equ 055Eh       ; bit n: the 1MB interface's unit n; bit 7 (unused by NEC): in INT 1Bh
+DISK_INTH       equ 055Fh       ; bit 4 + n: the 640KB one's
+DISK_RESULT     equ 0564h       ; ST0 .. of the 1MB units, 8 bytes each
+F2DD_RESULT     equ 05D8h       ; ST0, PCN of the 640KB units, 2 bytes each
 DISK_BOOT       equ 0584h
 CA_TIM_CNT      equ 058Ah
 KB_CODE_OFF     equ 05C6h
@@ -275,13 +277,18 @@ irq_s:  push    ax
         pop     ax
         iret
 
-; the floppy disk interfaces (IR10 640KB, IR11 1MB): note it, EOI. INT 1Bh polls.
+; the floppy disk interfaces (IR10 640KB, IR11 1MB): note it, EOI. INT 1Bh polls;
+; outside it the interrupt is a drive that went ready or not ready (a disk put in or
+; taken out), or a seek of software that drives the FDC itself: keep the status.
 irq_fd: push    ax
         push    ds
         xor     ax, ax
         mov     ds, ax
         or      byte [DISK_INTH], 0Fh
-        mov     al, 20h
+        test    byte [DISK_INTL], 80h
+        jnz     .eoi
+        call    fd_attn
+.eoi:   mov     al, 20h
         out     08h, al
         out     00h, al
         pop     ds
@@ -1315,7 +1322,10 @@ int1b:
         jmp     .ret
 .hd:    call    hd_op
         jmp     .ret
-.if:    mov     al, ah
+.if:    xor     cx, cx
+        mov     ds, cx
+        or      byte [DISK_INTL], 80h
+        mov     al, ah
         out     0BEh, al
         mov     bl, bh
         xor     bh, bh
@@ -1457,7 +1467,15 @@ int1b:
         call    fdc_status
         jmp     .ret
 .rw:    call    fdc_rw
-.ret:   mov     al, [bp+L_AX]
+; (BX, CX and DS are restored on the way out)
+.ret:   cli
+        xor     cx, cx
+        mov     ds, cx
+        test    byte [DISK_INTL], 80h
+        jz      .noif
+        call    fd_attn             ; a disk changed meanwhile
+        and     byte [DISK_INTL], 7Fh
+.noif:  mov     al, [bp+L_AX]
         mov     sp, bp
         cmp     ah, 20h             ; CF: an error (20h and up)
         jb      .clc
@@ -1728,7 +1746,7 @@ fdc_wait_seek:
         cmp     al, 80h
         je      .n
         test    al, 20h
-        jz      .n
+        jz      .att
         xor     ah, ah
         test    al, 08h             ; not ready
         jnz     .nr
@@ -1738,9 +1756,72 @@ fdc_wait_seek:
         jmp     .x
 .nr:    mov     ah, 60h
         jmp     .x
+.att:   mov     ah, al              ; a disk put in or taken out
+        mov     al, [bp+L_ST+1]
+        call    fd_keep
 .n:     loop    .l
 .to:    mov     ah, 0E0h
 .x:     pop     cx
+        ret
+
+; interrupts nobody waits for (interrupts off): SENSE INTERRUPT STATUS until there is
+; no more, unless a command is under way
+fd_attn:
+        push    ax
+        push    cx
+.l:     in      al, 90h
+        and     al, 0D0h
+        cmp     al, 80h
+        jne     .x
+        mov     al, 08h
+        out     92h, al
+        call    fdc_rqm
+        jc      .x
+        in      al, 92h
+        cmp     al, 80h
+        je      .x
+        mov     ah, al
+        call    fdc_rqm
+        jc      .x
+        in      al, 92h
+        call    fd_keep
+        jmp     .l
+.x:     pop     cx
+        pop     ax
+        ret
+
+; ST0 (AH) and the cylinder (AL) into the unit's result bytes. NEC's BIOS does so
+; for a disk change too, and software waits there for one: Alice Soft's DOS puts
+; FFh there after an error and leaves the drive alone until it is gone.
+fd_keep:
+        push    bx
+        push    cx
+        push    ds
+        xor     bx, bx
+        mov     ds, bx
+        mov     cl, ah
+        and     cl, 3
+        mov     bl, cl
+        mov     ch, al
+        in      al, 0BEh
+        test    al, 01h
+        mov     al, 01h
+        jz      .dd
+        shl     al, cl
+        or      [DISK_INTL], al
+        shl     bx, 3
+        add     bx, DISK_RESULT
+        jmp     .w
+.dd:    mov     al, 10h
+        shl     al, cl
+        or      [DISK_INTH], al
+        shl     bx, 1
+        add     bx, F2DD_RESULT
+.w:     mov     [bx], ah
+        mov     [bx+1], ch
+        pop     ds
+        pop     cx
+        pop     bx
         ret
 
 ; the result of a read / write / ID / format (L_ST): AH

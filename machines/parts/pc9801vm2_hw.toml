@@ -453,6 +453,10 @@ drives = 2
 slot_prefix = "fdd"
 dma = true
 byte_us = 16
+# A disk put in or taken out raises the interrupt. The BIOS then writes ST0 to the
+# drive's result bytes (0:0564h + 8 * unit): Alice Soft's DOS, and with it its games,
+# waits there for the disk it asked for and does not touch the drive before.
+poll_ready = true
 io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 0x92, reg = 1, count = 1 },
       { space = "io", base = 0xC8, reg = 0, count = 1 }, { space = "io", base = 0xCA, reg = 1, count = 1 },
       # DMA ch 2 (1MB) and ch 3 (640KB) both reach the data register

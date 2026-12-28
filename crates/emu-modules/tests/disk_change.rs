@@ -125,6 +125,38 @@ fn a_disk_opened_over_another_leaves_the_drive_empty_for_a_moment() {
     }
 }
 
+/// With `poll_ready` a disk put in or taken out raises INT, and SENSE INTERRUPT STATUS
+/// says which drive went ready (C0h + the drive) or not ready (C8h + the drive).
+#[test]
+fn a_polling_fdc_reports_the_change() {
+    let def = DEF.replace("type = \"upd765\"", "type = \"upd765\"\npoll_ready = true");
+    let mut fs = MemFs::default();
+    fs.files.insert("t.toml".into(), def.into_bytes());
+    let mut m = emu_core::build("t.toml", &fs, &emu_modules::registry()).expect("builds");
+    m.insert_media("fdd0", d88(0x11), "a").unwrap();
+    m.reset();
+    let int = |m: &Machine| m.signal_value("fdc_int").unwrap();
+    let sense = |m: &mut Machine| {
+        m.io_write("io", 0x92, 0x08).unwrap();
+        let st0 = m.io_read("io", 0x92).unwrap();
+        if st0 != 0x80 {
+            m.io_read("io", 0x92).unwrap(); // the cylinder
+        }
+        st0
+    };
+    assert_eq!(int(&m), 0, "the disk that was in at the reset is no change");
+    m.insert_media("fdd1", d88(0x22), "b").unwrap();
+    assert_eq!((int(&m), sense(&mut m), int(&m)), (1, 0xC1, 0));
+    assert_eq!(sense(&mut m), 0x80, "told once");
+    m.eject_media("fdd1");
+    assert_eq!((int(&m), sense(&mut m), int(&m)), (1, 0xC9, 0));
+    // over another: out, and in after the gap
+    m.insert_media("fdd0", d88(0x33), "c").unwrap();
+    assert_eq!((int(&m), sense(&mut m)), (1, 0xC8));
+    m.run_for(250 * MS);
+    assert_eq!((int(&m), sense(&mut m), int(&m)), (1, 0xC0, 0));
+}
+
 /// Saved under another name, a disk goes in again: it never left the drive.
 #[test]
 fn the_same_disk_again_is_no_change() {

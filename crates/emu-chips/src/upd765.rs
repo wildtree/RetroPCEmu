@@ -22,7 +22,11 @@
 //!          seek_without_disk (false: SEEK / RECALIBRATE on a drive with no disk end
 //!          with not ready; true: they end normally, as on the PC-80S31, whose drives
 //!          give the FDC no ready signal for the disk and whose ROM counts the drives
-//!          that RECALIBRATE finds)
+//!          that RECALIBRATE finds),
+//!          poll_ready (false; true: as with the `ready` input, but READY follows the disk
+//!          in each drive: a disk put in or taken out raises INT and SENSE INTERRUPT
+//!          STATUS answers C0h / C8h + the unit. NEC's PC-98 BIOS files that status in its
+//!          work area, where software waits for a disk to be changed)
 
 use crate::d88::Disk;
 use crate::swap;
@@ -125,7 +129,10 @@ pub struct Upd765 {
     int: bool,
     hd_mode: Option<SigId>,
     ready_in: Option<SigId>,
-    /// the drives READY was last seen on (with `ready_in`)
+    /// the chip polls the drives' READY and raises INT when one changes (`ready_in`
+    /// or `poll_ready`)
+    polls: bool,
+    /// the drives READY was last seen on (with `polls`)
     ready_seen: u8,
     /// the unit numbers whose READY changed, not yet sensed
     ready_pend: u8,
@@ -243,6 +250,7 @@ impl Upd765 {
             int: false,
             hd_mode,
             ready_in,
+            polls: ready_in.is_some() || bc.bool("poll_ready", false),
             ready_seen: 0,
             ready_pend: 0,
             ready_mask: 0xFF,
@@ -310,12 +318,16 @@ impl Upd765 {
         self.drives.get(us).is_some_and(|d| d.disk().is_some())
     }
 
-    /// With a `ready` input: note the drives whose READY changed and raise INT.
+    /// With `polls`: note the drives whose READY changed and raise INT.
     /// The chip polls the drives only between commands, so a change in a
     /// command shows once it ends; a change not yet sensed keeps INT up.
     fn check_ready(&mut self, ctx: &mut Ctx) {
-        let Some(sig) = self.ready_in else { return };
-        self.ready_mask = ctx.signal(sig) as u8;
+        if !self.polls {
+            return;
+        }
+        if let Some(sig) = self.ready_in {
+            self.ready_mask = ctx.signal(sig) as u8;
+        }
         if self.phase != Phase::Idle {
             return;
         }
@@ -329,11 +341,11 @@ impl Upd765 {
         self.set_int(true, ctx);
     }
 
-    /// A command is over. With a `ready` input: raise INT for a READY change not yet
+    /// A command is over. With `polls`: raise INT for a READY change not yet
     /// sensed, and for the end of a seek if the command took INT down (`io_write`).
     fn back_to_idle(&mut self, ctx: &mut Ctx) {
         self.phase = Phase::Idle;
-        if self.ready_in.is_none() {
+        if !self.polls {
             return;
         }
         self.check_ready(ctx);
@@ -871,6 +883,8 @@ impl Device for Upd765 {
         ctx.set_signal(self.drq_out, 0);
         if let Some(sig) = self.ready_in {
             self.ready_mask = ctx.signal(sig) as u8;
+        }
+        if self.polls {
             self.ready_seen = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
             self.ready_pend = 0;
             self.drives.iter_mut().for_each(|d| d.ready_changed = false);
@@ -937,7 +951,7 @@ impl Device for Upd765 {
                     self.cmd_len = cmd_len(v);
                     self.cmd_pos = 1;
                     self.phase = Phase::Command;
-                    if self.ready_in.is_some() {
+                    if self.polls {
                         // Writing the data register takes INT down. The X68000's IPL asks
                         // for the drive's status over and over until the motor is up, with
                         // interrupts off while it writes: a READY change just before would
@@ -986,7 +1000,7 @@ impl Device for Upd765 {
             }
             t if t >= swap::EV_SWAP => {
                 // the disk that was put in is in the drive now
-                let ready = self.ready_in.is_none();
+                let ready = !self.polls;
                 if let Some(d) = self.drives.get_mut((t - swap::EV_SWAP) as usize) {
                     d.empty = false;
                     d.ready_changed |= ready && !d.disks.is_empty();
@@ -1016,8 +1030,8 @@ impl Device for Upd765 {
         if old.is_some() && !(first && old == self.media_save(slot)) {
             self.drives[slot].empty = swap::begin(self.id, slot, ctx);
         }
-        // with a `ready` input READY does not follow the disk
-        self.drives[slot].ready_changed = self.ready_in.is_none();
+        // with `polls` the change is found by `check_ready`
+        self.drives[slot].ready_changed = !self.polls;
         self.check_ready(ctx);
         Ok(())
     }
@@ -1030,7 +1044,7 @@ impl Device for Upd765 {
         }
         d.disks.clear();
         d.name.clear();
-        d.ready_changed = self.ready_in.is_none();
+        d.ready_changed = !self.polls;
         self.check_ready(ctx);
         out
     }
@@ -1077,7 +1091,7 @@ impl Device for Upd765 {
                     d.empty = swap::begin(self.id, slot, ctx);
                 }
                 d.cur = i;
-                d.ready_changed = self.ready_in.is_none();
+                d.ready_changed = !self.polls;
             }
             MediaCmd::WriteProtect(on) => {
                 if let Some(x) = d.disks.get_mut(d.cur) {
@@ -1095,7 +1109,7 @@ impl Device for Upd765 {
                 d.cur = 0;
                 d.name = "(blank)".into();
                 d.raw = false;
-                d.ready_changed = self.ready_in.is_none();
+                d.ready_changed = !self.polls;
             }
             _ => return Err("not supported by a floppy drive".into()),
         }
@@ -1151,10 +1165,14 @@ impl Device for Upd765 {
         if self.dma_capable {
             s.f(&mut self.dma);
         }
-        if self.ready_in.is_some() {
+        if self.ready_in.is_some() || (self.polls && (!s.loading() || s.left() > 0)) {
             s.f(&mut self.ready_seen);
             s.f(&mut self.ready_pend);
             s.f(&mut self.ready_mask);
+        } else if self.polls {
+            // a state saved before `poll_ready`: the disks in the drives are no news
+            self.ready_seen = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
+            self.ready_pend = 0;
         }
     }
 }
