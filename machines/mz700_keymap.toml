@@ -94,3 +94,40 @@ F4 = [9, 4]
 F3 = [9, 5]
 F2 = [9, 6]
 F1 = [9, 7]
+
+# Character input (menu 設定 > キー入力 > 文字): the character the host keyboard
+# produced -> key of this keyboard (a name from [keys]). "Shift+" holds SHIFT
+# down with it; without it SHIFT is up while the key is held. The MZ-700's symbols
+# are its own arrangement (mz700_keyboard.toml has the legends). Letters, digits and
+# space need no entry: they go by key position. It has no _ ` { } | ~, and its ↑,
+# the BASIC's power operator, stands for ^.
+[chars]
+"!" = "Shift+Digit1"
+'"' = "Shift+Digit2"
+"#" = "Shift+Digit3"
+"$" = "Shift+Digit4"
+"%" = "Shift+Digit5"
+"&" = "Shift+Digit6"
+"'" = "Shift+Digit7"
+"[" = "Shift+Digit8"
+"]" = "Shift+Digit9"
+"π" = "Shift+Digit0"
+"-" = "Minus"
+"¥" = "Shift+Minus"
+"+" = "Equal"
+"£" = "Shift+Equal"
+"*" = "IntlYen"
+'\' = "Shift+IntlYen"
+"@" = "BracketLeft"
+"(" = "BracketRight"
+"^" = "Shift+BracketRight"
+")" = "Backslash"
+"=" = "Backquote"
+";" = "Semicolon"
+":" = "Quote"
+"," = "Comma"
+"<" = "Shift+Comma"
+"." = "Period"
+">" = "Shift+Period"
+"/" = "Slash"
+"?" = "End"

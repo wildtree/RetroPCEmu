@@ -115,3 +115,43 @@ AltLeft = 0x73
 AltRight = 0x73
 ControlLeft = 0x74
 ControlRight = 0x74
+
+# Character input (menu 設定 > キー入力 > 文字): the character the host keyboard
+# produced -> key of this keyboard (a name from [keys]). "Shift+" sends SHIFT
+# down with it; without it SHIFT goes up while the key is held. So a US
+# keyboard's Shift+2 ("@") becomes the PC-9801's unshifted @ key. Letters, digits
+# and space need no entry: they go by key position.
+[chars]
+"!" = "Shift+Digit1"
+'"' = "Shift+Digit2"
+"#" = "Shift+Digit3"
+"$" = "Shift+Digit4"
+"%" = "Shift+Digit5"
+"&" = "Shift+Digit6"
+"'" = "Shift+Digit7"
+"(" = "Shift+Digit8"
+")" = "Shift+Digit9"
+"-" = "Minus"
+"=" = "Shift+Minus"
+"^" = "Equal"
+"`" = "Shift+Equal"
+'\' = "IntlYen"        # 5Ch, which the PC-9801 shows as ¥
+"¥" = "IntlYen"
+"|" = "Shift+IntlYen"
+"@" = "BracketLeft"
+"~" = "Shift+BracketLeft"
+"[" = "BracketRight"
+"{" = "Shift+BracketRight"
+"]" = "Backslash"
+"}" = "Shift+Backslash"
+";" = "Semicolon"
+"+" = "Shift+Semicolon"
+":" = "Quote"
+"*" = "Shift+Quote"
+"," = "Comma"
+"<" = "Shift+Comma"
+"." = "Period"
+">" = "Shift+Period"
+"/" = "Slash"
+"?" = "Shift+Slash"
+"_" = "Shift+IntlRo"   # the _ key needs SHIFT

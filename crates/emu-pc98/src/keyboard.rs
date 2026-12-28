@@ -10,7 +10,14 @@
 //!          always 1) / mode and command (w, accepted and ignored)
 //! outputs: int
 //! params:  keymap (optional file: `[keys]` host key name = key code, replacing
-//!          the built-in JIS layout below), repeat_ms (500), repeat_every_ms (40)
+//!          the built-in JIS layout below, and `[chars]` for character input),
+//!          repeat_ms (500), repeat_every_ms (40)
+//!
+//! Character input (a US keyboard's symbols as their key tops say): `[chars]`
+//! gives a character the host layout made the key and whether it needs SHIFT;
+//! SHIFT's press or release goes before the key when the host's SHIFT says
+//! otherwise, and SHIFT goes back to how the host holds it when the key comes up.
+//! With カナ, CTRL or GRPH down the keys go by position.
 
 use emu_core::host::key_code;
 use emu_core::{BuildCtx, Ctx, DevId, Device, KeyCode, SigId, StateIo, Time, MS, US};
@@ -21,6 +28,9 @@ const EV_REPEAT: u32 = 1;
 
 const CAPS: u8 = 0x71;
 const KANA: u8 = 0x72;
+const SHIFT: u8 = 0x70;
+const GRPH: u8 = 0x73;
+const CTRL: u8 = 0x74;
 
 /// Host key (W3C code) -> PC-9801 key code, JIS layout.
 pub const KEYS: &[(&str, u8)] = &[
@@ -50,7 +60,10 @@ pub const KEYS: &[(&str, u8)] = &[
     ("AltLeft", 0x73), ("AltRight", 0x73), ("ControlLeft", 0x74), ("ControlRight", 0x74),
 ];
 
-fn load_keymap(bc: &BuildCtx, path: &str) -> Result<HashMap<KeyCode, u8>, String> {
+/// character -> (key code, with SHIFT)
+type Chars = HashMap<char, (u8, bool)>;
+
+fn load_keymap(bc: &BuildCtx, path: &str) -> Result<(HashMap<KeyCode, u8>, Chars), String> {
     let text = String::from_utf8(bc.load_file(path)?).map_err(|_| format!("{}: not UTF-8", path))?;
     let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", path, e))?;
     let keys = t.get("keys").and_then(|v| v.as_table()).ok_or_else(|| format!("{}: missing [keys]", path))?;
@@ -60,13 +73,34 @@ fn load_keymap(bc: &BuildCtx, path: &str) -> Result<HashMap<KeyCode, u8>, String
         let n = v.as_integer().filter(|n| (0..0x80).contains(n)).ok_or_else(|| format!("{}: '{}': expected a key code", path, name))?;
         m.insert(code, n as u8);
     }
-    Ok(m)
+    let mut chars = HashMap::new();
+    for (ch, v) in t.get("chars").and_then(|v| v.as_table()).into_iter().flatten() {
+        let mut it = ch.chars();
+        let (Some(c), None) = (it.next(), it.next()) else {
+            return Err(format!("{}: [chars] key '{}' must be one character", path, ch));
+        };
+        let spec = v.as_str().ok_or_else(|| format!("{}: [chars] '{}' must be \"Key\" or \"Shift+Key\"", path, ch))?;
+        let (sh, name) = match spec.strip_prefix("Shift+") {
+            Some(n) => (true, n),
+            None => (false, spec),
+        };
+        let code = key_code(name).and_then(|k| m.get(&k)).ok_or_else(|| format!("{}: [chars] '{}': key '{}' is not in [keys]", path, ch, name))?;
+        chars.insert(c, (*code, sh));
+    }
+    Ok((m, chars))
 }
 
 pub struct Pc98Keyboard {
     id: DevId,
     int_out: SigId,
     keys: HashMap<KeyCode, u8>,
+    chars: Chars,
+    /// the host's SHIFT keys held down
+    host_shift: Vec<KeyCode>,
+    /// keys held by character input: (host key, key code, with SHIFT)
+    char_held: Vec<(KeyCode, u8, bool)>,
+    /// SHIFT as the next character of a script needs it (`char_ahead`)
+    ahead: Option<bool>,
     queue: VecDeque<u8>,
     rx: u8,
     rxrdy: bool,
@@ -74,6 +108,7 @@ pub struct Pc98Keyboard {
     kana: bool,
     /// the key that repeats (the last one pressed, while it is held)
     repeat: Option<u8>,
+    /// the keys down as the computer has been told, SHIFT too
     held: Vec<u8>,
     byte_time: Time,
     repeat_first: Time,
@@ -82,14 +117,21 @@ pub struct Pc98Keyboard {
 
 impl Pc98Keyboard {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
-        let keys = match bc.str("keymap").map(|s| s.to_string()) {
+        let (keys, chars) = match bc.str("keymap").map(|s| s.to_string()) {
             Some(p) => load_keymap(bc, &p)?,
-            None => KEYS.iter().filter_map(|(n, c)| Some((key_code(n)?, *c))).collect(),
+            None => (KEYS.iter().filter_map(|(n, c)| Some((key_code(n)?, *c))).collect(), Chars::new()),
         };
+        if !chars.is_empty() {
+            bc.w.char_input = true;
+        }
         Ok(Pc98Keyboard {
             id: bc.id,
             int_out: bc.output("int"),
             keys,
+            chars,
+            host_shift: vec![],
+            char_held: vec![],
+            ahead: None,
             queue: VecDeque::new(),
             rx: 0xFF,
             rxrdy: false,
@@ -112,6 +154,41 @@ impl Pc98Keyboard {
             ctx.schedule_in(self.id, EV_BYTE, self.byte_time);
         }
     }
+
+    /// A key other than the locks goes down (once) or comes up.
+    fn key(&mut self, code: u8, down: bool, ctx: &mut Ctx) {
+        if down {
+            if self.held.contains(&code) {
+                return;
+            }
+            self.held.push(code);
+            self.send(code, ctx);
+            // modifiers do not repeat
+            if code < 0x70 {
+                self.repeat = Some(code);
+                ctx.cancel(self.id, EV_REPEAT);
+                ctx.schedule_in(self.id, EV_REPEAT, self.repeat_first);
+            }
+        } else {
+            self.held.retain(|&c| c != code);
+            self.send(code | 0x80, ctx);
+            if self.repeat == Some(code) {
+                self.repeat = None;
+                ctx.cancel(self.id, EV_REPEAT);
+            }
+        }
+    }
+
+    /// SHIFT as the last character held wants it, or a script's next one, else as the
+    /// host holds it. True if the computer is told of a change.
+    fn sync_shift(&mut self, ctx: &mut Ctx) -> bool {
+        let want = self.char_held.last().map(|h| h.2).or(self.ahead).unwrap_or(!self.host_shift.is_empty());
+        let change = want != self.held.contains(&SHIFT);
+        if change {
+            self.key(SHIFT, want, ctx);
+        }
+        change
+    }
 }
 
 impl Device for Pc98Keyboard {
@@ -120,6 +197,9 @@ impl Device for Pc98Keyboard {
         self.rxrdy = false;
         self.repeat = None;
         self.held.clear();
+        self.host_shift.clear();
+        self.char_held.clear();
+        self.ahead = None;
         ctx.cancel(self.id, EV_BYTE);
         ctx.cancel(self.id, EV_REPEAT);
         ctx.set_signal(self.int_out, 0);
@@ -162,27 +242,44 @@ impl Device for Pc98Keyboard {
             }
             return true;
         }
+        if code == SHIFT {
+            // either SHIFT key: the computer sees one, down while any is held
+            self.host_shift.retain(|&k| k != key);
+            if down {
+                self.host_shift.push(key);
+            }
+            self.sync_shift(ctx);
+            return true;
+        }
+        self.key(code, down, ctx);
+        true
+    }
+
+    fn char_event(&mut self, key: KeyCode, ch: Option<char>, down: bool, ctx: &mut Ctx) -> bool {
         if down {
-            if self.held.contains(&code) {
+            let Some(&(code, sh)) = ch.and_then(|c| self.chars.get(&c)) else { return false };
+            if self.char_held.iter().any(|h| h.0 == key) {
                 return true;
             }
-            self.held.push(code);
-            self.send(code, ctx);
-            // modifiers do not repeat
-            if code < 0x70 {
-                self.repeat = Some(code);
-                ctx.cancel(self.id, EV_REPEAT);
-                ctx.schedule_in(self.id, EV_REPEAT, self.repeat_first);
+            if self.kana || self.held.contains(&CTRL) || self.held.contains(&GRPH) {
+                return false;
             }
+            self.char_held.push((key, code, sh));
+            self.sync_shift(ctx);
+            self.key(code, true, ctx);
         } else {
-            self.held.retain(|&c| c != code);
-            self.send(code | 0x80, ctx);
-            if self.repeat == Some(code) {
-                self.repeat = None;
-                ctx.cancel(self.id, EV_REPEAT);
-            }
+            let Some(i) = self.char_held.iter().position(|h| h.0 == key) else { return false };
+            let (_, code, _) = self.char_held.remove(i);
+            self.key(code, false, ctx);
+            self.sync_shift(ctx);
         }
         true
+    }
+
+    /// Capitals take SHIFT, or none while CAPS is locked.
+    fn char_ahead(&mut self, ch: Option<char>, ctx: &mut Ctx) -> bool {
+        self.ahead = ch.map(|c| if c.is_ascii_alphabetic() { c.is_ascii_uppercase() != self.caps } else { self.chars.get(&c).is_some_and(|k| k.1) });
+        self.sync_shift(ctx)
     }
 
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {

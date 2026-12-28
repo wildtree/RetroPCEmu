@@ -227,6 +227,60 @@ fn timer_keyboard_crtv_and_26k_interrupts() {
     assert_eq!(rd(&m, 0x602), 0x9D, "the break code of A (1Dh | 80h)");
 }
 
+/// Character input: a US keyboard's Shift+2 ("@") is the PC-9801's @ key without
+/// SHIFT, its = is SHIFT with -. Letters go by position, and SHIFT goes back to how
+/// the host holds it. With カナ locked every key goes by position.
+#[test]
+fn character_input_types_the_key_tops() {
+    let mut m = idle(&[]);
+    assert!(m.has_char_input());
+    fn got(m: &mut Machine) -> Vec<u8> {
+        let mut v = vec![];
+        for _ in 0..30 {
+            m.run_for(MS);
+            if inp(m, 0x43) & 2 != 0 {
+                v.push(inp(m, 0x41));
+            }
+        }
+        v
+    }
+    let k = |n| key_code(n).unwrap();
+    m.key_event(k("ShiftLeft"), true);
+    assert_eq!(got(&mut m), [0x70]);
+    m.char_event(k("Digit2"), Some('@'), true);
+    m.char_event(k("Digit2"), None, false);
+    assert_eq!(got(&mut m), [0xF0, 0x1A, 0x9A, 0x70]);
+    m.char_event(k("Quote"), Some('"'), true);
+    m.char_event(k("Quote"), None, false);
+    m.char_event(k("KeyA"), Some('A'), true);
+    m.char_event(k("KeyA"), None, false);
+    m.key_event(k("ShiftLeft"), false);
+    assert_eq!(got(&mut m), [0x02, 0x82, 0x1D, 0x9D, 0xF0]);
+    m.char_event(k("Equal"), Some('='), true);
+    m.char_event(k("Equal"), None, false);
+    assert_eq!(got(&mut m), [0x70, 0x0B, 0x8B, 0xF0]);
+    // SHIFT let go before the key
+    m.key_event(k("ShiftRight"), true);
+    m.char_event(k("Digit2"), Some('@'), true);
+    m.key_event(k("ShiftRight"), false);
+    m.char_event(k("Digit2"), None, false);
+    assert_eq!(got(&mut m), [0x70, 0xF0, 0x1A, 0x9A]);
+    // a script's SHIFT, and CAPS, which turns it around for letters
+    assert!(m.char_ahead(Some('A')));
+    assert!(!m.char_ahead(Some('!')));
+    assert!(m.char_ahead(Some('a')));
+    assert_eq!(got(&mut m), [0x70, 0xF0]);
+    m.key_event(k("CapsLock"), true);
+    assert!(!m.char_ahead(Some('A')));
+    assert!(m.char_ahead(Some('a')));
+    assert!(m.char_ahead(None));
+    assert_eq!(got(&mut m), [0x71, 0x70, 0xF0]);
+    m.key_event(k("KanaMode"), true);
+    m.char_event(k("BracketLeft"), Some('['), true);
+    m.char_event(k("BracketLeft"), None, false);
+    assert_eq!(got(&mut m), [0x72, 0x1A, 0x9A]);
+}
+
 #[test]
 fn the_26k_interrupt_line_is_a_switch_and_the_board_can_be_taken_out() {
     // on INT0 (IR3, masked here) the program sees nothing from the OPN

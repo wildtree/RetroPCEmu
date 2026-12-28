@@ -50,6 +50,45 @@ fn capitals_are_typed_with_the_right_key() {
     }
 }
 
+/// Every stock machine can type the characters of the host's own layout: its keyboard
+/// sends characters, or the keymap has `[chars]` with each ASCII symbol the legends of
+/// the on-screen keyboard show, on the key and with the SHIFT they show.
+#[test]
+fn every_machine_types_the_characters_of_the_host() {
+    let mut tables = 0;
+    for (file, _) in builtin_machines() {
+        let def = definition(file);
+        let dev = def["device"].as_array().unwrap().iter().find(|d| d.get("keymap").is_some()).unwrap();
+        if ["fm7_keyboard", "p6_sub", "x1_sub"].contains(&dev["type"].as_str().unwrap()) {
+            continue;
+        }
+        let map = table(dev["keymap"].as_str().unwrap());
+        let chars = map.get("chars").and_then(|v| v.as_table()).unwrap_or_else(|| panic!("{}: no [chars]", file));
+        // (two names may be one key)
+        let press = |spec: &str| (spec.starts_with("Shift+"), map["keys"][spec.trim_start_matches("Shift+")].clone());
+        let kbd = std::str::from_utf8(builtin_file(def["machine"]["keyboard"].as_str().unwrap()).unwrap()).unwrap();
+        let layout = emu_modules::emu_core::config::KeyboardLayout::parse(kbd).unwrap();
+        let mut legends = std::collections::BTreeMap::<char, Vec<(bool, toml::Value)>>::new();
+        for k in layout.page.iter().chain(layout.wide.iter().flat_map(|w| &w.page)).flat_map(|p| p.rows.iter().flatten()).map(|k| k.full()) {
+            for (text, shift) in [(&k.label, false), (&k.shift, true)] {
+                if let (Some(c), None) = (text.chars().next().filter(|c| c.is_ascii_punctuation()), text.chars().nth(1)) {
+                    legends.entry(c).or_default().push((shift, map["keys"][&k.key].clone()));
+                }
+            }
+        }
+        assert!(legends.len() >= 20, "{}: {} symbols", file, legends.len());
+        for (c, keys) in legends {
+            let spec = chars.get(&c.to_string()).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{}: [chars] has no {}", file, c));
+            let (shift, key) = press(spec);
+            // (the _ key has that one legend, and gives it with SHIFT only)
+            let there = keys.contains(&(shift, key.clone())) || c == '_' && keys.contains(&(false, key));
+            assert!(there, "{}: {} is not on {}", file, c, spec);
+        }
+        tables += 1;
+    }
+    assert!(tables >= 10, "{}", tables);
+}
+
 #[test]
 fn every_key_is_in_the_keymap() {
     let mut checked = 0;
