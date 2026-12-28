@@ -693,7 +693,9 @@ ROM BASIC の入口 (`machines/roms/pc98/basic.asm`) のほかは空です。
   ディスク BASIC を読み込んでから E800:0002h に飛ぶので、このメッセージで止まります (実機の ROM が要ります)。
 * FONT.ROM はフリーフォントから作ったものです (`tools/make_pc98_font.py`、出典は `machines/roms/pc98/FONTS.txt`)。
   NEC 独自の文字 (2Bh〜2Fh 行、79h〜7Ch 行) は空です。
-* ディスクは `.d88` のほか、`.fdi` (Anex86 / NP2 の FDI)、`.hdm` (2HD のベタ)、1.44MB のベタ (`.img` など) が使えます。
+* ディスクは `.d88` のほか、`.fdi` (Anex86 / NP2 の FDI)、`.hdm` (2HD のベタ。1024 バイト x 8 の
+  1,261,568 バイトと、N88-BASIC(86) 形式の 1,021,696 バイト。後者は Greaseweazle の `pc98.n88basic.hd` で
+  吸い出したもの)、1.44MB のベタ (`.img` など) が使えます。
 
 **ROM 吸い出しディスク**: 実機 (PC-9801 / PC-9821) を 1.44MB のフロッピーから起動すると、ROM をそのディスクの
 ファイル (FAT12。Windows でそのまま読める) に保存するディスクを作れます。

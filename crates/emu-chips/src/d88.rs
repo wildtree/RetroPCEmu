@@ -39,6 +39,10 @@ pub struct Disk {
 
 pub const MAX_TRACKS: usize = 164;
 
+/// Size of a raw N88-BASIC(86) 2HD disk (also what Greaseweazle's `pc98.n88basic.hd`
+/// writes): track 0 of 26 sectors of 128 bytes, 153 tracks of 26 of 256.
+const N88_2HD: usize = 26 * 128 + 153 * 26 * 256;
+
 fn rd16(b: &[u8], o: usize) -> usize {
     b[o] as usize | (b[o + 1] as usize) << 8
 }
@@ -128,8 +132,12 @@ impl Disk {
     }
 
     /// Raw sector dump: guess geometry from the size (PC-88 2D: 40x2x16x256;
-    /// MSX 2DD: 80x2x9x512 and 1DD: 80x1x9x512, one side only).
+    /// MSX 2DD: 80x2x9x512 and 1DD: 80x1x9x512, one side only; N88-BASIC(86) 2HD:
+    /// 77x2x26x256 with a single density track 0 of 26x128).
     pub fn parse_raw(data: &[u8]) -> Option<Disk> {
+        if data.len() == N88_2HD {
+            return Some(Self::n88_2hd(data));
+        }
         let (cyl, heads, secs, size, media) = match data.len() {
             327_680 => (40, 2, 16, 256, 0x00),
             655_360 => (80, 2, 16, 256, 0x10),
@@ -203,6 +211,20 @@ impl Disk {
         }
         disk.header = data[..0x100].to_vec();
         Some(disk)
+    }
+
+    fn n88_2hd(data: &[u8]) -> Disk {
+        let mut disk = Disk::blank(0x20);
+        let mut rest = data;
+        for t in 0..77 * 2 {
+            let (n, density) = if t == 0 { (0, 0x40) } else { (1, 0) };
+            for r in 1..=26 {
+                let (sector, tail) = rest.split_at(128 << n);
+                rest = tail;
+                disk.tracks[t].sectors.push(Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n, density, deleted: false, status: 0, data: sector.to_vec() });
+            }
+        }
+        disk
     }
 
     fn raw_geometry(data: &[u8], cyl: usize, heads: usize, secs: usize, size: usize, media: u8) -> Option<Disk> {
@@ -309,6 +331,21 @@ mod tests {
         // raw dumps and FDI images have no flag: they start writable
         let raw = Disk::load(&vec![0xE5; 327_680]).unwrap();
         assert!(!raw[0].write_protect);
+    }
+
+    #[test]
+    fn a_raw_n88_basic_2hd_disk_has_an_fm_track_0() {
+        let mut raw = vec![0u8; 1_021_696];
+        raw[127] = 1; // C 0 H 0 R 1
+        raw[26 * 128] = 2; // C 0 H 1 R 1
+        raw[1_021_695] = 3; // C 76 H 1 R 26
+        let d = &Disk::load(&raw).unwrap()[0];
+        assert_eq!(d.media, 0x20);
+        let id = |t: usize, i: usize| { let s = &d.tracks[t].sectors[i]; (s.c, s.h, s.r, s.n, s.density, s.data.len()) };
+        assert_eq!((id(0, 0), id(1, 0), id(153, 25)), ((0, 0, 1, 0, 0x40, 128), (0, 1, 1, 1, 0, 256), (76, 1, 26, 1, 0, 256)));
+        assert_eq!((d.tracks[0].sectors[0].data[127], d.tracks[1].sectors[0].data[0], d.tracks[153].sectors[25].data[255]), (1, 2, 3));
+        assert!((0..154).all(|t| d.tracks[t].sectors.len() == 26) && d.tracks[154].sectors.is_empty());
+        assert!(d.to_raw() == raw);
     }
 
     /// The tab is the session's: the file keeps its own flag when saved.
