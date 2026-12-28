@@ -10,7 +10,8 @@
 ; Done:
 ;   reset: the interrupt controllers, timer, DMA, the two GDCs, the line counter,
 ;     the text screen, the memory switches (in the text VRAM), the work area, the
-;     vectors, the start-up beep (2kHz then 1kHz). Checked against NEC's PC-9800 technical data books (key data,
+;     vectors, the start-up beep (2kHz then 1kHz), the memory check ("MEMORY 640KB",
+;     counted up on the screen as NEC's BIOS does). Checked against NEC's PC-9800 technical data books (key data,
 ;     the CRT and disk calls, the status codes).
 ;   INT 09h  keyboard: key status, shift keys, the 16-word key buffer, the eight
 ;            key tables at FD80:0E00h (normal, SHIFT, CAPS, SHIFT+CAPS, kana,
@@ -34,7 +35,8 @@
 ;     jumps there) and INT 1Eh: "ROM BASIC is not available."
 ;   boot: the first drive with a readable disk: 1024 bytes of track 0 to 1FC0:0000h
 ;     (1MB / 640KB disks), or 512 bytes to 1FE0:0000h (1.44MB disks: 512-byte
-;     sectors; 1MB disks with a single density track 0), DISK_BOOT (0584h) = its DA/UA, then a jump there; then hard disks
+;     sectors, more than 15 a track; 1MB disks with a single density track 0),
+;     DISK_BOOT (0584h) = its DA/UA, then a jump there; then hard disks
 ;     #1 and #2 (1024 bytes of sector 0 to 1FC0:0000h, if formatted). The boot
 ;     code gets SS:SP = 0030:00E6h, as from NEC's BIOS.
 ; Not done: the graphics drawing calls (INT 18h 45h-4Ah, LIO), the CRT's 20-line row
@@ -159,7 +161,7 @@ start:
         ; printer port: A out, B in, C out
         mov     al, 82h
         out     46h, al
-        ; clear 00000h-9FFFFh
+        ; clear 00000h-1FFFFh, for the work area and the stack (mem_check: the rest)
         xor     ax, ax
         xor     bx, bx
 .clr:   mov     es, bx
@@ -167,7 +169,7 @@ start:
         mov     cx, 8000h
         rep stosw
         add     bx, 1000h
-        cmp     bx, 0A000h
+        cmp     bx, 2000h
         jb      .clr
         mov     ax, 1000h
         mov     ss, ax
@@ -182,6 +184,7 @@ start:
         call    fdd_init
         call    hd_equip
         call    start_beep
+        call    mem_check
         ; interrupts: keyboard, the slave; on the slave the floppy disks
         mov     al, 7Dh
         out     02h, al
@@ -197,7 +200,9 @@ start_beep:
         mov     bx, 1229                ; the 2kHz count
         jz      .c
         mov     bx, 998
-.c:     mov     al, 06h                 ; buzzer on (2kHz, as set at reset)
+.c:     mov     cx, 1                   ; from a sync on, for 4 whole frames
+        call    frames
+        mov     al, 06h                 ; buzzer on (2kHz, as set at reset)
         out     37h, al
         mov     cx, 4
         call    frames
@@ -216,6 +221,60 @@ start_beep:
         out     73h, al
         mov     al, ah
         out     73h, al
+        ret
+
+; the memory check, as NEC's BIOS shows it: "MEMORY    KB" at the top left, then the
+; sum as each 64KB block is cleared (30ms each), up to 640KB. NEC's only clears them
+; too. The first two hold the work area and the stack and were cleared at reset, so
+; they are only read, which takes the same time.
+mem_check:
+        mov     dx, 0E120h              ; a blank screen
+        call    c16
+        mov     si, msg_memory
+        xor     di, di
+        call    puts
+        xor     bx, bx                  ; the block's segment
+        xor     dx, dx                  ; the KB
+.blk:   mov     es, bx
+        cmp     bx, 2000h
+        jae     .clr
+        push    ds
+        mov     ds, bx
+        xor     si, si
+        mov     cx, 8000h
+        rep lodsw
+        pop     ds
+        jmp     .ok
+.clr:   xor     di, di
+        xor     ax, ax
+        mov     cx, 8000h
+        rep stosw
+.ok:    add     dx, 64
+        mov     ax, TVRAM               ; three digits
+        mov     es, ax
+        mov     di, 7 * 2
+        mov     ax, dx
+        mov     cl, 100
+        div     cl
+        mov     ch, ah
+        xor     ah, ah
+        add     al, '0'
+        stosw
+        mov     al, ch
+        aam
+        mov     cl, al
+        mov     al, ah
+        xor     ah, ah
+        add     al, '0'
+        stosw
+        mov     al, cl
+        add     al, '0'
+        stosw
+        add     bx, 1000h
+        cmp     bx, 0A000h
+        jb      .blk
+        push    ds
+        pop     es
         ret
 
 ; wait for CX vertical syncs (the text GDC's status bit 5)
@@ -1517,6 +1576,10 @@ fdc_rw:
         call    fdc_seek
         or      ah, ah
         jnz     .x
+        mov     al, [bp+L_AX+1]
+        and     al, 0Fh
+        cmp     al, 02h
+        je      .diag
 .sec:   mov     cx, [bp+L_BYTES]
         or      cx, cx
         jz      .done
@@ -1605,6 +1668,39 @@ fdc_rw:
         jmp     .x
 .done:  xor     ah, ah
 .x:     ret
+; READ DIAGNOSTIC: all the bytes with one command, from the first sector after the
+; index hole on. N goes to the FDC as it is (copy protections give 7, or 10h, to
+; read a track with its gaps).
+.diag:  mov     cx, [bp+L_BYTES]
+        mov     al, 04h             ; DMA: write memory
+        call    dma_setup
+        jc      .x
+        mov     al, 02h
+        or      al, [bp+L_MF]
+        call    fdc_out
+        mov     al, [bp+L_HU]
+        call    fdc_out
+        mov     al, [bp+L_C]
+        call    fdc_out
+        mov     al, [bp+L_H]
+        call    fdc_out
+        mov     al, [bp+L_R]
+        call    fdc_out
+        mov     al, [bp+F_CX+1]
+        call    fdc_out
+        mov     al, [bp+L_SPT]      ; EOT
+        cmp     al, 9
+        jae     .eot
+        mov     al, 9
+.eot:   call    fdc_out
+        mov     al, 1Bh
+        call    fdc_out
+        mov     al, 0FFh
+        call    fdc_out
+        call    fdc_res
+        mov     ah, 90h
+        jc      .x
+        jmp     fdc_status
 
 ; DMA for CX bytes at ES:DI, AL = mode bits (04h write memory, 08h read memory,
 ; 00h verify). CF and AH = 20h if it crosses a 64KB boundary.
@@ -2148,11 +2244,6 @@ puts:   push    ax
 
 ; ------------------------------------------------------------------ boot
 boot:
-        mov     dx, 0E120h
-        call    c16
-        mov     si, msg_title
-        mov     di, 0
-        call    puts
 .again:
         mov     cx, 2               ; drives 0 and 1
         xor     bx, bx
@@ -2173,8 +2264,11 @@ boot:
         call    try_hd
         mov     al, 81h
         call    try_hd
-        mov     si, msg_insert
+        mov     si, msg_title           ; below "MEMORY 640KB"
         mov     di, 160 * 2
+        call    puts
+        mov     si, msg_insert
+        mov     di, 160 * 3
         call    puts
         ; about a second
         mov     cx, 60
@@ -2217,6 +2311,20 @@ try_boot:
         jne     .rd
         test    al, 20h             ; 2DD with 512-byte sectors: 1024 bytes too
         jnz     .rd
+        push    ax                  ; 2HD: does it have the sectors 16 and 17?
+        push    bx
+        mov     es, bx
+        mov     bx, si
+        xor     bp, bp
+        xor     cl, cl
+        mov     dx, 0010h
+        and     al, 0Fh
+        or      al, 30h
+        mov     ah, 46h             ; read (MFM)
+        int     1Bh
+        pop     bx
+        pop     ax
+        jc      .rd                 ; no: 1.2MB (15 sectors), 1024 bytes from 90h
         and     al, 0Fh             ; a 1.44MB disk: 512 bytes to 1FE0:0000h
         or      al, 30h
         mov     bx, 1FE0h
@@ -2276,6 +2384,7 @@ try_hd:
         jmp     boot_jump
 .x:     ret
 
+msg_memory: db  "MEMORY    KB", 0
 msg_title:  db  "PC-9801 compatible BIOS (emu)", 0
 msg_insert: db  "Insert a system disk.", 0
 msg_basic:  db  "ROM BASIC is not available.", 0

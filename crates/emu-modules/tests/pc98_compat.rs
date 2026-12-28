@@ -106,13 +106,39 @@ fn without_a_disk_it_asks_for_one() {
     let mut m = machine();
     m.run_for(1500 * MS);
     let s = screen(&m);
-    assert!(s[0].contains("PC-9801 compatible BIOS"), "{:#?}", s);
+    assert_eq!(s[0].trim_end(), "MEMORY 640KB", "{:#?}", s);
+    assert!(s[2].contains("PC-9801 compatible BIOS"), "{:#?}", s);
     assert!(screen_has(&m, "Insert a system disk."), "{:#?}", s);
     // the work area
     assert_eq!(word(&m, 0x0522), 0x0E00, "KB_SHIFT_TBL");
     assert_eq!(word(&m, 0x0524), 0x0502, "KB_BUF_HEAD");
     assert_eq!(rd(&m, 0x053B), 0x0F, "CRT_RASTER");
     assert_eq!(word(&m, 0x18 * 4 + 2), 0xF800, "INT 18h");
+}
+
+/// The memory check's display after the beep, as NEC's BIOS has it: the sum counted up
+/// 64KB at a time, about 30ms each, while the memory is cleared.
+#[test]
+fn the_memory_is_counted_up_to_640kb() {
+    let mut m = machine();
+    for a in [0x20000, 0x5A5A5, 0x9FFFF] {
+        m.mem_write("main", a, 0xFF).unwrap();
+    }
+    let mut seen: Vec<(String, u32)> = vec![];
+    for _ in 0..1000 {
+        m.run_for(MS);
+        let l = screen(&m)[0].trim_end().to_string();
+        match seen.last_mut() {
+            Some(s) if s.0 == l => s.1 += 1,
+            _ => seen.push((l, 1)),
+        }
+    }
+    let i = seen.iter().position(|s| s.0 == "MEMORY    KB").expect("the display");
+    let got: Vec<&str> = seen[i + 1..].iter().map(|s| &s.0[..]).collect();
+    let want: Vec<String> = (1..=10).map(|n| format!("MEMORY {:03}KB", n * 64)).collect();
+    assert_eq!(got, want);
+    assert!(seen[i..i + 10].iter().all(|s| (20..=40).contains(&s.1)), "{:?}", seen);
+    assert_eq!([0x20000, 0x5A5A5, 0x9FFFF].map(|a| rd(&m, a)), [0; 3], "cleared");
 }
 
 /// The start-up beep: the buzzer on for about 140ms after reset, at 2kHz (beep
@@ -397,6 +423,77 @@ fn boots_a_144mb_disk_into_1fe0() {
     assert_eq!(&s[0][..2], "OK", "{:#?}", s);
     assert_eq!(rd(&m, 0x0584), 0x31, "DISK_BOOT: 1.44MB, drive 1");
     assert_eq!(rd(&m, 0x1FE00), 0xB8, "the boot sector at 1FE0:0000");
+}
+
+/// A 1.2MB disk (15 sectors of 512 bytes) with `boot` in track 0.
+fn d88_12(boot: &[u8]) -> emu_chips::d88::Disk {
+    let mut data = boot.to_vec();
+    data.resize(15 * 512, 0);
+    let mut d = emu_chips::d88::Disk::blank(0x20);
+    for t in 0..160usize {
+        let sec = |r: u8| emu_chips::d88::Sector {
+            c: (t / 2) as u8,
+            h: (t % 2) as u8,
+            r,
+            n: 2,
+            density: 0,
+            deleted: false,
+            status: 0,
+            data: if t == 0 { data[(r as usize - 1) * 512..][..512].to_vec() } else { vec![t as u8; 512] },
+        };
+        d.tracks[t].sectors = (1..=15).map(sec).collect();
+    }
+    d
+}
+
+/// 512-byte sectors are 1.44MB only where there are more than 15: a 1.2MB disk boots
+/// from 90h, as with NEC's BIOS (Gambler Jiko Chuushinha 2 takes 30h for 9 sectors).
+#[test]
+fn boots_a_12mb_disk_into_1fc0_from_90h() {
+    let mut boot = boot_sector();
+    boot.resize(512, 0);
+    boot.push(0x5A);
+    let mut m = machine();
+    m.insert_media("fdd0", d88_12(&boot).to_d88(), "boot.d88").unwrap();
+    m.run_for(2 * SEC);
+    let s = screen(&m);
+    assert_eq!(&s[0][..2], "OK", "{:#?}", s);
+    assert_eq!(rd(&m, 0x0584), 0x90, "DISK_BOOT");
+    assert_eq!((rd(&m, 0x1FC00), rd(&m, 0x1FE00)), (0xB8, 0x5A), "1024 bytes at 1FC0:0000");
+}
+
+/// INT 1Bh AH = 72h, READ DIAGNOSTIC with N = 7: one command for all the bytes, from
+/// the first sector of the track on, whatever R says. A copy protection reads so.
+#[test]
+fn int1b_read_diagnostic_reads_the_track() {
+    let src = "
+        cpu 8086
+        org 0
+        mov ax, 3000h
+        mov es, ax
+        xor bp, bp
+        mov ax, 7290h
+        mov bx, 4000h
+        mov cx, 0705h
+        mov dx, 0001h
+        int 1Bh
+        xor bx, bx
+        mov ds, bx
+        mov [0600h], ah
+        mov byte [0601h], 1
+    stop: hlt
+        jmp stop
+    ";
+    let mut d = d88_12(&emu_asm::assemble(src).unwrap().bytes);
+    d.tracks[10].sectors.rotate_left(1); // R = 2 comes first after the index hole
+    d.tracks[10].sectors[0].data[0] = 0xA5;
+    let mut m = machine();
+    m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();
+    m.run_for(3 * SEC);
+    assert_eq!(rd(&m, 0x601), 1, "INT 1Bh came back");
+    assert_eq!(rd(&m, 0x600), 0, "TC ends it well: no data CRC is looked at");
+    assert_eq!((rd(&m, 0x30000), rd(&m, 0x30001)), (0xA5, 10), "the first sector");
+    assert_ne!(rd(&m, 0x33000), 0, "and the track after it");
 }
 
 /// An N88-BASIC(86) disk: track 0 is single density, 26 sectors of 128 bytes.
