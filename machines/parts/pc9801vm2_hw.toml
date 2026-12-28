@@ -425,6 +425,8 @@ read = "0x08 | (fdmode & 3)"
 # Read: bits 7-4 the interface (94h: the 1MB one, 4; CCh: the 640KB one, 7 with
 # READY), bits 3-2 = 01 the internal drives are #1 and #2 (DIP switch 1-4 off).
 # NEC's BIOS takes the drives for 2HD / 2DD ones by these two bits.
+# Written: bit 7 resets the FDC, bit 6 forces READY. NEC's BIOS sets it at power-on and
+# counts the drives that RECALIBRATE finds, which then need no disk in them.
 [[latch]]
 name = "fdctl"
 
@@ -455,7 +457,7 @@ io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 
       { space = "io", base = 0xC8, reg = 0, count = 1 }, { space = "io", base = 0xCA, reg = 1, count = 1 },
       # DMA ch 2 (1MB) and ch 3 (640KB) both reach the data register
       { space = "dack", base = 2, reg = 4, count = 1 }, { space = "dack", base = 3, reg = 4, count = 1 }]
-inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc", reset = "fdctl[7]" }
+inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc", reset = "fdctl[7]", force_ready = "fdctl[6]" }
 outputs = { int = "fdc_int", drq = "fdc_drq" }
 
 # ======================================================================= video

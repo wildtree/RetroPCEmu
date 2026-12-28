@@ -944,6 +944,22 @@ fn fdc_tells_a_crc_error_that_comes_with_tc() {
     }
 }
 
+/// 94h bit 6 forces READY: RECALIBRATE then finds the empty drives too, and still
+/// not those that are not there (NEC's BIOS counts the drives this way).
+#[test]
+fn fdc_forced_ready_finds_the_empty_drives() {
+    let mut m = idle(&[]);
+    for (ctl, want) in [(0x18, [0x68, 0x69, 0x72, 0x73]), (0x48, [0x20, 0x21, 0x72, 0x73])] {
+        out(&mut m, 0x94, ctl);
+        for u in 0..4u8 {
+            fdc_cmd(&mut m, &[0x07, u]);
+            m.run_for(10 * MS);
+            fdc_cmd(&mut m, &[0x08]);
+            assert_eq!(fdc_result(&mut m), vec![want[u as usize], 0], "94h = {ctl:02X}h, unit {u}");
+        }
+    }
+}
+
 /// A sector that is on the track three times (one that reads differently each time):
 /// every read gets the next.
 #[test]

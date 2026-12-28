@@ -12,7 +12,10 @@
 //!          between commands, a change raises INT, and SENSE INTERRUPT STATUS
 //!          answers C0h + the unit (C8h + the unit when it went not ready), one
 //!          unit at a time, after any seek that ended. A command written with INT
-//!          up takes INT down until it is over)
+//!          up takes INT down until it is over),
+//!          force_ready (when connected: at 1 SEEK / RECALIBRATE end normally on a
+//!          drive with no disk too, as with `seek_without_disk`: the PC-98's 94h / CCh
+//!          bit 6, which its BIOS sets while it counts the drives)
 //! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
 //!          byte to move raises DRQ instead of INT, and register 4 is the DMA
 //!          acknowledge: the data register for the DMA controller)
@@ -129,6 +132,7 @@ pub struct Upd765 {
     int: bool,
     hd_mode: Option<SigId>,
     ready_in: Option<SigId>,
+    force_ready: Option<SigId>,
     /// the chip polls the drives' READY and raises INT when one changes (`ready_in`
     /// or `poll_ready`)
     polls: bool,
@@ -212,6 +216,7 @@ impl Upd765 {
         }
         let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
         let ready_in = if bc.has_input("ready") { Some(bc.input_listen("ready", 0, 2)) } else { None };
+        let force_ready = if bc.has_input("force_ready") { Some(bc.input("force_ready", 0)) } else { None };
         let mut drives = vec![];
         for _ in 0..n {
             drives.push(Drive::default());
@@ -250,6 +255,7 @@ impl Upd765 {
             int: false,
             hd_mode,
             ready_in,
+            force_ready,
             polls: ready_in.is_some() || bc.bool("poll_ready", false),
             ready_seen: 0,
             ready_pend: 0,
@@ -697,14 +703,15 @@ impl Upd765 {
                 // RECALIBRATE / SEEK
                 let ncn = if self.cmd[0] & 0x1F == 0x07 { 0 } else { self.cmd[2] };
                 // A drive with no disk is not ready: abnormal end with NR. With
-                // `seek_without_disk` the head moves all the same (the track 0
+                // `seek_without_disk` or `force_ready` the head moves all the same (the track 0
                 // sensor needs no disk) and the command ends normally: only a
                 // drive that is not there never finds track 0 (abnormal end, EC).
                 // The PC-80S31 counts its drives this way at INITIALIZE.
+                let forced = self.seek_without_disk || self.force_ready.is_some_and(|s| ctx.signal(s) != 0);
                 let mut st0 = 0x20 | us as u8;
                 if let Some(d) = self.drives.get_mut(us) {
                     d.pcn = ncn.min(83);
-                    if d.disk().is_none() && !self.seek_without_disk {
+                    if d.disk().is_none() && !forced {
                         st0 |= 0x48;
                     }
                 } else {
