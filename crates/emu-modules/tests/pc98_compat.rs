@@ -137,6 +137,32 @@ fn the_start_up_beep_goes_pi_po() {
     assert_eq!(m.signal_value("sys_pc").unwrap() & 8, 8, "off at the end");
 }
 
+/// The buzzer goes on and off when the BIOS says so, however long the machine runs at a
+/// time: the sound since the last look at the timer is not what comes after the change.
+#[test]
+fn the_start_up_beep_is_on_time_in_a_long_run() {
+    let sounding = |step: u64| -> (f64, f64) {
+        let mut m = machine();
+        m.set_audio_rate(48000.0);
+        m.take_audio();
+        let mut left: Vec<f32> = vec![];
+        for _ in 0..800 / step {
+            m.run_for(step * MS);
+            left.extend(m.take_audio().chunks(2).map(|f| f[0]));
+        }
+        let on = |v: &f32| v.abs() > 0.05;
+        let first = left.iter().position(on).expect("no beep");
+        let last = left.iter().rposition(on).unwrap();
+        (first as f64 / 48.0, last as f64 / 48.0)
+    };
+    let (from, to) = sounding(1);
+    assert!((130.0..150.0).contains(&(to - from)), "from {} to {} ms", from, to);
+    for step in [10, 200, 800] {
+        let (f, t) = sounding(step);
+        assert!((f - from).abs() < 0.5 && (t - to).abs() < 0.5, "{} ms at a time: from {} to {} ms, not {} to {}", step, f, t, from, to);
+    }
+}
+
 /// The compatible machine with a boot sector that makes the INT 19h calls the test asks
 /// for: registers at 2F002h (AX, BX, CX, DX), the receive buffer at 30000h.
 fn rs_machine(sw: &[(&str, u32)]) -> Machine {

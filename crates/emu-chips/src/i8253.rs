@@ -64,6 +64,10 @@ pub struct I8253 {
     audio_rate: f64,
     phase: [f64; 3],
     sound_en: [SigId; 3],
+    /// (counter, phase step) of each sounding channel since the last change: what is
+    /// rendered up to a change is as it was before it. None (at first, and after an old
+    /// snapshot): to be found out.
+    tones: Option<Vec<(usize, f64)>>,
 }
 
 fn n_of(c: &Counter) -> u64 {
@@ -110,7 +114,7 @@ impl I8253 {
         let audio_rate = bc.float("audio_rate", 48000.0);
         let stream = if audio.is_empty() { None } else { Some(bc.add_stream(Freq::from_hz(audio_rate))) };
         let sound_en = [0, 1, 2].map(|i| bc.input_listen(&format!("sound{}", i), 1, 20 + i as u32));
-        Ok(I8253 { id: bc.id, c, audio, rate, stream, audio_rate, phase: [0.0; 3], sound_en })
+        Ok(I8253 { id: bc.id, c, audio, rate, stream, audio_rate, phase: [0.0; 3], sound_en, tones: None })
     }
 
     fn freq(&self, i: usize, ctx: &Ctx) -> Freq {
@@ -254,14 +258,11 @@ impl I8253 {
         }
     }
 
-    fn render(&mut self, until: Time, ctx: &mut Ctx) {
-        let Some(s) = self.stream else { return };
-        let due = ctx.stream_due(s, until);
-        if due == 0 {
-            return;
-        }
-        // (counter, phase step) of each sounding channel
-        let mut tones: Vec<(usize, f64)> = vec![];
+    /// What sounds from now on. Everything that may change it renders up to now first
+    /// and calls this afterwards.
+    fn tune(&mut self, ctx: &Ctx) {
+        let mut tones = self.tones.take().unwrap_or_default();
+        tones.clear();
         for &a in &self.audio {
             let c = &self.c[a];
             let gate = ctx.signal(c.gate) != 0;
@@ -271,66 +272,29 @@ impl I8253 {
                 tones.push((a, f / n_of(c) as f64 / self.audio_rate));
             }
         }
+        self.tones = Some(tones);
+    }
+
+    fn render(&mut self, until: Time, ctx: &mut Ctx) {
+        let Some(s) = self.stream else { return };
+        let due = ctx.stream_due(s, until);
+        if due == 0 {
+            return;
+        }
+        if self.tones.is_none() {
+            self.tune(ctx);
+        }
         for _ in 0..due {
             let mut v = 0.0f32;
-            for &(a, step) in &tones {
+            for &(a, step) in self.tones.iter().flatten() {
                 self.phase[a] = (self.phase[a] + step) % 1.0;
                 v += if self.phase[a] < 0.5 { 0.25 } else { -0.25 };
             }
             ctx.stream_push(s, v, v);
         }
     }
-}
 
-impl Device for I8253 {
-    fn reset(&mut self, ctx: &mut Ctx) {
-        for i in 0..3 {
-            let c = &mut self.c[i];
-            c.running = false;
-            c.mode = 0;
-            c.rw = 3;
-            c.latch = None;
-            c.write_hi = false;
-            c.read_hi = false;
-            self.set_out(i, true, ctx);
-            ctx.cancel(self.id, i as u32);
-            self.update_rate(i, ctx);
-        }
-    }
-    fn io_regs(&self) -> u32 {
-        4
-    }
-    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
-        let i = reg as usize;
-        if i >= 3 {
-            return 0xFF;
-        }
-        let cur = self.c[i].latch.unwrap_or_else(|| self.current_count(i, ctx));
-        let c = &mut self.c[i];
-        match c.rw {
-            1 => {
-                c.latch = None;
-                cur as u8
-            }
-            2 => {
-                c.latch = None;
-                (cur >> 8) as u8
-            }
-            _ => {
-                let v = if c.read_hi { (cur >> 8) as u8 } else { cur as u8 };
-                if c.read_hi {
-                    c.latch = None;
-                } else if c.latch.is_none() {
-                    c.latch = Some(cur);
-                }
-                c.read_hi = !c.read_hi;
-                v
-            }
-        }
-    }
-    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
-        let now = ctx.now();
-        self.render(now, ctx);
+    fn write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
         if reg == 3 {
             let i = (v >> 6) as usize;
             if i == 3 {
@@ -386,20 +350,8 @@ impl Device for I8253 {
             self.start(i, ctx);
         }
     }
-    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
-        let now = ctx.now();
-        self.render(now, ctx);
-        if input >= 20 {
-            return; // speaker connection: rendered up to now above
-        }
-        if input >= 10 {
-            if value != 0 {
-                self.edge((input - 10) as usize, ctx);
-            }
-            return;
-        }
-        // gate change
-        let i = input as usize;
+
+    fn gate(&mut self, i: usize, value: u32, ctx: &mut Ctx) {
         let mode = self.c[i].mode;
         if value != 0 {
             if matches!(mode, 1 | 2 | 3 | 5) {
@@ -417,6 +369,74 @@ impl Device for I8253 {
             ctx.cancel(self.id, i as u32);
             self.update_rate(i, ctx);
         }
+    }
+}
+
+impl Device for I8253 {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
+        for i in 0..3 {
+            let c = &mut self.c[i];
+            c.running = false;
+            c.mode = 0;
+            c.rw = 3;
+            c.latch = None;
+            c.write_hi = false;
+            c.read_hi = false;
+            self.set_out(i, true, ctx);
+            ctx.cancel(self.id, i as u32);
+            self.update_rate(i, ctx);
+        }
+        self.tune(ctx);
+    }
+    fn io_regs(&self) -> u32 {
+        4
+    }
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        let i = reg as usize;
+        if i >= 3 {
+            return 0xFF;
+        }
+        let cur = self.c[i].latch.unwrap_or_else(|| self.current_count(i, ctx));
+        let c = &mut self.c[i];
+        match c.rw {
+            1 => {
+                c.latch = None;
+                cur as u8
+            }
+            2 => {
+                c.latch = None;
+                (cur >> 8) as u8
+            }
+            _ => {
+                let v = if c.read_hi { (cur >> 8) as u8 } else { cur as u8 };
+                if c.read_hi {
+                    c.latch = None;
+                } else if c.latch.is_none() {
+                    c.latch = Some(cur);
+                }
+                c.read_hi = !c.read_hi;
+                v
+            }
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
+        self.write(reg, v, ctx);
+        self.tune(ctx);
+    }
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
+        match input {
+            0..10 => self.gate(input as usize, value, ctx),
+            10..20 if value != 0 => self.edge((input - 10) as usize, ctx),
+            // (20 and up: a speaker connection)
+            _ => {}
+        }
+        self.tune(ctx);
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
         let i = tag as usize;
@@ -446,9 +466,12 @@ impl Device for I8253 {
         self.schedule(i, ctx);
     }
     fn on_clock_change(&mut self, ctx: &mut Ctx) {
+        let now = ctx.now();
+        self.render(now, ctx);
         for i in 0..3 {
             self.schedule(i, ctx);
         }
+        self.tune(ctx);
     }
     fn sound_update(&mut self, until: Time, ctx: &mut Ctx) {
         self.render(until, ctx);
@@ -470,5 +493,9 @@ impl Device for I8253 {
     fn state(&mut self, s: &mut StateIo) {
         s.slice(&mut self.c);
         s.f(&mut self.phase);
+        if s.loading() {
+            self.tones = None; // (a snapshot from before it was kept leaves it so)
+        }
+        s.f(&mut self.tones);
     }
 }
