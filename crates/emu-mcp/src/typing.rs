@@ -15,6 +15,7 @@
 //!
 //! The machine runs meanwhile, and kana, SHIFT and CAPS are at the end as they were.
 
+use crate::audio::{self, Recording};
 use emu_modules::emu_core::config::{KeyboardLayout, SoftKeyCfg};
 use emu_modules::emu_core::host::{key_code, KeyCode};
 use emu_modules::emu_core::{Machine, Time, MS};
@@ -194,6 +195,7 @@ pub struct Typed {
 
 struct Typist<'a> {
     m: &'a mut Machine,
+    rec: &'a mut Option<Recording>,
     keys: Legends,
     hold: Time,
     gap: Time,
@@ -211,11 +213,11 @@ struct Typist<'a> {
     lamp_dead: bool,
 }
 
-/// Type `s`; `held`: the keys the user holds down.
-pub fn type_text(m: &mut Machine, held: &[KeyCode], s: &str, hold: Time, gap: Time) -> Typed {
+/// Type `s`; `rec` gets the sound meanwhile, `held`: the keys the user holds down.
+pub fn type_text(m: &mut Machine, rec: &mut Option<Recording>, held: &[KeyCode], s: &str, hold: Time, gap: Time) -> Typed {
     let keys = m.keyboard().map(Legends::new).unwrap_or_default();
     let kana_on = matches!(keys.kana_key, Some(KanaKey::Switch(k)) if held.contains(&k));
-    let mut t = Typist { m, keys, hold, gap, shift: false, parked: vec![], held, kana_on, graph_on: false, kana_stuck: false, lamp_dead: false };
+    let mut t = Typist { m, rec, keys, hold, gap, shift: false, parked: vec![], held, kana_on, graph_on: false, kana_stuck: false, lamp_dead: false };
     let (kana, katakana) = (t.kana(), t.katakana());
     let mut r = Typed::default();
     for c in s.chars() {
@@ -238,6 +240,10 @@ pub fn type_text(m: &mut Machine, held: &[KeyCode], s: &str, hold: Time, gap: Ti
 }
 
 impl Typist<'_> {
+    fn run_for(&mut self, dt: Time) {
+        audio::run_for(self.m, self.rec, dt);
+    }
+
     fn character(&mut self, c: char) -> bool {
         let special = match c {
             '\n' | '\r' => Some("Enter"),
@@ -303,9 +309,9 @@ impl Typist<'_> {
             self.char_ahead(Some(c));
             let k = by_pos.or(key_code("KeyA")).unwrap_or(0);
             if self.m.char_typed(k, Some(c), true) {
-                self.m.run_for(self.hold);
+                self.run_for(self.hold);
                 self.m.char_event(k, None, false);
-                self.m.run_for(self.gap);
+                self.run_for(self.gap);
                 return true;
             }
         }
@@ -329,15 +335,15 @@ impl Typist<'_> {
 
     fn char_ahead(&mut self, c: Option<char>) {
         if self.m.char_ahead(c) {
-            self.m.run_for(LEAD);
+            self.run_for(LEAD);
         }
     }
 
     fn press(&mut self, k: KeyCode) {
         self.m.key_event(k, true);
-        self.m.run_for(self.hold);
+        self.run_for(self.hold);
         self.m.key_event(k, false);
-        self.m.run_for(self.gap);
+        self.run_for(self.gap);
     }
 
     /// A key as the keyboard's legends have it.
@@ -358,7 +364,7 @@ impl Typist<'_> {
             self.m.key_event(*k, false);
         }
         if !self.parked.is_empty() {
-            self.m.run_for(LEAD);
+            self.run_for(LEAD);
         }
     }
 
@@ -367,7 +373,7 @@ impl Typist<'_> {
             self.shift = on;
             if let Some(k) = key_code("ShiftLeft") {
                 self.m.key_event(k, on);
-                self.m.run_for(LEAD);
+                self.run_for(LEAD);
             }
         }
     }
@@ -380,7 +386,7 @@ impl Typist<'_> {
         match self.keys.graph_key {
             Some(GraphKey::Hold(k)) => {
                 self.m.key_event(k, on);
-                self.m.run_for(LEAD);
+                self.run_for(LEAD);
             }
             Some(GraphKey::Pair(graph, alpha)) => self.stroke((if on { graph } else { alpha }, false)),
             None => {}
@@ -399,10 +405,10 @@ impl Typist<'_> {
         self.stroke(key);
         for _ in 0..LAMP_WAIT / (20 * MS) {
             if self.lit(bit) == on {
-                self.m.run_for(LEAD);
+                self.run_for(LEAD);
                 return true;
             }
-            self.m.run_for(20 * MS);
+            self.run_for(20 * MS);
         }
         false
     }
@@ -427,7 +433,7 @@ impl Typist<'_> {
             }
             KanaKey::Pair(kana, alpha) => self.stroke((if on { kana } else { alpha }, false)),
         }
-        self.m.run_for(LEAD);
+        self.run_for(LEAD);
         true
     }
 

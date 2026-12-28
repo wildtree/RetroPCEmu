@@ -2,7 +2,7 @@
 //!
 //! It speaks JSON-RPC 2.0 over stdin / stdout, one message per line, and holds one
 //! machine at a time. The tools start a machine, let it run, type and press keys,
-//! move gamepads, take screenshots (PNG), insert and save media, change switches,
+//! move gamepads, take screenshots (PNG), record the sound (WAV), insert and save media, change switches,
 //! and read or write memory, I/O ports and device state. Nothing runs in real time:
 //! emulated time only moves in `run`, `step` and the key / typing tools.
 //!
@@ -20,6 +20,7 @@
 //!
 //! Notes from building machines go to stderr; stdout carries only the protocol.
 
+mod audio;
 mod typing;
 
 use base64::Engine;
@@ -96,6 +97,9 @@ struct Server {
     slots: HashMap<String, Vec<u8>>,
     /// keys that `key` holds down
     keys_down: Vec<host::KeyCode>,
+    /// the sound going into a file, and the file of the last one
+    rec: Option<audio::Recording>,
+    last_wav: Option<PathBuf>,
 }
 
 type ToolResult = Result<Vec<Value>, String>;
@@ -106,6 +110,10 @@ fn text(s: impl Into<String>) -> Value {
 
 fn arg_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(|v| v.as_str())
+}
+
+fn arg_f64(a: &Value, k: &str) -> Option<f64> {
+    a.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
 }
 
 fn arg_u64(a: &Value, k: &str) -> Option<u64> {
@@ -127,6 +135,23 @@ fn parse_num(s: &str) -> Option<u64> {
 impl Server {
     fn machine(&mut self) -> Result<&mut Machine, String> {
         self.m.as_mut().ok_or_else(|| "no machine: call start first".to_string())
+    }
+
+    /// The machine, and the recording that its sound goes to while it runs: tools that
+    /// move emulated time do it with `audio::run_for`.
+    fn runner(&mut self) -> Result<(&mut Machine, &mut Option<audio::Recording>), String> {
+        let m = self.m.as_mut().ok_or("no machine: call start first")?;
+        Ok((m, &mut self.rec))
+    }
+
+    /// Finish the recording, with a line saying so, or nothing when there is none.
+    fn end_recording(&mut self) -> String {
+        let Some(mut r) = self.rec.take() else { return String::new() };
+        if let Err(e) = r.sync() {
+            r.failed.get_or_insert(e);
+        }
+        self.last_wav = Some(r.path.clone());
+        format!("finished {}\n", audio::progress(&r))
     }
 
     /// (file system, definition file) for a machine argument: a path to a .toml, a
@@ -257,8 +282,11 @@ impl Server {
         Ok(vec![text(note), json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&png_data), "mimeType": "image/png" })])
     }
 
-    /// Optionally a screenshot after an action.
+    /// After an action: how far the recording is, and optionally a screenshot.
     fn with_shot(&mut self, a: &Value, mut out: Vec<Value>) -> ToolResult {
+        if let Some(r) = &self.rec {
+            out.push(text(audio::progress(r)));
+        }
         if a.get("screenshot").and_then(|v| v.as_bool()).unwrap_or(false) {
             out.extend(self.screenshot(a)?);
         }
@@ -380,6 +408,7 @@ impl Server {
             "start" => {
                 let want = arg_str(a, "machine").ok_or("machine: a name, file or path")?.to_string();
                 let file = self.build(&want)?;
+                let ended = self.end_recording();
                 if let Some(Value::Object(sw)) = a.get("switches") {
                     let m = self.machine()?;
                     for (k, v) in sw {
@@ -400,13 +429,14 @@ impl Server {
                     }
                 }
                 let info = self.info()?;
-                self.with_shot(a, vec![text(format!("started {}\n{}", file, info))])
+                self.with_shot(a, vec![text(format!("started {}\n{}{}", file, ended, info))])
             }
             "reset" => {
-                let go = self.thaw()?;
+                let mut go = self.thaw()?;
                 if a.get("rebuild").and_then(|v| v.as_bool()).unwrap_or(false) {
                     let want = self.current.clone();
                     self.build(&want)?;
+                    go += &self.end_recording();
                 } else if let Some(k) = arg_str(a, "boot_key") {
                     let m = self.machine()?;
                     let name = |b: &str| b.split(':').next().unwrap_or("").to_string();
@@ -424,9 +454,9 @@ impl Server {
             "run" => {
                 let ms = arg_u64(a, "ms").ok_or("ms: how long to run (emulated milliseconds)")?.min(600_000);
                 let go = self.thaw()?;
-                let m = self.machine()?;
+                let (m, rec) = self.runner()?;
                 let t0 = m.now();
-                m.run_for(ms * MS);
+                audio::run_for(m, rec, ms * MS);
                 let t = m.now() as f64 / emu_core::SEC as f64;
                 // a breakpoint may have cut the run short
                 let mut msg = if m.debug_stopped() {
@@ -443,14 +473,53 @@ impl Server {
                 self.with_shot(a, vec![text(msg)])
             }
             "screenshot" => self.screenshot(a),
+            "audio" => {
+                let path = arg_str(a, "path").map(PathBuf::from);
+                let part = audio::Part { from: arg_f64(a, "from"), to: arg_f64(a, "to"), interval_ms: arg_u64(a, "interval_ms") };
+                let msg = match arg_str(a, "action").unwrap_or("status") {
+                    "status" => match (&self.rec, &self.last_wav) {
+                        (Some(r), _) => audio::progress(r),
+                        (None, Some(p)) => format!("not recording; the last one is {}", p.display()),
+                        (None, None) => "not recording".into(),
+                    },
+                    "start" => {
+                        let path = path.ok_or("path: the WAV file to write")?;
+                        if let Some(r) = &self.rec {
+                            return Err(format!("already {}; stop it first", audio::progress(r)));
+                        }
+                        let r = audio::Recording::start(&path, self.machine()?)?;
+                        let msg = audio::progress(&r);
+                        self.rec = Some(r);
+                        msg
+                    }
+                    "stop" => {
+                        if self.rec.is_none() {
+                            return Err("not recording".into());
+                        }
+                        let ended = self.end_recording();
+                        let file = self.last_wav.clone().unwrap_or_default();
+                        // (the recording is safe, whatever is wrong with the part asked for)
+                        ended + &audio::report(&file, &part).unwrap_or_else(|e| format!("no summary: {}\n", e))
+                    }
+                    "analyze" => {
+                        if let Some(r) = &mut self.rec {
+                            r.sync()?;
+                        }
+                        let file = path.or_else(|| self.rec.as_ref().map(|r| r.path.clone())).or_else(|| self.last_wav.clone());
+                        audio::report(&file.ok_or("path: a WAV file (nothing was recorded yet)")?, &part)?
+                    }
+                    _ => return Err("action: status, start, stop or analyze".into()),
+                };
+                Ok(vec![text(msg)])
+            }
             "type_text" => {
                 let s = arg_str(a, "text").ok_or("text: what to type")?.to_string();
                 let go = self.thaw()?;
                 let hold = arg_u64(a, "hold_ms").unwrap_or(50) * MS;
                 let gap = arg_u64(a, "gap_ms").unwrap_or(50) * MS;
                 let keys_down = self.keys_down.clone();
-                let m = self.machine()?;
-                let r = typing::type_text(m, &keys_down, &s, hold, gap);
+                let (m, rec) = self.runner()?;
+                let r = typing::type_text(m, rec, &keys_down, &s, hold, gap);
                 let mut msg = format!("{}typed {} characters", go, r.count);
                 if !r.skipped.is_empty() {
                     msg += &format!("; skipped (this machine's keyboard cannot type them{}): {:?}", if r.kana_stuck { ", or its kana key does nothing now" } else { "" }, r.skipped);
@@ -469,21 +538,21 @@ impl Server {
                 if action == "down" {
                     self.keys_down.extend(&keys);
                 }
-                let m = self.machine()?;
+                let (m, rec) = self.runner()?;
                 match action {
                     "down" => keys.iter().for_each(|k| m.key_event(*k, true)),
                     "up" => keys.iter().rev().for_each(|k| m.key_event(*k, false)),
                     "tap" => {
                         for k in &keys {
                             m.key_event(*k, true);
-                            m.run_for(MS);
+                            audio::run_for(m, rec, MS);
                         }
-                        m.run_for(hold);
+                        audio::run_for(m, rec, hold);
                         for k in keys.iter().rev() {
                             m.key_event(*k, false);
-                            m.run_for(MS);
+                            audio::run_for(m, rec, MS);
                         }
-                        m.run_for(hold);
+                        audio::run_for(m, rec, hold);
                     }
                     _ => return Err("action: tap, down or up".into()),
                 }
@@ -511,12 +580,12 @@ impl Server {
                 }
                 let hold = arg_u64(a, "hold_ms");
                 let go = self.thaw()?;
-                let m = self.machine()?;
+                let (m, rec) = self.runner()?;
                 if !m.pad(pad, state) {
                     return Err(format!("no joystick takes pad {}", pad));
                 }
                 if let Some(h) = hold {
-                    m.run_for(h * MS);
+                    audio::run_for(m, rec, h * MS);
                     m.pad(pad, 0);
                 }
                 self.with_shot(a, vec![text(format!("{}pad {} = {:#X}{}", go, pad, state, if hold.is_some() { ", then released" } else { "" }))])
@@ -835,7 +904,7 @@ impl Server {
                 let max = arg_u64(a, "max_ms").unwrap_or(1000).clamp(1, 600_000);
                 let count = arg_u64(a, "count").unwrap_or(1).clamp(1, 1_000_000) as u32;
                 let to = arg_u64(a, "addr").map(|x| x as u32);
-                let m = self.machine()?;
+                let (m, rec) = self.runner()?;
                 match action.as_str() {
                     "into" => m.debug_step(cpu, StepAction::Into),
                     "over" => m.debug_step(cpu, StepAction::Over),
@@ -845,7 +914,7 @@ impl Server {
                     _ => return Err("action: into, over, out, count or to".into()),
                 }
                 let t0 = m.now();
-                m.run_for(max * MS);
+                audio::run_for(m, rec, max * MS);
                 let mut s = String::new();
                 if switched {
                     s += "the debugger was switched on\n";
@@ -1124,6 +1193,10 @@ fn tools() -> Value {
         t("info", "The machine's state: time, CPUs, memory and I/O spaces, screens, media slots, switches.", json!({}), &[]),
         t("run", "Let the machine run for some emulated time (nothing runs between calls).", json!({ "ms": { "type": "integer", "description": "emulated milliseconds (up to 600000)" }, "screenshot": shot }), &["ms"]),
         t("screenshot", "The screen as a PNG image.", json!({ "screen": { "type": "integer" }, "scale": { "type": "integer", "description": "shrink by this factor (1-8)" }, "path": { "type": "string", "description": "also save the PNG here" } }), &[]),
+        t("audio", "Record what the machine plays, as a WAV file (48 kHz, 16-bit stereo), and describe it in numbers. start (path) begins; the sound of run, step, type_text, key and pad then goes into the file, on to stop; right after the tool start it catches the power-on beep. stop and analyze report the length, the peak, the level over time (RMS in dBFS per interval) and the strongest frequencies with their notes, of the whole or of the part between from and to: look at the levels first, then at the frequencies of a part, e.g. of a note that does not end. analyze reads the running or last recording, or any 16-bit WAV file (path). status (default) tells how far it is. Starting or rebuilding a machine finishes the recording.",
+          json!({ "action": { "type": "string", "enum": ["status", "start", "stop", "analyze"] }, "path": { "type": "string", "description": "start: the WAV file to write (overwritten); analyze: a file to read" },
+                  "from": { "type": "number", "description": "stop / analyze: seconds from the start of the recording" }, "to": { "type": "number", "description": "stop / analyze: seconds from the start of the recording" },
+                  "interval_ms": { "type": "integer", "description": "stop / analyze: one level per this long (default: 40 levels at most)" } }), &[]),
         t("type_text", "Type text as characters (\\n = RETURN, \\t = TAB); the machine runs while keys are held and between them. Letters keep their case, but on the MZ-700 and MZ-1500 their keys are pressed without SHIFT and give capitals. Kana, full or half width, go in with the kana key (ガ as カ and ゛; hiragana as katakana where the machine has no others), which is put back afterwards. Graphic characters of the machine's own set (♠ ┌ █ 年 and so on) go in with its GRAPH key. Characters the keyboard cannot type (kanji) are skipped and named in the result.",
           json!({ "text": { "type": "string" }, "hold_ms": { "type": "integer", "description": "default 50" }, "gap_ms": { "type": "integer", "description": "default 50" }, "screenshot": shot }), &["text"]),
         t("key", "Press keys by position (host key names: KeyA, Digit1, Enter, Space, ShiftLeft, ControlLeft, AltLeft, F1, ArrowUp, Numpad5...). tap: press together, hold, release.",
@@ -1182,7 +1255,7 @@ fn handle(srv: &mut Server, req: &Value) -> Option<Value> {
                 "protocolVersion": ver,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "emu", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Retro PC emulator. list_machines, then start a machine (with media), run it for emulated milliseconds, type_text / key, and take screenshots. read_memory / io / devices inspect it. debug / breakpoint / step / registers / disassemble are a full target debugger, and state saves and reloads the whole machine. Emulated time only moves inside run, step, type_text, key and pad."
+                "instructions": "Retro PC emulator. list_machines, then start a machine (with media), run it for emulated milliseconds, type_text / key, and take screenshots. audio records the sound to a WAV file and tells its levels and frequencies. read_memory / io / devices inspect it. debug / breakpoint / step / registers / disassemble are a full target debugger, and state saves and reloads the whole machine. Emulated time only moves inside run, step, type_text, key and pad."
             }))
         }
         "ping" => Ok(json!({})),
@@ -1229,7 +1302,7 @@ fn main() {
             }
         }
     }
-    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![] };
+    let mut srv = Server { machines_dir, data: data_dir.map(DataLayout::new), m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![], rec: None, last_wav: None };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -1310,7 +1383,7 @@ iospace = "io"
     }
 
     fn server() -> Server {
-        Server { machines_dir: None, data: None, m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![] }
+        Server { machines_dir: None, data: None, m: None, current: String::new(), slots: HashMap::new(), keys_down: vec![], rec: None, last_wav: None }
     }
 
     /// A server with the plain machine running and the program in its memory.
@@ -1509,6 +1582,90 @@ iospace = "io"
                 check("ab カナ 1", "KanaMode");
             }
         }
+    }
+
+    /// A path for a test's recording.
+    fn wav(tag: &str) -> String {
+        let dir = std::env::temp_dir().join("emu-mcp-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(format!("{}.wav", tag)).to_string_lossy().to_string()
+    }
+
+    /// The frames in a WAV file, by its header and by its size.
+    fn wav_frames(path: &str) -> (u32, u32) {
+        let b = std::fs::read(path).unwrap();
+        (u32::from_le_bytes(b[40..44].try_into().unwrap()) / 4, (b.len() as u32 - 44) / 4)
+    }
+
+    /// The compatible PC-98 goes "pi po" at power on: 2 kHz, then 1 kHz, 70 ms each. The
+    /// mixer keeps one second, so runs longer than that show that it is emptied in time.
+    #[test]
+    fn the_start_up_beep_is_recorded() {
+        let mut srv = server();
+        assert!(out(srv.call("start", &json!({ "machine": "pc9801vm2_compat" }))).starts_with("started"));
+        let path = wav("pipo");
+        let r = out(srv.call("audio", &json!({ "action": "start", "path": path })));
+        assert!(r.contains("0.000 s, since t = 0.000 s"), "{}", r);
+        assert!(out(srv.call("audio", &json!({ "action": "start", "path": path }))).starts_with("ERROR: already recording"));
+        let r = out(srv.call("run", &json!({ "ms": 2500 })));
+        assert!(r.contains("recording to") && r.contains("2.500 s"), "{}", r);
+        // the typing and key tools are in it too: 50 + 50 ms, and 1 + 80 + 1 + 80
+        srv.call("type_text", &json!({ "text": "\n" })).unwrap();
+        srv.call("key", &json!({ "keys": "Enter" })).unwrap();
+        // what is there so far can be looked at
+        assert!(out(srv.call("audio", &json!({ "action": "analyze" }))).contains("2.762 s, 48000 Hz"));
+        srv.call("run", &json!({ "ms": 1238 })).unwrap();
+        let r = out(srv.call("audio", &json!({ "action": "stop", "interval_ms": 1000 })));
+        assert!(r.contains("4.000 s, 48000 Hz, 16-bit stereo"), "{}", r);
+        // (the mixer's first sample is the one at t = 0)
+        assert_eq!(wav_frames(&path), (4 * 48000 + 1, 4 * 48000 + 1));
+        let tones = |r: &str| -> Vec<f64> {
+            let l = r.lines().skip_while(|l| !l.starts_with("strongest")).skip(1);
+            l.map(|l| l.split_whitespace().next().unwrap().parse().unwrap()).collect()
+        };
+        let mut two = tones(&r)[..2].to_vec();
+        two.sort_by(f64::total_cmp);
+        assert!((two[0] - 1000.0).abs() < 5.0 && (two[1] - 2000.0).abs() < 5.0, "{}", r);
+        // each half by itself, from the file; and silence after them.
+        // (the BIOS sounds it 0.3 s after power on)
+        let mut part = |from: f64, to: f64| out(srv.call("audio", &json!({ "action": "analyze", "from": from, "to": to })));
+        let (pi, po) = (part(0.31, 0.36), part(0.38, 0.43));
+        assert!((tones(&pi)[0] - 2000.0).abs() < 10.0, "{}", pi);
+        assert!((tones(&po)[0] - 1000.0).abs() < 10.0, "{}", po);
+        assert!(part(1.0, 4.0).ends_with("silent all the way\n"));
+        assert!(out(srv.call("audio", &json!({ "action": "stop" }))).starts_with("ERROR: not recording"));
+    }
+
+    /// Recording must not change what it records, and what ends it leaves a whole file.
+    #[test]
+    fn a_recording_leaves_the_machine_alone_and_ends_with_it() {
+        let end = |record: Option<&str>| {
+            let mut srv = plain(if record.is_some() { "rec" } else { "norec" });
+            if let Some(p) = record {
+                srv.call("audio", &json!({ "action": "start", "path": p })).unwrap();
+            }
+            srv.call("run", &json!({ "ms": 1234 })).unwrap();
+            (out(srv.call("registers", &json!({}))), out(srv.call("info", &json!({}))), srv)
+        };
+        let path = wav("rebuild");
+        let (with, without) = (end(Some(&path)), end(None));
+        assert_eq!((with.0, with.1), (without.0, without.1));
+        let mut srv = with.2;
+        let r = out(srv.call("reset", &json!({ "rebuild": true })));
+        assert!(r.contains("finished recording to") && r.contains("1.234 s"), "{}", r);
+        assert_eq!(wav_frames(&path), (59233, 59233));
+        assert!(out(srv.call("audio", &json!({}))).contains("not recording; the last one is"));
+        // a breakpoint ends the run, and the sound with it
+        srv.call("write_memory", &json!({ "addr": 0, "bytes": PROGRAM })).unwrap();
+        srv.call("write_memory", &json!({ "addr": 0x10, "bytes": "3C C9" })).unwrap();
+        srv.call("breakpoint", &json!({ "action": "add", "addr": "0010h" })).unwrap();
+        srv.call("audio", &json!({ "action": "start", "path": path })).unwrap();
+        let r = out(srv.call("run", &json!({ "ms": 5000 })));
+        assert!(r.contains("breakpoint 1") && r.contains("0.000 s, since"), "{}", r);
+        // and so does the server's end
+        drop(srv);
+        let (head, size) = wav_frames(&path);
+        assert!(head == size && size < 48, "{} {}", head, size);
     }
 
     #[test]
