@@ -106,7 +106,7 @@ fn without_a_disk_it_asks_for_one() {
     let mut m = machine();
     m.run_for(1500 * MS);
     let s = screen(&m);
-    assert_eq!(s[0].trim_end(), "MEMORY 640KB", "{:#?}", s);
+    assert_eq!(s[0].trim_end(), "MEMORY 640KB OK", "{:#?}", s);
     assert!(s[2].contains("PC-9801 compatible BIOS"), "{:#?}", s);
     assert!(screen_has(&m, "Insert a system disk."), "{:#?}", s);
     // the work area
@@ -116,8 +116,8 @@ fn without_a_disk_it_asks_for_one() {
     assert_eq!(word(&m, 0x18 * 4 + 2), 0xF800, "INT 18h");
 }
 
-/// The memory check's display after the beep, as NEC's BIOS has it: the sum counted up
-/// 64KB at a time, about 30ms each, while the memory is cleared.
+/// The memory test after the beep, as in NEC's start-up code: 128KB at a time, written
+/// and read back twice (FFFFh, 0000h), and the sum with "OK". The memory ends as 0.
 #[test]
 fn the_memory_is_counted_up_to_640kb() {
     let mut m = machine();
@@ -125,7 +125,7 @@ fn the_memory_is_counted_up_to_640kb() {
         m.mem_write("main", a, 0xFF).unwrap();
     }
     let mut seen: Vec<(String, u32)> = vec![];
-    for _ in 0..1000 {
+    for _ in 0..1800 {
         m.run_for(MS);
         let l = screen(&m)[0].trim_end().to_string();
         match seen.last_mut() {
@@ -133,11 +133,11 @@ fn the_memory_is_counted_up_to_640kb() {
             _ => seen.push((l, 1)),
         }
     }
-    let i = seen.iter().position(|s| s.0 == "MEMORY    KB").expect("the display");
-    let got: Vec<&str> = seen[i + 1..].iter().map(|s| &s.0[..]).collect();
-    let want: Vec<String> = (1..=10).map(|n| format!("MEMORY {:03}KB", n * 64)).collect();
+    let i = seen.iter().position(|s| s.0.starts_with("MEMORY")).expect("the display");
+    let got: Vec<&str> = seen[i..].iter().map(|s| &s.0[..]).collect();
+    let want: Vec<String> = (1..=5).map(|n| format!("MEMORY {:03}KB OK", n * 128)).collect();
     assert_eq!(got, want);
-    assert!(seen[i..i + 10].iter().all(|s| (20..=40).contains(&s.1)), "{:?}", seen);
+    assert!(seen[i..i + 4].iter().all(|s| (200..=400).contains(&s.1)), "{:?}", seen);
     assert_eq!([0x20000, 0x5A5A5, 0x9FFFF].map(|a| rd(&m, a)), [0; 3], "cleared");
 }
 

@@ -224,37 +224,23 @@ start_beep:
         out     73h, al
         ret
 
-; the memory count: "MEMORY    KB" at the top left, then the sum as each 64KB block is
-; cleared (30ms each), up to 640KB. Nothing is read back, and NEC's " OK" at the end is
-; not shown. The first two hold the work area and the stack and were cleared at reset, so
-; they are only read, which takes the same time.
+; the memory test, as NEC's start-up code has it: FFFFh, then 0000h, written and read
+; back, and "MEMORY nnnKB OK" at the top left after every 128KB, up to 640KB. It stops
+; at a fault. The first 128KB hold the work area and the stack; they were cleared at
+; reset and are not tested.
 mem_check:
         mov     dx, 0E120h              ; a blank screen
         call    c16
         mov     si, msg_memory
         xor     di, di
         call    puts
-        xor     bx, bx                  ; the block's segment
-        xor     dx, dx                  ; the KB
-.blk:   mov     es, bx
-        cmp     bx, 2000h
-        jae     .clr
-        push    ds
-        mov     ds, bx
-        xor     si, si
-        mov     cx, 8000h
-        rep lodsw
-        pop     ds
-        jmp     .ok
-.clr:   xor     di, di
-        xor     ax, ax
-        mov     cx, 8000h
-        rep stosw
-.ok:    add     dx, 64
-        mov     ax, TVRAM               ; three digits
+        mov     bx, 2000h               ; the block's segment
+.show:  mov     ax, TVRAM               ; three digits
         mov     es, ax
         mov     di, 7 * 2
-        mov     ax, dx
+        mov     al, bh                  ; the KB: segment / 64
+        xor     ah, ah
+        shl     ax, 2
         mov     cl, 100
         div     cl
         mov     ch, ah
@@ -271,10 +257,23 @@ mem_check:
         mov     al, cl
         add     al, '0'
         stosw
+        cmp     bh, 0A0h
+        jae     .x
+.blk:   mov     es, bx
+        mov     ax, 0FFFFh
+.pat:   xor     di, di
+        mov     cx, 8000h
+        rep stosw
+        mov     cx, 8000h
+        repe scasw
+        jne     .x
+        inc     ax
+        jz      .pat
         add     bx, 1000h
-        cmp     bx, 0A000h
-        jb      .blk
-        push    ds
+        test    bh, 10h
+        jnz     .blk
+        jmp     .show
+.x:     push    ds
         pop     es
         ret
 
@@ -2468,7 +2467,7 @@ try_hd:
         jmp     boot_jump
 .x:     ret
 
-msg_memory: db  "MEMORY    KB", 0
+msg_memory: db  "MEMORY 128KB OK", 0
 msg_title:  db  "PC-9801 compatible BIOS (emu)", 0
 msg_insert: db  "Insert a system disk.", 0
 msg_basic:  db  "ROM BASIC is not available.", 0
