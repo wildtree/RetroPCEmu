@@ -5,11 +5,12 @@
 //!          10 single mask, 11 mode, 12 clear byte pointer, 13 temporary (r) /
 //!          master clear (w), 14 clear masks, 15 all masks),
 //!          16-19 = page register of channel 0-3 (address bits 16-23)
-//! inputs:  dreq0..dreq3 (request lines, active high)
+//! inputs:  dreq0..dreq3 (request lines, active high), dack0..dack3 (0: two devices
+//!          share the channel, and this one says which asks; see dack_space)
 //! outputs: tc (pulsed when a channel's count runs out: the device's terminal count)
 //! params:  space (memory side), dack_space (I/O space of the device side: channel n
 //!          moves its byte by reading / writing port n there, which the device binds
-//!          to its DMA acknowledge register)
+//!          to its DMA acknowledge register; port n + 4 while the input dack<n> is up)
 //!
 //! A request is served at the next scheduler event after DREQ rises, and the
 //! channel then moves bytes for as long as DREQ stays up (a device that raises it
@@ -35,6 +36,7 @@ pub struct I8237 {
     space: SpaceId,
     dack: IoId,
     dreq: [SigId; 4],
+    dack_sel: [SigId; 4],
     tc_out: SigId,
     ch: [Chan; 4],
     command: u8,
@@ -53,6 +55,7 @@ impl I8237 {
             space: bc.space("space")?,
             dack: bc.iospace("dack_space")?,
             dreq,
+            dack_sel: [0, 1, 2, 3].map(|i| bc.input(&format!("dack{}", i), 0)),
             tc_out: bc.output("tc"),
             ch: [Chan::default(); 4],
             command: 0,
@@ -79,17 +82,18 @@ impl I8237 {
     fn transfer(&mut self, c: usize, ctx: &mut Ctx) -> bool {
         let ch = self.ch[c];
         let phys = ((ch.page as u32) << 16) | ch.addr as u32;
+        let port = c as u32 + if ctx.signal(self.dack_sel[c]) != 0 { 4 } else { 0 };
         match (ch.mode >> 2) & 3 {
             1 => {
                 // write: device to memory
-                let v = ctx.io_read(self.dack, c as u32);
+                let v = ctx.io_read(self.dack, port);
                 ctx.write(self.space, phys, v);
                 self.temp = v;
             }
             2 => {
                 // read: memory to device
                 let v = ctx.read(self.space, phys);
-                ctx.io_write(self.dack, c as u32, v);
+                ctx.io_write(self.dack, port, v);
                 self.temp = v;
             }
             _ => {}

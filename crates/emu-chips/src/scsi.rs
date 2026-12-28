@@ -20,8 +20,12 @@
 //! 0Bh / 2Bh SEEK, 12h INQUIRY, 15h / 55h MODE SELECT, 1Ah / 5Ah MODE SENSE (the
 //! block descriptor, pages 01h, 03h, 04h, 08h), 1Bh START STOP UNIT, 1Eh PREVENT /
 //! ALLOW MEDIUM REMOVAL, 25h READ CAPACITY, 2Fh VERIFY (10), 35h SYNCHRONIZE
-//! CACHE. Status 00h good or 02h check condition (REQUEST SENSE tells why); then
+//! CACHE, 2Eh WRITE AND VERIFY, 37h READ DEFECT DATA (none). Status 00h good or 02h check condition (REQUEST SENSE tells why); then
 //! the message COMMAND COMPLETE (00h) and the bus is free.
+//!
+//! `nec`: the disks are as NEC's PC-9801-55 wants them. INQUIRY says NEC, and MODE
+//! SENSE gives pages 01h (8 bytes), 03h and 04h with the shape of the image (heads as
+//! tracks per zone; 8 heads and 32 sectors when it has none).
 
 use crate::hdimage::{BlankSpec, Geometry, HardDisk, HdFormat};
 use emu_core::{state_enum, MediaCmd, MediaInfo, MediaKind, MediaStatus, StateIo};
@@ -99,6 +103,8 @@ pub struct ScsiBus {
     pub targets: Vec<ScsiTarget>,
     /// the new disks a slot can make
     pub blanks: Vec<BlankSpec>,
+    /// disks for a PC-9801 (see above)
+    pub nec: bool,
     phase: Phase,
     target: u8,
     lun: u8,
@@ -129,6 +135,7 @@ impl ScsiBus {
         ScsiBus {
             targets: (0..ids).map(|_| ScsiTarget { disk: None, name: String::new(), activity: 0, sense: (0, 0, 0), attention: false }).collect(),
             blanks,
+            nec: false,
             phase: Phase::Free,
             target: 0,
             lun: 0,
@@ -304,7 +311,7 @@ impl ScsiBus {
         v[2] = 0x02; // SCSI-2
         v[3] = 0x02;
         v[4] = 31;
-        v[8..16].copy_from_slice(b"RETROPC ");
+        v[8..16].copy_from_slice(if self.nec { b"NEC     " } else { b"RETROPC " });
         v[16..32].copy_from_slice(b"HARD DISK       ");
         v[32..36].copy_from_slice(b"1.00");
         v
@@ -313,23 +320,32 @@ impl ScsiBus {
     fn mode_sense(&self, d: &HardDisk, page: u8, ten: bool) -> Vec<u8> {
         let blocks = d.total_sectors();
         let bs = d.geometry.sector_size;
+        // (heads, sectors a track), as pages 03h and 04h tell them
+        let (heads, spt) = match d.geometry {
+            g if self.nec && g.heads * g.sectors > 1 => (g.heads, g.sectors),
+            _ => (8u32, 32u32),
+        };
         let mut pages = vec![];
         let want = |p: u8| page == p || page == 0x3F;
         if want(0x01) {
-            pages.extend_from_slice(&[0x01, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            let n = if self.nec { 6 } else { 10 };
+            pages.extend_from_slice(&[0x01, n]);
+            pages.resize(pages.len() + n as usize, 0);
         }
         if want(0x03) {
             let mut p = vec![0u8; 24];
             p[0] = 0x03;
             p[1] = 0x16;
-            p[11] = 32; // sectors per track
+            if self.nec {
+                p[2..4].copy_from_slice(&(heads as u16).to_be_bytes()); // tracks per zone
+            }
+            p[10..12].copy_from_slice(&(spt as u16).to_be_bytes());
             p[12..14].copy_from_slice(&(bs as u16).to_be_bytes());
             p[20] = 0x40; // hard sectors
             pages.extend_from_slice(&p);
         }
         if want(0x04) {
-            let heads = 8u32;
-            let cyl = blocks.div_ceil(heads * 32);
+            let cyl = if self.nec { blocks / (heads * spt) } else { blocks.div_ceil(heads * spt) };
             let mut p = vec![0u8; 24];
             p[0] = 0x04;
             p[1] = 0x16;
@@ -424,7 +440,7 @@ impl ScsiBus {
                 let v = d.data[a..a + blocks as usize * bs].to_vec();
                 self.data_in(v);
             }
-            0x0A | 0x2A | 0x2F => {
+            0x0A | 0x2A | 0x2E | 0x2F => {
                 if lba as u64 + blocks as u64 > total as u64 {
                     self.check(KEY_ILLEGAL, ASC_BAD_LBA, lba);
                 } else if op == 0x2F {
@@ -437,6 +453,12 @@ impl ScsiBus {
                     self.lba = lba;
                     self.data_out(blocks as usize * bs, Out::Write);
                 }
+            }
+            // READ DEFECT DATA: the header alone, an empty list
+            0x37 => {
+                let mut v = vec![0, c[2] & 0x1F, 0, 0];
+                v.truncate(alloc);
+                self.data_in(v);
             }
             0x07 => self.data_out(4, Out::Discard),
             0x15 | 0x55 => {

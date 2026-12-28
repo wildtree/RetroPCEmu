@@ -15,7 +15,7 @@
 | NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 ROM (ごかんBASIC 66) で、起動メニュー・モード 5、内蔵ドライブの SAVE / LOAD / FILES、ディスクからのゲームの起動を確認 |
 | NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | 互換 ROM (SYSTEMROM 0.5.3) で、起動メニュー・モード 5 の N66 BASIC、PC-6031SR (1D / 1DD) の SAVE / LOAD を確認。SR BASIC と SR の画面モードは、実際のソフトでは未確認 |
 | NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブを内蔵した機種。互換 ROM で、起動メニュー・モード 5、1DD の新規ディスクの SAVE / LOAD を確認。未確認のところは PC-6001mkIISR と同じ |
-| NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30、RAM 640KB、16 色ボード、PC-9801-26K、EMS、SASI ハードディスク、バスマウス。実機の PC-9821 (Ap2) から吸い出し、V30 で動くように直した BIOS で、N88-BASIC(86) 2.0、MS-DOS 2.11 / 3.3 / 5.0、2HD と 2DD のゲームの起動を確認。黒い画面のまま進まないゲームも一部ある |
+| NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30、RAM 640KB、16 色ボード、PC-9801-26K、EMS、SCSI ハードディスク (PC-9801-55)、バスマウス。実機の PC-9821 (Ap2) から吸い出し、V30 で動くように直した BIOS で、N88-BASIC(86) 2.0、MS-DOS 2.11 / 3.3 / 5.0、2HD と 2DD のゲームの起動を確認。黒い画面のまま進まないゲームも一部ある |
 | PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 に内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで、MS-DOS 3.3 / 5.0 (フロッピーとハードディスク)、BASIC を使わない 2DD のゲーム、MS-DOS 上のゲームの起動を確認。ROM BASIC は無いので、N88-BASIC(86) のディスクは動かない |
 | Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A の起動、キー入力、音、テープからのゲームを確認。PCG-700 (設定) は WESTERN SHOWDOWN で確認 |
 | Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクの起動・セーブ・ロード、PCG、SN76489 x2 (左右)、MZ-1E05 フロッピーディスクユニットを確認 |
@@ -49,7 +49,7 @@ crates/
   emu-chips     汎用チップ: i8255, i8253, i8251, i8257, i8237, i8259, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990 / uPD4990A,
                 YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, Z80 DMA, Z80 SIO, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
-                HD63450 (DMAC), MC68901 (MFP), MSM6258 (ADPCM), Z8530 (SCC), MB89352 (SCSI), SASI / SCSI ハードディスク,
+                HD63450 (DMAC), MC68901 (MFP), MSM6258 (ADPCM), Z8530 (SCC), MB89352 / WD33C93 (SCSI), SASI / SCSI ハードディスク,
                 漢字ROM, ビーパー, クイックディスク (Z80 SIO 込み), MSX のスロット・カートリッジ・テープ,
                 テープ (.t77 も), PCG-8100/8200/8800, PC-6001 サブ CPU・画面, FM-7 のシステム・キーボード・VRAM,
                 画面部品 (screen, palette, bitplane, char_display, upd3301_text, video_timing)
@@ -473,7 +473,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 | PC-6601 | BASICROM.66, VOICEROM.66, KANJIROM.66, CGROM60.66, CGROM66.66 (40 桁表示用のフォント。無ければ CGROM60.66 で代用) (任意: f40.wav〜f44.wav) |
 | PC-6001mkIISR | SYSTEMROM1.64, SYSTEMROM2.64 (64KB ずつ。音声・漢字 ROM は SYSTEMROM2 の中), CGROM68.64 (16KB の文字フォント。無ければ同じフォルダの CGROM60.62 + CGROM60m.62 で代用: 互換モードの文字は正しく出るが、SR モードのテキストは正しくない) (任意: f40.wav〜f44.wav) |
-| PC-9801VM2 | BIOS.ROM (96KB、E8000h〜FFFFFh の BIOS と N88-BASIC(86)), FONT.ROM (288768 バイト: 8x8 / 8x16 ANK と 16x16 漢字) (任意: SOUND.ROM、26K のサウンド BIOS 16KB)。PC-9821 などから吸い出した BIOS は、起動部分 (ITF) が 386 以降の命令で書かれているので、そのままでは動かない |
+| PC-9801VM2 | BIOS.ROM (96KB、E8000h〜FFFFFh の BIOS と N88-BASIC(86)), FONT.ROM (288768 バイト: 8x8 / 8x16 ANK と 16x16 漢字) (任意: SOUND.ROM、26K のサウンド BIOS 16KB。SCSI.ROM、PC-9801-55 の SCSI BIOS 12KB = バンク 0 の 8KB とバンク 1 の 4KB)。PC-9821 などから吸い出した BIOS は、起動部分 (ITF) が 386 以降の命令で書かれているので、そのままでは動かない |
 | PC-9801VM2-COMPAT | なし (互換 BIOS と FONT.ROM は内蔵) |
 | PC-6601SR | SYSTEMROM1.68, SYSTEMROM2.68, CGROM68.68 (代用は PC-6001mkIISR と同じ) (任意: f40.wav〜f44.wav) |
 
@@ -644,6 +644,19 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   F-BASIC では、計算・文字列・制御文・配列・PRINT USING・グラフィック・音・カセットへの SAVE / LOAD と
   データファイルの読み書きを確かめています。実際のプログラムでは、富士通のデモテープ、ZAMA ADVENTURE
   (最後まで)、THE LOST WORLD (本編に入るまで)、K コンパイラ、EXAS-FM コンパイラが動きました。
+
+### PC-9801VM2 の SCSI ハードディスク (PC-9801-55)
+PC-9801VM2 の ROM フォルダに SCSI.ROM (PC-9801-55 相当の SCSI BIOS、12KB) を置くと、SCSI ID 0〜3 の
+ハードディスク (`scsi0`〜`scsi3`) が使えます。PC-9821 (Ap2) の 512KB の ROM では、2 バイトずつの入れ替わりを
+直したあとの 14000h〜16FFFh がこれです。
+
+* 新しいディスクは 40 / 100 / 200 / 500MB の `.hdi` (8 ヘッド・32 セクタ・512 バイト)。`.nhd`・`.thd`・512 バイト
+  ブロックのベタ (`.hds`・`.hdd`・`.img`) も使えます。この BIOS は 1 台 4096 シリンダ (新しいディスクの形では 512MB) までです。
+* MS-DOS 5.0 の FORMAT で「固定ディスク」→「初期化」(物理セクタ長 512 バイト) →「領域確保」とすると、
+  そのディスクだけで起動します。物理セクタ長 256 バイトを選んでも、ディスクは 512 バイトのままです。
+* 割り込みはスイッチ「SCSI 割り込み」(既定 INT1)、DMA はチャネル 0 (SASI ボードと共用)。
+* SCSI BIOS は、起動のたびにディスクの回転を待つ時間を取ります (10MHz の V30 で 4 秒ほど。ディスクが無くても
+  同じ)。使わないときはスイッチ「SCSI ハードディスクインターフェイス (PC-9801-55)」を「なし」にしてください。
 
 ### PC-9801VM2-COMPAT (互換 BIOS) と ROM 吸い出しディスク
 PC-9801VM2 (`pc9801vm2.toml`) と同じハードウェア (`machines/parts/pc9801vm2_hw.toml`) を、このエミュレータ独自の
@@ -1311,8 +1324,9 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 * PC-9801VM2 (`pc9801vm2.toml`): 確かめた BIOS は PC-9821 (Ap2) から吸い出したもので、VM2 の実機の BIOS では
   動かしていない。V30 で動かすため、386 以降の命令で書かれた起動部分 (ITF: 初期化、メモリカウント、起動音) を
   自作の小さなプログラムに替え、3 モードドライブを「なし」と判定させてある。26K のサウンド BIOS (SOUND.ROM) は
-  自作の短いプログラムで初期化と発音を確かめただけ。SASI ボードの ROM は無いので、NEC の BIOS ではハードディスクから
-  起動できない (PC-9801VM2-COMPAT は互換 BIOS が直接動かす)。黒い画面のまま進まないゲームが一部にあり、
+  自作の短いプログラムで初期化と発音を確かめただけ。ハードディスクは PC-9801-55 の
+  SCSI だけで、SASI ボードの ROM は無いので `hdd0`・`hdd1` は NEC の BIOS からは見えない (PC-9801VM2-COMPAT は
+  互換 BIOS が SASI を直接動かし、SCSI ボードは無い)。黒い画面のまま進まないゲームが一部にあり、
   互換 BIOS でも同じ。原因は調べていない
 * YM2608: リズム音源の音量・ADPCM の補間は他のエミュレータに合わせた近似。ADPCM の A/D 変換 (録音) と
   D/A 直接出力 (レジスタ 0Eh)、メモリの x1 ビット構成の細かい違いは未対応。サウンドボード II の割り込みは

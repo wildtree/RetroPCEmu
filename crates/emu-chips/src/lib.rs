@@ -38,6 +38,7 @@ pub mod video;
 pub mod ym2203;
 pub mod ym2413;
 pub mod ym2151;
+pub mod wd33c93;
 pub mod z80ctc;
 pub mod z80dma;
 pub mod z80sio;

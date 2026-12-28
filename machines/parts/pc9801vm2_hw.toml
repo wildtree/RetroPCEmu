@@ -132,10 +132,14 @@ name = "io"
 mask = 0xFFFF
 unmapped = 0xFF
 
-# the DMA controller's side of the bus: channel n's acknowledge is port n
+# A machine that loads this also has the signals scsi_int, scsi_irq and scsi_drq: those
+# of the SCSI board (parts/pc9801_55.toml), or latches that stay 0.
+
+# the DMA controller's side of the bus: channel n's acknowledge is port n (channel 0's
+# is port 4 for the SCSI board)
 [[iospace]]
 name = "dack"
-mask = 0x3
+mask = 0x7
 
 [[map]]
 space = "main"
@@ -224,19 +228,19 @@ outputs = { int = "pic2_int" }
 # the expansion bus's interrupt lines
 [[signal]]
 name = "int0"
-expr = "(snd_int == 0 && snd_irq) || (mouse_int == 0 && mouse_irq)"
+expr = "(snd_int == 0 && snd_irq) || (mouse_int == 0 && mouse_irq) || (scsi_int == 0 && scsi_irq)"
 
 [[signal]]
 name = "int1"
-expr = "mouse_int == 1 && mouse_irq"
+expr = "(mouse_int == 1 && mouse_irq) || (scsi_int == 1 && scsi_irq)"
 
 [[signal]]
 name = "int2"
-expr = "mouse_int == 2 && mouse_irq"
+expr = "(mouse_int == 2 && mouse_irq) || (scsi_int == 2 && scsi_irq)"
 
 [[signal]]
 name = "int3"
-expr = "hdd_board && sasi_irq"
+expr = "(hdd_board && sasi_irq) || (scsi_int == 3 && scsi_irq)"
 
 [[signal]]
 name = "int41"
@@ -274,7 +278,7 @@ io = [
   { space = "io", base = 0x21, reg = 17, count = 1 }, { space = "io", base = 0x23, reg = 18, count = 1 },
   { space = "io", base = 0x25, reg = 19, count = 1 }, { space = "io", base = 0x27, reg = 16, count = 1 },
 ]
-inputs = { dreq0 = "sasi_drq", dreq2 = "fdc_drq && fdmode[0]", dreq3 = "fdc_drq && !fdmode[0]" }
+inputs = { dreq0 = "sasi_drq || scsi_drq", dack0 = "scsi_drq", dreq2 = "fdc_drq && fdmode[0]", dreq3 = "fdc_drq && !fdmode[0]" }
 outputs = { tc = "dma_tc" }
 
 # ======================================================================= system ports

@@ -1,0 +1,52 @@
+# NEC PC-9801-55 SCSI interface board as a sub-assembly: a WD33C93 with hard disks at
+# ID 0-3 (the slots scsi0-scsi3) and the board's BIOS.
+#
+#   CC0h  the WD33C93's register number / auxiliary status
+#   CC2h  the register it names
+#   CC4h  DMA on / off, the DMA channel
+#
+# Use from a machine definition:
+#   [[module]]
+#   file = "parts/pc9801_55.toml"
+#   prefix = "scsi"
+#   connect = { host_io = "io", host_mem = "main", host_dack = "dack", connected = "scsi_board",
+#               int_sel = "scsi_int", irq = "scsi_irq", drq = "scsi_drq" }
+#
+#   host_io    the machine's I/O space
+#   host_mem   the machine's memory space (for the board's BIOS)
+#   host_dack  the DMA controller's acknowledge space: port 4 (channel 0 with its
+#              input dack0 up, as the SASI board has port 0)
+#   connected  non-zero while the board is fitted (a [[switch]] of the machine)
+#   int_sel    the interrupt switch: 0 INT0, 1 INT1, 2 INT2, 3 INT3, 4 INT5, 5 INT6
+#              (the machine routes `irq` to that line itself)
+#   irq, drq   the interrupt and the DMA request
+#
+# ROM (optional, from the machine's ROM folder): SCSI.ROM, the board's BIOS, 12KB: the
+# 4KB at DC000h-DCFFFh, 4KB of nothing, and the 4KB of the second bank, which the BIOS
+# shows for a moment when it starts. Without it no hard disk is seen. It looks for
+# NEC's BIOS in the machine and restarts the machine when it is not there.
+
+[[region]]
+name = "rom"
+size = 0x4000
+file = "SCSI.ROM"
+optional = true
+fill = 0xFF
+
+[[map]]
+space = "host_mem"
+range = [0xDC000, 0xDDFFF]
+read = "rom"
+offset = "bank * 0x2000"
+write = "none"
+when = "connected"
+
+[[device]]
+name = "spc"
+type = "pc98_scsi"
+slot_prefix = "scsi"
+ids = 4
+io = [{ space = "host_io", base = 0xCC0, reg = 0, count = 1 }, { space = "host_io", base = 0xCC2, reg = 1, count = 1 },
+      { space = "host_io", base = 0xCC4, reg = 2, count = 1 }, { space = "host_dack", base = 4, reg = 3, count = 1 }]
+inputs = { int_sel = "int_sel", connected = "connected" }
+outputs = { irq = "irq", drq = "drq", bank = "bank" }

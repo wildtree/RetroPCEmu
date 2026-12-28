@@ -4,9 +4,10 @@
 //! VRAM, ROM), the interrupt controllers, timer, keyboard and CRTV interrupts
 //! taken by the CPU, the text and graphic screens with the digital and 16-colour
 //! palettes, GDC drawing, the CG ports, the PC-9801-26K (and its absence), the I/O
-//! bank memory (EMS) and a floppy sector read by DMA.
+//! bank memory (EMS), a floppy sector read by DMA, and the PC-9801-55 SCSI board: its
+//! switches, its ROM's banks, a block written and read back by DMA, its interrupt.
 
-use emu_modules::emu_core::{self, key_code, serial::SerialIn, Machine, MemFs, MS};
+use emu_modules::emu_core::{self, key_code, serial::SerialIn, Machine, MediaCmd, MemFs, MS};
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "../ROM/PC-9801VM2";
@@ -48,6 +49,10 @@ fn machine(prog: &[u8], sw: &[(&str, u32)]) -> Machine {
     bios[0x17FF0..0x17FF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xE8]); // JMP E800:0000
     fs.files.insert(format!("{}/BIOS.ROM", DIR), bios);
     fs.files.insert(format!("{}/FONT.ROM", DIR), font());
+    // the SCSI board's ROM: 11h in the first bank, 22h in the second
+    let mut scsi = vec![0x11u8; 0x3000];
+    scsi[0x2000..].fill(0x22);
+    fs.files.insert(format!("{}/SCSI.ROM", DIR), scsi);
     let mut m = emu_core::build("pc9801vm2.toml", &fs, &emu_modules::registry()).expect("machine builds");
     for &(n, v) in sw {
         m.set_switch(n, v).unwrap();
@@ -1084,4 +1089,83 @@ fn rs232c_interrupts() {
     assert_eq!(word(&m, 0x600), 3);
     m.run_for(2 * MS);
     assert_eq!(word(&m, 0x600), 4);
+}
+
+// ---------------------------------------------------------------- the SCSI board
+
+/// The WD33C93's registers from `a` on.
+fn spc(m: &mut Machine, a: u8, v: &[u8]) {
+    out(m, 0xCC0, a);
+    for &x in v {
+        out(m, 0xCC2, x);
+    }
+}
+
+fn spc_read(m: &mut Machine, a: u8) -> u8 {
+    out(m, 0xCC0, a);
+    inp(m, 0xCC2)
+}
+
+/// Select-and-transfer without ATN at ID 1 with DMA channel 0 at 10000h (`mode`: the
+/// 8237's); the chip's status.
+fn scsi_command(m: &mut Machine, cdb: &[u8], count: u16, mode: u8) -> u8 {
+    out(m, 0x19, 0);
+    out(m, 0x17, mode);
+    out(m, 0x01, 0);
+    out(m, 0x01, 0);
+    out(m, 0x27, 1);
+    let n = count.wrapping_sub(1);
+    out(m, 0x03, n as u8);
+    out(m, 0x03, (n >> 8) as u8);
+    out(m, 0x15, 0);
+    spc(m, 0x01, &[0x88]);
+    spc(m, 0x15, &[1]);
+    spc(m, 0x03, cdb);
+    spc(m, 0x12, &[0, (count >> 8) as u8, count as u8]);
+    out(m, 0xCC4, 1);
+    spc(m, 0x18, &[0x09]);
+    m.run_for(5 * MS);
+    out(m, 0xCC4, 2);
+    assert_eq!(inp(m, 0xCC0) & 0x80, 0x80, "an interrupt");
+    spc_read(m, 0x17)
+}
+
+#[test]
+fn the_scsi_board_moves_blocks_by_dma() {
+    let mut m = idle(&[("scsi_int", 2)]);
+    m.media_command("scsi1", MediaCmd::NewHardDisk(40)).unwrap();
+    assert_eq!(spc_read(&mut m, 0x33), 2 << 3 | 7, "the switches");
+    assert_eq!((rd(&m, 0xDC000), rd(&m, 0xDDFFF), rd(&m, 0xDE000)), (0x11, 0x11, 0xFF));
+    spc(&mut m, 0x30, &[0x44]);
+    assert_eq!((rd(&m, 0xDC000), rd(&m, 0xDDFFF)), (0x22, 0xFF), "the second bank");
+    spc(&mut m, 0x30, &[0x04]);
+
+    // the new disk's unit attention, then a block out and in again
+    assert_eq!(scsi_command(&mut m, &[0; 6], 0, 0x48), 0x16);
+    assert_eq!(spc_read(&mut m, 0x0F), 2);
+    for i in 0..512 {
+        wr(&mut m, 0x10000 + i, (i * 7 >> 3) as u8);
+    }
+    assert_eq!(scsi_command(&mut m, &[0x0A, 0, 0, 5, 1, 0], 512, 0x48), 0x16);
+    assert_eq!(spc_read(&mut m, 0x0F), 0);
+    for i in 0..512 {
+        wr(&mut m, 0x10000 + i, 0);
+    }
+    assert_eq!(scsi_command(&mut m, &[0x08, 0, 0, 5, 1, 0], 512, 0x44), 0x16);
+    assert!((0..512).all(|i| rd(&m, 0x10000 + i) == (i * 7 >> 3) as u8));
+
+    // the SASI board still has the channel to itself, with its drive
+    assert_eq!(m.media_blank_sizes("hdd0"), vec![5, 10, 20, 40]);
+
+    // what NEC's BIOS reads the disk's shape from: 512 bytes, 8 heads, 32 sectors
+    assert_eq!(scsi_command(&mut m, &[0x1A, 0, 0xFF, 0, 0x40, 0], 0x40, 0x44), 0x16);
+    let b: Vec<u8> = (0..0x40).map(|i| rd(&m, 0x10000 + i)).collect();
+    assert_eq!((&b[9..12], &b[12..14], &b[20..22]), (&[0u8, 2, 0][..], &[1u8, 6][..], &[3u8, 0x16][..]));
+    assert_eq!((b[0x17], b[0x1F], &b[0x2E..0x31]), (8, 32, &[0u8, 1, 0x40][..]));
+}
+
+#[test]
+fn the_scsi_board_can_be_taken_out() {
+    let mut m = idle(&[("scsi_board", 0)]);
+    assert_eq!((inp(&mut m, 0xCC0), inp(&mut m, 0xCC4), rd(&m, 0xDC000)), (0xFF, 0xFF, 0xFF));
 }
