@@ -26,6 +26,8 @@ Glyphs:
   * Shinonome (東雲フォント) 0.9.11 by The Electronic Font Open Laboratory: the
     8x16 characters and the 16x16 kanji. http://openlab.ring.gr.jp/efont/shinonome/
     License: public domain.
+  * The control codes' names and arrows (01h-1Fh): drawn for this emulator, in
+    tools/make_font_roms.py (8x8) and tools/make_pc98_font.py (8x16).
 
 To make it again (after tools/make_font_roms.py has made the PC-8801 ROMs):
   python tools/make_pc98_font.py --src machines/roms/pc8801fh-ipl --out machines/roms/pc98
