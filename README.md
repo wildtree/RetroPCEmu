@@ -5,27 +5,30 @@
 
 | マシン | 定義 | 状態 |
 |---|---|---|
-| NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 起動・入力・グラフィック・OPN 発音を確認。サウンドボード II (OPNA) を取り付けられる |
-| PC-8801FH-IPL | `machines/pc8801fh_ipl.toml` | PC-8801FH (V2) に内蔵の互換 ROM を載せたもの。NEC の ROM なしで、BASIC を使わないディスクのゲームを起動 (SHIBA JINTORI で確認) |
-| NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM 32KB + 6000h〜7FFFh も RAM (実機と異なる) |
-| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80/N-BASIC 起動・入力・80/40 桁、テープ、320x200 4 色 (固定 3 色 + 選択色)、640x200 (白黒モード: 選択色の点 / アトリビュートモード: 文字のアトリビュートの色の点と選択色の背景) を確認。漢字 ROM ボード (PC-8001mkII-01、I/O E8h〜EBh) 付き |
-| NEC PC-8001mkIISR | `machines/pc8001mk2sr.toml` | PC-8001mkII に SR の部品を足した定義: N80SR-BASIC の ROM 切り替え (33h bit 7、71h)、GVRAM 3 プレーン (5Ch〜5Fh) と ALU (34h/35h、33h bit 6)、パレット (54h〜5Bh)、SR の画面モード (640x200 8 色、320x200 8 色 2 ページと PR1、アトリビュートモード 640 / 320 ドット)、PR2 (グラフィックを文字の上に)、OPN (YM2203、割り込みは 33h bit 1 でマスク)、ひらがな (33h bit 4)。手元に ROM が無く (互換 ROM も無い)、実機の ROM・ソフトでは未確認。仮の ROM で各ポートと画面の動作だけテストしている |
-| Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A 起動・キー入力・起動音・テープ読み込みを確認。PCG-700 (スイッチ) を WESTERN SHOWDOWN (テープ) のタイトル・ゲーム画面で確認 |
-| Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクからの起動と QS (セーブ)・QL、PCG (3 プレーン・優先順位・パレット)、SN76489 x2 (左右)、Z80 PIO のモード 2 割り込み、MZ-1E05 フロッピーディスクユニット (起動・セクタ書き込み) を確認 |
-| Sharp X1 | `machines/x1.toml` | 互換 IPL (X1 compatible IPL) の起動メニュー・モニタ、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からのゲームの起動、PCG、40/80 桁、PSG の発音、FM 音源ボード (YM2151 + Z80 CTC)、キー入力を確認 |
-| Sharp X1turbo | `machines/x1turbo.toml` | X1 に Z80 DMA・SIO・CTC、漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、キーボードの A/B モード、DIP スイッチを足したもの (turbo II も同じ)。X1 の互換 IPL で、S-OS SWORD・テープが X1 と同じに動くこと、L-os Angeles が turbo と判定して DMA でディスクを読んで起動することを確認。turbo の IPL (IPLROM.X1T) では未確認 |
-| Sharp X68000 | `machines/x68000.toml` | 初代 (CZ-600C)。MC68000 10MHz、RAM 1MB (設定で 12MB まで)、テキスト・グラフィック・スプライト / BG、OPM (YM2151)、ADPCM (MSM6258)、2HD ドライブ x2、SASI ハードディスク 4 台、マウス。シャープが公開した IPL ROM と Human68k 3.02 のシステムディスクで、コマンドラインまで起動すること、FORMAT.X で新しいハードディスクを初期化してそのディスクから起動することを確認。CGROM は無ければ内蔵の代替フォントを使う。ゲームなどの市販ソフトでは未確認 |
-| Sharp X68000 XVI | `machines/x68000xvi.toml` | X68000 XVI (CZ-634C)。初代との違いは MC68000 16.7MHz (設定で 10MHz)、RAM 2MB (12MB まで)、XVI の IPL ROM、SASI の代わりの内蔵 SCSI (MB89352、ハードディスク 7 台)。Human68k 3.02 の起動と、`tools/make_x68k_scsirom.py` で作った SCSI ROM での SCSI ディスクの初期化・起動を確認 |
-| Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2 (メイン 1.794MHz と表示サブシステム 2MHz)、サブ CPU が描く 640x200 8 色 (3 プレーン) の VRAM とスクロール・マルチページ・パレット、メインとサブの共有 RAM とハンドシェイク (HALT / CANCEL / ATTENTION / BUSY)、キーボード、タイマー・キー・FDC の割り込み、BEEP、PSG (AY-3-8910)、FM 音源カード MB22459 (YM2203、FD15h〜FD17h、ジョイスティック 2 本)、Z80 カード MB28021 (FD05h bit 0 で切り替え)、MB8877 (2D、.d77/.d88)、カセット (.t77)、漢字 ROM、F-BASIC ROM とブート ROM (BASIC / DOS) の切り替え。XM7 の互換 ROM (XM7 BOOT LOADER V1.20) で起動画面 (PLEASE INSERT DISKETTE!!) が出ること、BASIC / DOS どちらのモードでもディスクの 1 セクタ目を読んで実行することを確認。互換 ROM は F-BASIC を含まない (ディスク起動だけ) ので BASIC は動かしておらず、実機の ROM・市販ソフトでは未確認 |
-| FM-7-COMPAT | `machines/fm7_compat.toml` | FM-7 と同じハードウェアに内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・漢字 ROM) を載せたもの。富士通の ROM なしでディスクの起動プログラムが動き、OS-0 の起動画面とプロンプトが出ることを確認。互換の F-BASIC (ROM モード) でプログラムの入力・実行、グラフィック、音、カセットへの SAVE / LOAD ができ、`fm7_sysdisk` で作るシステムディスクから起動するとディスク BASIC が使える |
-| MSX2 | `machines/msx2.toml` | 日本語版 MSX2 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2、データレコーダ、ジョイスティック x2)。MSX BASIC 2.0 / Disk BASIC 1.0 の起動、キー入力、フォーマット・SAVE・LOAD、CSAVE・CLOAD、メガ ROM (ASCII 8KB) と SCC、PSG・OPLL の発音、ジョイスティック、SCREEN 0〜8 とスプライト・VDP コマンドを確認 |
-| NEC PC-6001 | `machines/pc6001.toml` | 互換 BASIC (ごかんBASIC) の起動・入力、テープ (.p6) の CLOAD/CSAVE とゲームの実行 (テキスト・グラフィック)、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジの自動起動を確認 |
-| NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 BASIC (ごかんBASIC 66) の起動メニュー・モード 5、内蔵ドライブ (uPD765A + DMA バッファ) での SAVE/LOAD/FILES、起動ディスクからのゲームの起動を確認 |
-| NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC 起動、全画面モード、PSG、テープ (.p6/.cas) 読み込み、PC-6031 ディスク (起動・SAVE/LOAD)、拡張 ROM カートリッジ (EXAS コンパイラ、GAME コンパイラ等)、戦士のカートリッジ (XeGrader 体験版) を確認 |
-| NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | SR のメモリ (8KB バンク)・画面 (SR モードと mkII 互換モード)・割り込み、OPN (YM2203)、サブ CPU の日付・TV 予約、PC-6031SR (1D/1DD)。互換 ROM (SYSTEMROM 0.5.3) で起動メニュー・モード 5 の N66 BASIC、PC-6031SR での SAVE/LOAD を確認。SR BASIC・SR の画面モードは実際のソフトでは未確認 |
-| NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30 (10 / 8MHz)、RAM 640KB、uPD7220 x2 (テキスト・グラフィック、GDC の直線・矩形・円弧・文字描画)、テキスト VRAM とアトリビュート・漢字、グラフィック 2 ページ、GRCG (7Ch / 7Eh、TDW / TCR / RMW)、16 色ボード (アナログパレット、スイッチ)、8259 x2 (カスケード)、8237 DMA、8253、キーボード、uPD1990、uPD765A (2HD / 2DD、DMA)、PC-9801-26K (YM2203、割り込みはスイッチで INT0 / INT41 / INT5 / INT6)、I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、512KB〜2MB、スイッチ)、バスマウス (7FD9h〜7FDFh、割り込みはスイッチで INT0 / INT1 / INT2 / INT6、既定は INT6)、SASI ハードディスクインターフェイス (PC-9801-27 相当、80h / 82h、DMA ch0、INT3。ドライブ 2 台、スイッチで外せる。ボードの ROM は無い)。手元の BIOS.ROM は実機の BIOS ではない (NP2 の HLE 用スタブ) ため、BIOS・N88-BASIC(86) での起動は未確認。自作の小さな V30 プログラムで割り込み・画面・音源・EMS・DMA の動作をテストしている (`crates/emu-modules/tests/pc98.rs`) |
-| PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 と同じハードウェアに内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで 2HD (1.23MB) / 1.44MB / 2DD のフロッピーと SASI ハードディスクから起動する。MS-DOS 3.3 / 5.0 の起動 (フロッピーと 40MB の HDD イメージ)、MS-DOS 5.0 のコマンド入力 (DIR など) を確認。2DD (256 バイトセクタ) のゲーム、200 ライン表示 (INT 18h 42h) のゲーム、MS-DOS 上のゲームのタイトル画面までを確認。ROM BASIC は無い (N88-BASIC(86) 形式のディスクは「ROM BASIC is not available.」で止まる) |
-| NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブ (80 トラック) を内蔵した機種。互換 ROM で起動メニュー・モード 5、新規ディスク (1DD) での SAVE/LOAD を確認 |
+| NEC PC-8801FH | `machines/pc8801fh.toml` | N88-BASIC V2.3 の起動・入力・グラフィック・OPN の発音、V1 / V2 のディスクのゲームを確認。CPU とメモリの速さは実機の計測値に合わせてある。サウンドボード II (OPNA)、PCG-8100 / 8200 / 8800 を付けられる |
+| PC-8801FH-IPL | `machines/pc8801fh_ipl.toml` | PC-8801FH (V2) に内蔵の互換 ROM を載せたもの。NEC の ROM なしで、BASIC を使わないディスクのゲームが起動する (SHIBA JINTORI で確認) |
+| NEC PC-8001 | `machines/pc8001.toml` | N-BASIC 1.1 の起動、PC-80S31 からのディスク起動、PCG-8100 (表示・3 和音) を確認。RAM は 32KB + 6000h〜7FFFh (この 8KB は実機と異なる) |
+| NEC PC-8001mkII | `machines/pc8001mk2.toml` | N80 / N-BASIC の起動・入力・80/40 桁、テープ、320x200 と 640x200 のグラフィックを確認。漢字 ROM ボード (PC-8001mkII-01) 付き |
+| NEC PC-8001mkIISR | `machines/pc8001mk2sr.toml` | **ROM での確認はまだ** (手元に実機の ROM も互換 ROM も無い)。SR の画面モード、GVRAM と ALU、パレット、OPN などを資料から定義し、仮の ROM で各ポートと画面の動作だけテストしている |
+| NEC PC-6001 | `machines/pc6001.toml` | 互換 ROM (ごかんBASIC) で、起動・入力、テープ (.p6) の CLOAD / CSAVE とゲーム、RAM 16KB / 32KB (設定)、拡張 ROM カートリッジを確認 |
+| NEC PC-6001mkII | `machines/pc6001mk2.toml` | N60 / N60 拡張 / N60m-BASIC の起動、全画面モード、PSG、音声合成、テープ (.p6 / .cas)、PC-6031 ディスク、拡張 ROM カートリッジ (EXAS コンパイラなど)、戦士のカートリッジ (XeGrader 体験版) を確認 |
+| NEC PC-6601 | `machines/pc6601.toml` | PC-6001mkII に 3.5 インチドライブを内蔵した機種。互換 ROM (ごかんBASIC 66) で、起動メニュー・モード 5、内蔵ドライブの SAVE / LOAD / FILES、ディスクからのゲームの起動を確認 |
+| NEC PC-6001mkIISR | `machines/pc6001mk2sr.toml` | 互換 ROM (SYSTEMROM 0.5.3) で、起動メニュー・モード 5 の N66 BASIC、PC-6031SR (1D / 1DD) の SAVE / LOAD を確認。SR BASIC と SR の画面モードは、実際のソフトでは未確認 |
+| NEC PC-6601SR | `machines/pc6601sr.toml` | PC-6001mkIISR に 3.5 インチ 1DD ドライブを内蔵した機種。互換 ROM で、起動メニュー・モード 5、1DD の新規ディスクの SAVE / LOAD を確認。未確認のところは PC-6001mkIISR と同じ |
+| NEC PC-9801VM2 | `machines/pc9801vm2.toml` | V30、RAM 640KB、16 色ボード、PC-9801-26K、EMS、SASI ハードディスク、バスマウス。実機の PC-9821 (Ap2) から吸い出し、V30 で動くように直した BIOS で、N88-BASIC(86) 2.0、MS-DOS 2.11 / 3.3 / 5.0、2HD と 2DD のゲームの起動を確認。黒い画面のまま進まないゲームも一部ある |
+| PC-9801VM2-COMPAT | `machines/pc9801vm2_compat.toml` | PC-9801VM2 に内蔵の互換 BIOS とフリーフォントの FONT.ROM を載せたもの。NEC の ROM なしで、MS-DOS 3.3 / 5.0 (フロッピーとハードディスク)、BASIC を使わない 2DD のゲーム、MS-DOS 上のゲームの起動を確認。ROM BASIC は無いので、N88-BASIC(86) のディスクは動かない |
+| Sharp MZ-700 | `machines/mz700.toml` | モニタ 1Z-009A の起動、キー入力、音、テープからのゲームを確認。PCG-700 (設定) は WESTERN SHOWDOWN で確認 |
+| Sharp MZ-1500 | `machines/mz1500.toml` | モニタ 9Z-502M の起動メニュー、クイックディスクの起動・セーブ・ロード、PCG、SN76489 x2 (左右)、MZ-1E05 フロッピーディスクユニットを確認 |
+| Sharp X1 | `machines/x1.toml` | X1 の互換 IPL で、ディスク (S-OS SWORD、L-os Angeles) とテープ (.tap) からの起動、PCG、40/80 桁、PSG、FM 音源ボード (YM2151)、キー入力を確認 |
+| Sharp X1turbo | `machines/x1turbo.toml` | X1 に漢字 VRAM、400 ライン、高速 PCG、Z80 DMA・SIO・CTC などを足したもの (turbo II も同じ)。X1 の互換 IPL で S-OS SWORD、L-os Angeles (turbo と判定して DMA でディスクを読む) を確認し、『イースII』は最後まで遊べたとの報告をいただいた。手元に turbo の IPL (IPLROM.X1T) が無く、それでの起動は未確認 |
+| Sharp X68000 | `machines/x68000.toml` | 初代 (CZ-600C)。シャープが公開した IPL ROM と Human68k 3.02 で、コマンドラインまでの起動、SASI ハードディスクの初期化とそこからの起動、SX-Window 3.1、市販のゲーム (『アンビバレンツ』、マウス操作) を確認。ジョイスティックは未対応 |
+| Sharp X68000 XVI | `machines/x68000xvi.toml` | CZ-634C。初代との違いは MC68000 16.7MHz (設定で 10MHz)、RAM 2MB、XVI の IPL ROM、内蔵 SCSI (MB89352)。Human68k 3.02 の起動、`tools/make_x68k_scsirom.py` で作った SCSI ROM でのハードディスクの初期化とそこからの起動を確認 |
+| Fujitsu FM-7 | `machines/fm7.toml` | MC6809 x2、PSG、FM 音源カード (MB22459)、Z80 カード (MB28021)、2D ドライブ x4、カセット、漢字 ROM、ROM カードスロット。**富士通の ROM での確認はまだ** (手元に無い)。XM7 の互換 ROM (F-BASIC を含まない) で、BASIC / DOS モードのディスク起動を確認 |
+| FM-7-COMPAT | `machines/fm7_compat.toml` | FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・漢字 ROM・F-BASIC 互換の Fake-BASIC) を載せたもの。富士通の ROM なしで BASIC とディスク BASIC が使える。富士通のデモテープ、ZAMA ADVENTURE (最後まで)、THE LOST WORLD などの BASIC のゲーム、K コンパイラ、EXAS-FM コンパイラ (ROM カード) が動くことを確認 |
+| MSX2 | `machines/msx2.toml` | 日本語版 (V9938、PSG + OPLL、カートリッジスロット x2、2DD ドライブ x2)。MSX BASIC 2.0 / Disk BASIC 1.0、ディスクとテープの読み書き、MSX-DOS2 (Nextor の ROM など)、メガ ROM と SCC、SCREEN 0〜8 とスプライト・VDP コマンド、ジョイスティックを確認 |
+
+名前に `-COMPAT`・`-IPL` の付くものは、必要な ROM をすべて内蔵しています。ほかの機種の ROM は付属しません
+(「ROM の置き場所」の節)。できないこと・確かめていないことの詳細は「未実装・要確認」の節にあります。
 
 機種の違いは TOML だけです (PC-6001 のサブ CPU のように、機種固有の部品は
 `emu-chips` に 1 ファイル足しています)。PC-8001・PC-8001mkII・PC-8801FH は同じディスクユニット
@@ -43,7 +46,7 @@ crates/
   emu-m6809     MC6809 CPU と逆アセンブラ
   emu-x86       V30 / 8086 CPU (80186 の追加命令と V30 の拡張命令込み) と逆アセンブラ
   emu-m68k      MC68000 CPU と逆アセンブラ
-  emu-chips     汎用チップ: i8255, i8253, i8251, i8257, i8237, i8259, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990,
+  emu-chips     汎用チップ: i8255, i8253, i8251, i8257, i8237, i8259, uPD3301, uPD765(+D88), MB8877/MB8876(+D88), uPD1990 / uPD4990A,
                 YM2203, YM2608 (OPNA), YM2151 (OPM), Z80 CTC, Z80 DMA, Z80 SIO, SN76489, AY-3-8910, YM2413, TMS9918A / V9938 / V9958, RP5C01, Z80 PIO,
                 割込みコントローラ, キーマトリクス, ジョイスティック,
                 HD63450 (DMAC), MC68901 (MFP), MSM6258 (ADPCM), Z8530 (SCC), MB89352 (SCSI), SASI / SCSI ハードディスク,
@@ -54,7 +57,7 @@ crates/
   emu-pc98      PC-9801 の画面 (uPD7220 x2、テキスト / グラフィック VRAM、パレット、CG) とキーボード
   emu-x68k      X68000 の画面 (CRTC、ビデオコントローラ、VRAM、スプライト / BG)、I/O コントローラ、キーボード、SASI ポート
   emu-modules   全部品を登録したレジストリと、内蔵するマシン定義・互換 ROM (各フロントエンドが共有)
-  emu-asm       互換 ROM のソース (machines/roms/*.asm) をビルド時に機械語にする小さな Z80 アセンブラ
+  emu-asm       互換 ROM のソース (machines/roms/) をビルド時に機械語にする小さなアセンブラ (Z80、MC6809、8086 / V30)
   emu-desktop   Windows / Linux (X11・Wayland) / macOS 用フロントエンド
   emu-web       ブラウザ用フロントエンド (WebAssembly + WebGL, js/glue.js がブラウザ機能の窓口)
   emu-ui        デスクトップ版と Web 版が共有する、指で押せる大きさの部品 (ツールバー, 画面キーボード)
@@ -62,7 +65,7 @@ crates/
   emu-mcp       MCP サーバー: AI エージェント (Claude Code など) がマシンを起動・操作・観察・デバッグするための口
 packaging/      Windows / Linux / Web / Android (Web 版を WebView に入れた APK) のパッケージ作成
 machines/       マシン定義とその書式説明 (machines/README.md)、互換 ROM のソース (machines/roms/)
-tools/z80dis.py ROM 調査用の簡易逆アセンブラ
+tools/          ROM 調査用の簡易逆アセンブラ (z80dis.py)、フォント ROM・SCSI ROM・アイコンを作るスクリプトなど
 ```
 
 ### 画面の流れ
@@ -74,7 +77,8 @@ tools/z80dis.py ROM 調査用の簡易逆アセンブラ
 ### 他の機種への広げ方
 * CPU・チップが既存の部品だけで足りる機種 → TOML を書くだけ
 * 新しいチップが要る機種 → `emu-chips` などに 1 ファイル追加して登録
-  (例: 8086 の CPU、PC-98 の GDC。6809 はこうして `emu-m6809` を足した)。アドレス空間は 32 ビットまで扱えます。
+  (例: FM-7 のために CPU の `emu-m6809` を、PC-9801 のために GDC などの `emu-pc98` を足した)。
+  アドレス空間は 32 ビットまで扱えます。
 
 ## ビルドと実行
 
@@ -469,7 +473,7 @@ ROM・ディスク・テープは、プログラムとは別に `<データ置�
 | PC-6001mkII | BASICROM.62, VOICEROM.62, KANJIROM.62, CGROM60.62, CGROM60m.62 (任意: 内部句の録音 f40.wav〜f44.wav) |
 | PC-6601 | BASICROM.66, VOICEROM.66, KANJIROM.66, CGROM60.66, CGROM66.66 (40 桁表示用のフォント。無ければ CGROM60.66 で代用) (任意: f40.wav〜f44.wav) |
 | PC-6001mkIISR | SYSTEMROM1.64, SYSTEMROM2.64 (64KB ずつ。音声・漢字 ROM は SYSTEMROM2 の中), CGROM68.64 (16KB の文字フォント。無ければ同じフォルダの CGROM60.62 + CGROM60m.62 で代用: 互換モードの文字は正しく出るが、SR モードのテキストは正しくない) (任意: f40.wav〜f44.wav) |
-| PC-9801VM2 | BIOS.ROM (96KB、E8000h〜FFFFFh の BIOS と N88-BASIC(86)), FONT.ROM (288768 バイト: 8x8 / 8x16 ANK と 16x16 漢字) (任意: SOUND.ROM、26K のサウンド BIOS 16KB) |
+| PC-9801VM2 | BIOS.ROM (96KB、E8000h〜FFFFFh の BIOS と N88-BASIC(86)), FONT.ROM (288768 バイト: 8x8 / 8x16 ANK と 16x16 漢字) (任意: SOUND.ROM、26K のサウンド BIOS 16KB)。PC-9821 などから吸い出した BIOS は、起動部分 (ITF) が 386 以降の命令で書かれているので、そのままでは動かない |
 | PC-9801VM2-COMPAT | なし (互換 BIOS と FONT.ROM は内蔵) |
 | PC-6601SR | SYSTEMROM1.68, SYSTEMROM2.68, CGROM68.68 (代用は PC-6001mkIISR と同じ) (任意: f40.wav〜f44.wav) |
 
@@ -638,7 +642,8 @@ F-BASIC 解析マニュアル) から書いたもの。富士通の ROM のコ�
   手元のディスクのゲーム 3 本が XM7 のサブシステム ROM のときと同じタイトル画面になること。全部を内蔵の ROM に
   したときのこの 3 本はまだ試していません。
   F-BASIC では、計算・文字列・制御文・配列・PRINT USING・グラフィック・音・カセットへの SAVE / LOAD と
-  データファイルの読み書きを確かめています。
+  データファイルの読み書きを確かめています。実際のプログラムでは、富士通のデモテープ、ZAMA ADVENTURE
+  (最後まで)、THE LOST WORLD (本編に入るまで)、K コンパイラ、EXAS-FM コンパイラが動きました。
 
 ### PC-9801VM2-COMPAT (互換 BIOS) と ROM 吸い出しディスク
 PC-9801VM2 (`pc9801vm2.toml`) と同じハードウェア (`machines/parts/pc9801vm2_hw.toml`) を、このエミュレータ独自の
@@ -1025,7 +1030,8 @@ python tools/make_font_roms.py --misaki misaki_gothic.bdf --k16 shnmk16.bdf --a1
   (6809 からでも Z80 からでも) 6809 に戻ります。Z80 は選ばれるたびにリセットされず、止まったところから続けます。
   リセットのあとは 6809 から始まり、Z80 は 0000h から始まります。Z80 の I/O ポートと割り込みはつないでいません
   (IN は FFh)。富士通の CP/M-80 では I/O をすべて 6809 側で行うので、これで足りるはずですが、CP/M-80 では確かめていません。
-* **テープ**: `.t77` の再生と録音。互換 ROM には F-BASIC が無いので、`LOAD` / `SAVE` では確かめていません。
+* **テープ**: `.t77` の再生と録音。F-BASIC の `LOAD` / `SAVE` は、同じハードウェアの FM-7-COMPAT で確かめています
+  (XM7 の互換 ROM には F-BASIC がありません)。
 * **互換 ROM の制限**: XM7 の互換サブシステム ROM は、行入力のコマンド (GET 04h、GETC 05h など) で入力を待たずに
   すぐ戻ります。サブシステムで行入力をするソフト (たとえば独自 DOS のコマンドプロンプト) は、入力を受け取れず、共有 RAM に
   残ったままの内容を入力として扱ってしまいます。また、YAMAUCHI コマンド (3Fh) でサブシステム ROM の中のルーチンを
@@ -1285,7 +1291,14 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   * MZ-700 / MZ-1500: CSCP のモデル。表示中に VRAM (MZ-1500 は PCG も) を触ると次の水平帰線まで WAIT。
     E008h bit7 で帰線を読める。E008h bits 1-4 (ジョイスティック) は何もつないでいない 1 を返す
     (MZ700WIN と同じ。0 だと WESTERN SHOWDOWN がジョイスティックありと見て止まる)。ジョイスティックは未対応
-* ラスタ単位の描画、プリンタ、OPNA
+* プリンタはどの機種も未対応
+* 表示途中のレジスタ変更 (ラスタ単位の効果) が画面に出るのは MSX2 だけ。ほかの機種はフレーム単位で描く
+* PC-9801VM2 (`pc9801vm2.toml`): 確かめた BIOS は PC-9821 (Ap2) から吸い出したもので、VM2 の実機の BIOS では
+  動かしていない。V30 で動かすため、386 以降の命令で書かれた起動部分 (ITF: 初期化、メモリカウント、起動音) を
+  自作の小さなプログラムに替え、3 モードドライブを「なし」と判定させてある。26K のサウンド BIOS (SOUND.ROM) は
+  自作の短いプログラムで初期化と発音を確かめただけ。SASI ボードの ROM は無いので、NEC の BIOS ではハードディスクから
+  起動できない (PC-9801VM2-COMPAT は互換 BIOS が直接動かす)。黒い画面のまま進まないゲームが一部にあり、
+  互換 BIOS でも同じ。原因は調べていない
 * YM2608: リズム音源の音量・ADPCM の補間は他のエミュレータに合わせた近似。ADPCM の A/D 変換 (録音) と
   D/A 直接出力 (レジスタ 0Eh)、メモリの x1 ビット構成の細かい違いは未対応。サウンドボード II の割り込みは
   レベル 4 と決めている (ジャンパで変えられる実機の設定には未対応)
@@ -1318,7 +1331,7 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   再現していない。VRAM アクセスのウェイト (実機では表示期間中に入る) は未実装。内蔵フォントの 80h〜9Fh・E0h〜FFh の記号は
   PC-8801 の形 (X1 の CG ROM とは違う)。漢字 ROM はポート 0E80h〜0E82h から読めるだけで、X1 本体の画面には
   漢字を出さない (X1turbo の機能)。2DD のディスクは未対応
-* X1turbo: `machines/x1turbo.toml` は turbo の IPL (IPLROM.X1T) 無しで、X1 の互換 IPL で確かめただけ
+* X1turbo: `machines/x1turbo.toml` は turbo の IPL (IPLROM.X1T) 無しで、X1 の互換 IPL で確かめている
   (turbo の IPL の起動画面、DIP スイッチによる起動ドライブの選択は未確認)。turbo III (2HD ドライブ、
   第 2 水準漢字) と turbo Z / Z II / Z III の定義はまだ無い。turbo の部品と設定の対応:
   * Z80 DMA (1F80h): `z80dma`。FDC の DRQ を `rdy` に、`space` / `iospace` に CPU の空間をつなぐ
@@ -1356,7 +1369,8 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 
   turbo Z のアナログパレットで 8 色モードの色を表の G*F00h+R*0F0h+B*00Fh 番から取るのは推定。
 
-  turbo 専用のソフトでの確認はまだ。2HD の D88 はセクタ単位では読み書きできるが、転送速度の違いは再現していない。
+  ソフトでの確認は L-os Angeles と『イースII』(「謝辞」) くらいで、turbo の機能を広く使うソフトでの確認はまだ。
+  2HD の D88 はセクタ単位では読み書きできるが、転送速度の違いは再現していない。
   未実装:
   * Z の 64 色・4096 色の表示モード、スクロール・モザイクなど (1FC1h〜1FC4h)
   * SASI・8 インチ FDD
@@ -1376,8 +1390,9 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   書いたもので、実機の ROM の画面と点の単位で突き合わせたのは LINE・CIRCLE・PAINT だけ (細かい動き、
   カーソルの形、文字の字形は違う)。
   FM-7 にないコマンド (FM77AV の拡張など) はエラー 46h。
-* FM-7 (`fm7.toml`): 手元に XM7 の互換 ROM (ディスク起動だけで F-BASIC を含まない) しかなく、実機の F-BASIC・
-  サブシステム ROM・市販ソフトでは動かしていない。I/O の意味は XM7 と MAME の fm7 ドライバで突き合わせた。
+* FM-7 (`fm7.toml`): 手元に富士通の ROM が無く、実機の F-BASIC・サブシステム ROM では動かしていない。XM7 の互換 ROM
+  (ディスク起動だけで F-BASIC を含まない) と、FM-7-COMPAT の内蔵 ROM で確かめている。I/O の意味は XM7 と MAME の
+  fm7 ドライバで突き合わせた。
   メインとサブは 10µs ごとに交互に動かし、ハンドシェイクのポート (FD05h、D404h、D40Ah) を触ったところで
   相手に番を譲る。未実装: サブ CPU が VRAM を触っている間の表示の乱れ (D409h はフラグを持つだけ)、プリンタと
   電波新聞社ジョイスティック (FD02h の下位 7 ビットは 7Fh 固定)、低速モード (FD00h bit 0 は常に 2MHz)、
@@ -1390,14 +1405,14 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
   bit 5〜2 は 1。FD00h〜FD3Fh のうち上に挙げていないポートは FFh を返す。
   CTRL を押したときのキーコードは XM7・MAME と同じ (CTRL+- が 1Eh、CTRL+^ が 1Ch)。FM77AV の資料には
   CTRL+^ が 1Eh、CTRL+¥ が 1Ch のものもあり、実機では未確認
-* X68000 / X68000 XVI (`x68000.toml`・`x68000xvi.toml`): 確かめたのは Human68k 3.02 とその付属コマンドまでで、市販ソフトでは
-  動かしていない。画面はフレームの表示期間の終わりにまとめて描くので、ラスタ単位の効果 (表示中のスクロールやパレットの変更) は出ない。
+* X68000 / X68000 XVI (`x68000.toml`・`x68000xvi.toml`): 確かめたのは Human68k 3.02 とその付属コマンド、SX-Window 3.1、
+  C Compiler PRO-68K 2.1 の組み込みと、ゲームは『アンビバレンツ』くらい。
+  画面はフレームの表示期間の終わりにまとめて描くので、ラスタ単位の効果 (表示中のスクロールやパレットの変更) は出ない。
   未実装: ジョイスティック (ポートは
   何も押していない値を返す)、XF5 キー (割り当てたメニューキーをツールバーの操作に使うため押せない)、プリンタ、RS-232C の DSR と CI、拡張スロットのボード (外付け SCSI の CZ-6BS1 など)、FPU、
   スーパーバイザ領域の保護 (E86001h)。ほかの機種 (SUPER、Compact、X68030 など) は定義していない
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる
   (このとき `--backend x11` で動作)
-* Web (WASM) / Android フロントエンド
 
 ## 謝辞
 * [LSX-Dodgers](https://github.com/tablacus/LSX-Dodgers) の作者 [@tablacus](https://github.com/tablacus) さんから、

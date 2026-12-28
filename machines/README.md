@@ -8,6 +8,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | ファイル | 内容 |
 |---|---|
 | `pc8801fh.toml` | NEC PC-8801FH |
+| `pc8801fh_ipl.toml` | PC-8801FH-IPL (同じハードウェアに内蔵の互換 ROM `roms/` を載せたもの) |
 | `pc8001.toml` | NEC PC-8001 (32KB + 6000h〜7FFFh RAM、PC-80S31、PCG-8100) |
 | `pc8001mk2.toml` | NEC PC-8001mkII |
 | `pc8001mk2sr.toml` | NEC PC-8001mkIISR (GVRAM 3 プレーンと ALU、パレット、SR の画面モード、OPN。ROM での確認はまだ) |
@@ -21,7 +22,9 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `pc9801vm2.toml` | NEC PC-9801VM2 (V30、640KB、16 色ボード・PC-9801-26K・I/O バンクメモリをスイッチで。PC-9821 から吸い出した BIOS を V30 向けに直した ROM で、N88-BASIC(86)・MS-DOS・ゲームの起動を確認) |
 | `pc9801vm2_compat.toml` | PC-9801VM2-COMPAT (同じハードウェアに内蔵の互換 BIOS `roms/pc98/bios.asm` と FONT.ROM。E8000h には ROM BASIC が無いことを示す入口だけ (`roms/pc98/basic.asm`)。NEC の ROM なしでフロッピーと SASI ハードディスクから起動 (INT 1Bh のハードディスクの呼び出しも BIOS が持つ)。ハードウェアは `parts/pc9801vm2_hw.toml` を include)。実機の ROM を吸い出す 1.44MB の起動ディスク (`roms/pc98/romdump.asm`) は `cargo run -p emu-modules --bin pc98_romdisk -- FILE.IMG` で作る |
 | `x1.toml` | Sharp X1 (CZ-800C 相当。FM 音源ボード CZ-8BS1 をスイッチで) |
+| `x1turbo.toml` | Sharp X1turbo (漢字 VRAM、400 ライン、グラフィック 2 ページ、高速 PCG、Z80 DMA・SIO・CTC。turbo II も同じ) |
 | `msx2.toml` | MSX2 (日本語版。V9938、PSG + OPLL、カートリッジスロット x2、2DD x2、データレコーダ) |
+| `fm7.toml` | Fujitsu FM-7 (MC6809 x2、PSG、2D x4、カセット、漢字 ROM、ROM カードスロット。FM 音源カード MB22459・Z80 カード MB28021 をスイッチで) |
 | `fm7_compat.toml` | Fujitsu FM-7 に内蔵の互換 ROM (ブート ROM・表示サブシステム ROM・F-BASIC 互換 ROM・漢字 ROM、`roms/fm7/`) を載せたもの。ハードウェアは `fm7.toml` を include。ディスク BASIC (`roms/fm7/fbdisk.asm`) はシステムディスク (`cargo run -p emu-modules --bin fm7_sysdisk -- FILE.d77` で作る) から読み込まれる。内蔵の ROM は `cargo run -p emu-modules --bin fm7_roms -- FOLDER` で FM-7 と同じ名前の ROM ファイルとして書き出せる |
 | `x68000.toml` | Sharp X68000 (初代 CZ-600C。MC68000 10MHz、RAM 1〜12MB をスイッチで、2HD x2、OPM + ADPCM、マウス。SHARP が公開した IPLROM.DAT で Human68k 3.02 のシステムディスクがコマンドラインまで起動する。CGROM.DAT が無ければ同梱のフォント `roms/x68000/cgrom.rom` を使う。SASI ハードディスク 4 台 (`hdd0`〜`hdd3`: ID 0・1 の LUN 0・1。HDF = 256 バイトブロックのベタ、10 / 20 / 40MB) から起動でき、Human68k の FORMAT.X で初期化できる。SCSI・FPU・拡張ボードは無し) |
 | `x68000xvi.toml` | Sharp X68000 XVI (CZ-634C。MC68000 16.7MHz / 10MHz をスイッチで、RAM 2MB (12MB まで)、XVI の IPL ROM `IPLROMXV.DAT`。内蔵 SCSI (MB89352 `mb89352`、ハードディスクは `scsi0`〜`scsi6` = SCSI ID 0〜6、HDS = 512 バイトブロックのベタ) は SCSI ROM `SCSIINROM.DAT` があるときに使え、FORMAT.X で初期化した SCSI ディスクから起動する。SCSI ROM は `tools/make_x68k_scsirom.py` が Human68k 3.02 のシステムディスクから作る (起動部分はこのエミュレータ独自の `tools/x68k_scsirom.s`、IOCS は FORMAT.X が持つ SHARP の _SCSIDRV をユーザーのディスクから取り出す。外付けボード用の SCSIEXROM.DAT も作るが、ボード CZ-6BS1 はまだ無い)) |
