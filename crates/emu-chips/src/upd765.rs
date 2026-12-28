@@ -1,7 +1,8 @@
 //! NEC uPD765A floppy disk controller (non-DMA / polled mode) with D88 drives.
 //!
 //! regs:    0 = main status (r), 1 = data (r/w), 2 = terminal count (r or w pulses TC),
-//!          3 = motor control (w: bit n = drive n motor)
+//!          3 = motor control (w: bit n = drive n motor),
+//!          8, 9 = 0, 1 at a second address (see the `pair` input)
 //! inputs:  tc (terminal count on its rising edge, for controllers that pulse it
 //!          through a register bit), reset (the RESET pin: its rising edge resets the
 //!          controller, when connected), hd_mode (when connected: bit n = 1 puts drive n
@@ -15,7 +16,9 @@
 //!          up takes INT down until it is over),
 //!          force_ready (when connected: at 1 SEEK / RECALIBRATE end normally on a
 //!          drive with no disk too, as with `seek_without_disk`: the PC-98's 94h / CCh
-//!          bit 6, which its BIOS sets while it counts the drives)
+//!          bit 6, which its BIOS sets while it counts the drives),
+//!          pair (when connected: at 1 only registers 0-1 answer, at 0 only 8-9; the
+//!          others read FFh. The PC-98's 1MB and 640KB interfaces, by BEh bit 0)
 //! outputs: int, drq (DMA request: with `dma = true` and SPECIFY's ND bit clear, a
 //!          byte to move raises DRQ instead of INT, and register 4 is the DMA
 //!          acknowledge: the data register for the DMA controller)
@@ -133,6 +136,7 @@ pub struct Upd765 {
     hd_mode: Option<SigId>,
     ready_in: Option<SigId>,
     force_ready: Option<SigId>,
+    pair: Option<SigId>,
     /// the chip polls the drives' READY and raises INT when one changes (`ready_in`
     /// or `poll_ready`)
     polls: bool,
@@ -217,6 +221,7 @@ impl Upd765 {
         let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
         let ready_in = if bc.has_input("ready") { Some(bc.input_listen("ready", 0, 2)) } else { None };
         let force_ready = if bc.has_input("force_ready") { Some(bc.input("force_ready", 0)) } else { None };
+        let pair = if bc.has_input("pair") { Some(bc.input("pair", 1)) } else { None };
         let mut drives = vec![];
         for _ in 0..n {
             drives.push(Drive::default());
@@ -256,6 +261,7 @@ impl Upd765 {
             hd_mode,
             ready_in,
             force_ready,
+            pair,
             polls: ready_in.is_some() || bc.bool("poll_ready", false),
             ready_seen: 0,
             ready_pend: 0,
@@ -489,11 +495,12 @@ impl Upd765 {
                     Some(sec) => {
                         // as M88 reports it: ND unless the first sector is R=1 of the
                         // requested size; a size different from N also fails the data
-                        // CRC (DE, DD). The data is transferred regardless.
+                        // CRC (DE, DD). The data is transferred regardless. An N over 7
+                        // is longer than a track: TC comes before any CRC.
                         if p == 0 && (sec.r != 1 || sec.n != self.n) {
                             self.st1 |= 0x04;
                         }
-                        if sec.n != self.n {
+                        if sec.n != self.n && self.n <= 7 {
                             self.st1 |= 0x20;
                             self.st2 |= 0x20;
                         }
@@ -628,9 +635,12 @@ impl Upd765 {
 
     /// TC in a sector or right after it. The chip still reads on to the CRC, and a
     /// bad one ends the command abnormally (Hydlide 3's copy protection reads 512
-    /// bytes of a 2048 byte sector and wants the error).
+    /// bytes of a 2048 byte sector and wants the error). READ DIAGNOSTIC reads on
+    /// after an error, but one in an ID (DE without DD) ends it abnormally too (the
+    /// PC-98's Xevious wants to be told).
     fn end_tc(&mut self, ctx: &mut Ctx) {
-        if self.stop_after && self.st1 & 0x20 != 0 {
+        let id_error = self.diag_pos.is_some() && self.st2 & 0x20 == 0;
+        if (self.stop_after || id_error) && self.st1 & 0x20 != 0 {
             self.rw_result(0x40, ctx);
         } else {
             self.end_normal(ctx);
@@ -882,50 +892,18 @@ impl Upd765 {
             _ => {}
         }
     }
-}
 
-impl Device for Upd765 {
-    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
-        if input == 0 && value != 0 {
-            self.terminal_count(ctx);
-        } else if input == 1 && value != 0 {
-            self.reset(ctx);
-        } else if input == 2 {
-            self.check_ready(ctx);
+    /// The register behind `reg`, if the address pair it is in answers.
+    fn answers(&self, reg: u32, ctx: &Ctx) -> Option<u32> {
+        let first = self.pair.is_none_or(|s| ctx.signal(s) != 0);
+        match reg {
+            0 | 1 => first.then_some(reg),
+            8 | 9 => (!first).then_some(reg - 8),
+            _ => Some(reg),
         }
     }
-    fn reset(&mut self, ctx: &mut Ctx) {
-        self.phase = Phase::Idle;
-        self.result.clear();
-        self.data_ready = false;
-        for (i, d) in self.drives.iter_mut().enumerate() {
-            d.empty = swap::after_reset(d.empty, self.id, i, ctx);
-        }
-        self.seek_status = vec![None; 4];
-        self.set_int(false, ctx);
-        self.dma = false;
-        ctx.set_signal(self.drq_out, 0);
-        if let Some(sig) = self.ready_in {
-            self.ready_mask = ctx.signal(sig) as u8;
-        }
-        if self.polls {
-            self.ready_seen = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
-            self.ready_pend = 0;
-            self.drives.iter_mut().for_each(|d| d.ready_changed = false);
-        }
-    }
-    fn io_regs(&self) -> u32 {
-        4
-    }
-    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
-        if reg == 4 {
-            // DMA acknowledge
-            if self.phase != Phase::ExecRead || !self.data_ready {
-                return 0xFF;
-            }
-            self.clear_byte(ctx);
-            return self.io_read(1, ctx);
-        }
+
+    fn reg_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
         match reg {
             0 => self.msr(),
             1 => match self.phase {
@@ -959,15 +937,8 @@ impl Device for Upd765 {
             _ => 0xFF,
         }
     }
-    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
-        if reg == 4 {
-            // DMA acknowledge
-            if matches!(self.phase, Phase::ExecWrite | Phase::ExecFormat) && self.data_ready {
-                self.clear_byte(ctx);
-                self.io_write(1, v, ctx);
-            }
-            return;
-        }
+
+    fn reg_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
         match reg {
             1 => match self.phase {
                 Phase::Idle | Phase::Result => {
@@ -1013,6 +984,66 @@ impl Device for Upd765 {
             },
             2 => self.terminal_count(ctx),
             _ => {}
+        }
+    }
+}
+
+impl Device for Upd765 {
+    fn on_signal(&mut self, input: u32, value: u32, ctx: &mut Ctx) {
+        if input == 0 && value != 0 {
+            self.terminal_count(ctx);
+        } else if input == 1 && value != 0 {
+            self.reset(ctx);
+        } else if input == 2 {
+            self.check_ready(ctx);
+        }
+    }
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.phase = Phase::Idle;
+        self.result.clear();
+        self.data_ready = false;
+        for (i, d) in self.drives.iter_mut().enumerate() {
+            d.empty = swap::after_reset(d.empty, self.id, i, ctx);
+        }
+        self.seek_status = vec![None; 4];
+        self.set_int(false, ctx);
+        self.dma = false;
+        ctx.set_signal(self.drq_out, 0);
+        if let Some(sig) = self.ready_in {
+            self.ready_mask = ctx.signal(sig) as u8;
+        }
+        if self.polls {
+            self.ready_seen = (0..4).fold(0u8, |m, i| m | (self.ready(i) as u8) << i);
+            self.ready_pend = 0;
+            self.drives.iter_mut().for_each(|d| d.ready_changed = false);
+        }
+    }
+    fn io_regs(&self) -> u32 {
+        4
+    }
+    fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
+        if reg == 4 {
+            // DMA acknowledge
+            if self.phase != Phase::ExecRead || !self.data_ready {
+                return 0xFF;
+            }
+            self.clear_byte(ctx);
+            return self.reg_read(1, ctx);
+        }
+        match self.answers(reg, ctx) {
+            Some(reg) => self.reg_read(reg, ctx),
+            None => 0xFF,
+        }
+    }
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if reg == 4 {
+            // DMA acknowledge
+            if matches!(self.phase, Phase::ExecWrite | Phase::ExecFormat) && self.data_ready {
+                self.clear_byte(ctx);
+                self.reg_write(1, v, ctx);
+            }
+        } else if let Some(reg) = self.answers(reg, ctx) {
+            self.reg_write(reg, v, ctx);
         }
     }
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {

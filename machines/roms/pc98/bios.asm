@@ -1163,13 +1163,13 @@ g42:    push    ax
         mov     cx, 1F40h               ; 40h: UPPER, from line 200 (8000 words)
 .area:  mov     al, 09h                 ; 200 lines (the odd lines blank)
         out     68h, al
-        mov     al, cl                  ; area 1: 200 lines from CX
+        mov     al, cl                  ; area 1: from CX, 400 lines of the screen
         call    gprm
         mov     al, ch
         call    gprm
-        mov     al, 80h
+        xor     al, al
         call    gprm
-        mov     al, 0Ch
+        mov     al, 19h
         call    gprm
         mov     al, 01h                 ; each line twice (CSRFORM: 2 lines a row)
         jmp     .form
@@ -1330,8 +1330,12 @@ int1b:
         mov     bl, bh
         xor     bh, bh
         mov     [bp+L_CH], bx
+        push    dx
+        call    fd_port
+        or      dl, 04h             ; 94h / CCh
         mov     al, 18h             ; motor on, DMA
-        out     94h, al
+        out     dx, al
+        pop     dx
         ; sectors a track
         mov     bx, [bp+L_N]
         shl     bx, 1
@@ -1670,23 +1674,52 @@ dma_setup:
         pop     bx
         ret
 
+; DX = the FDC's status port, 90h (1MB) or C8h (640KB): only those of the interface
+; chosen by BEh answer
+fd_port:
+        push    ax
+        mov     dx, 0090h
+        in      al, 0BEh
+        test    al, 01h
+        jnz     .x
+        mov     dx, 00C8h
+.x:     pop     ax
+        ret
+
 ; wait for the FDC's request: AL = MSR; CF on time-out
 fdc_rqm:
+        push    bx
         push    cx
         push    dx
-        mov     dx, 40
+        call    fd_port
+        mov     bx, 40
 .o:     xor     cx, cx
-.i:     in      al, 90h
+.i:     in      al, dx
         test    al, 80h
         jnz     .ok
         loop    .i
-        dec     dx
+        dec     bx
         jnz     .o
         stc
         jmp     .x
 .ok:    clc
 .x:     pop     dx
         pop     cx
+        pop     bx
+        ret
+
+; the FDC's data register: AL out / in
+fd_wr:  push    dx
+        call    fd_port
+        or      dl, 02h             ; 92h / CAh
+        out     dx, al
+        pop     dx
+        ret
+fd_rd:  push    dx
+        call    fd_port
+        or      dl, 02h
+        in      al, dx
+        pop     dx
         ret
 
 ; a command / parameter byte AL
@@ -1695,7 +1728,7 @@ fdc_out:
         call    fdc_rqm
         pop     ax
         jc      .x
-        out     92h, al
+        call    fd_wr
 .x:     ret
 
 ; the result bytes into L_ST; CF on time-out
@@ -1708,7 +1741,7 @@ fdc_res:
         and     al, 0D0h
         cmp     al, 0D0h
         jne     .done
-        in      al, 92h
+        call    fd_rd
         mov     [bp+si+L_ST], al
         inc     si
         cmp     si, 8
@@ -1769,24 +1802,27 @@ fdc_wait_seek:
 fd_attn:
         push    ax
         push    cx
-.l:     in      al, 90h
+        push    dx
+.l:     call    fd_port
+        in      al, dx
         and     al, 0D0h
         cmp     al, 80h
         jne     .x
         mov     al, 08h
-        out     92h, al
+        call    fd_wr
         call    fdc_rqm
         jc      .x
-        in      al, 92h
+        call    fd_rd
         cmp     al, 80h
         je      .x
         mov     ah, al
         call    fdc_rqm
         jc      .x
-        in      al, 92h
+        call    fd_rd
         call    fd_keep
         jmp     .l
-.x:     pop     cx
+.x:     pop     dx
+        pop     cx
         pop     ax
         ret
 

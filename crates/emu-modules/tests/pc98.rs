@@ -803,6 +803,26 @@ fn the_graphic_gdc_at_5mhz_has_the_same_screen() {
     assert_eq!((pixel(&m, 0, 1), pixel(&m, 0, 2)), (0x0000FF, 0));
 }
 
+/// The display areas' lengths count lines of the screen, also where each line of the
+/// VRAM is shown twice (200 lines): Xevious scrolls so, 148 lines from the middle of
+/// its 200, then 252 from the top.
+#[test]
+fn display_areas_count_the_lines_of_the_screen() {
+    let mut m = idle(&[]);
+    graphics_on(&mut m);
+    gdc(&mut m, 0xA2, 0x47, &[0x28]);
+    gdc(&mut m, 0xA2, 0x4B, &[0x01]);
+    // from line 126 (word 13B0h) for 94h lines, then from line 0 for FCh
+    gdc(&mut m, 0xA2, 0x70, &[0xB0, 0x13, 0x40, 0x09, 0x00, 0x00, 0xC0, 0x0F]);
+    gdc(&mut m, 0xA2, 0x0D, &[]);
+    for line in [0, 125, 199] {
+        wr(&mut m, 0xA8000 + line * 80, 0x80);
+    }
+    m.run_for(40 * MS);
+    let lit: Vec<usize> = (0..400).filter(|&y| pixel(&m, 0, y) != 0).collect();
+    assert_eq!(lit, [146, 147, 148, 149, 398, 399]);
+}
+
 #[test]
 fn system_ports_report_the_monitor_and_colours() {
     // MS-DOS reads 33h bit 3 to pick 16-line text rows (24kHz) over 8-line ones
@@ -905,16 +925,22 @@ fn d88_2hd() -> Vec<u8> {
     d
 }
 
+/// The FDC's status port: 90h, or C8h with the 640KB interface chosen (BEh).
+fn fdc_port(m: &mut Machine) -> u32 {
+    if inp(m, 0xBE) & 1 != 0 { 0x90 } else { 0xC8 }
+}
+
 fn fdc_cmd(m: &mut Machine, bytes: &[u8]) {
+    let p = fdc_port(m);
     for &b in bytes {
-        out(m, 0x92, b);
+        out(m, p + 2, b);
     }
 }
 
 fn fdc_result(m: &mut Machine) -> Vec<u8> {
-    let mut r = vec![];
-    while inp(m, 0x90) & 0xD0 == 0xD0 {
-        r.push(inp(m, 0x92));
+    let (mut r, p) = (vec![], fdc_port(m));
+    while inp(m, p) & 0xD0 == 0xD0 {
+        r.push(inp(m, p + 2));
     }
     r
 }
@@ -941,6 +967,39 @@ fn fdc_tells_a_crc_error_that_comes_with_tc() {
         m.run_for(100 * MS);
         assert_eq!(fdc_result(&mut m), vec![0x40, 0x20, 0x20, 0, 0, 1, 3], "{} bytes", len);
         assert_eq!(rd(&m, 0x10000 + len - 1), ((len - 1) * 7) as u8, "the data comes too");
+    }
+}
+
+/// READ DIAGNOSTIC with an N longer than the track, on a track whose first sector's ID
+/// has a bad CRC: the data comes, and the command ends abnormally with DE without DD.
+#[test]
+fn fdc_read_diagnostic_tells_an_id_error() {
+    for (status, st) in [(0xA0, [0x40, 0x24, 0x00]), (0x00, [0x00, 0x04, 0x00])] {
+        let mut m = idle(&[]);
+        let mut d = d88_2hd();
+        d.truncate(0x2B0);
+        // C0 H52h R5Ah N7 with no data, then C0 H52h RFFh N0, FM
+        d.extend_from_slice(&[0, 0x52, 0x5A, 7, 2, 0, 0x40, 0, status, 0, 0, 0, 0, 0, 0, 0]);
+        d.extend_from_slice(&[0, 0x52, 0xFF, 0, 2, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 128, 0]);
+        d.extend_from_slice(&[0x77; 128]);
+        let size = d.len() as u32;
+        d[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+        m.insert_media("fdd0", d, "t.d88").unwrap();
+        out(&mut m, 0x19, 0x00);
+        out(&mut m, 0x17, 0x46);
+        for v in [0x00, 0x00] {
+            out(&mut m, 0x09, v);
+        }
+        out(&mut m, 0x23, 0x01);
+        for v in [0xFF, 0x00] {
+            out(&mut m, 0x0B, v);
+        }
+        out(&mut m, 0x15, 0x02);
+        fdc_cmd(&mut m, &[0x03, 0xC1, 0x0A]);
+        fdc_cmd(&mut m, &[0x02, 0x00, 0x00, 0x00, 0x00, 0x10, 0xBA, 0x90, 0xFF]);
+        m.run_for(100 * MS);
+        assert_eq!(fdc_result(&mut m)[..3], st, "D88 status {status:02X}h");
+        assert!((0..256).any(|i| rd(&m, 0x10000 + i) == 0x77), "the data came");
     }
 }
 
@@ -1080,16 +1139,23 @@ fn system_ports() {
     assert_eq!(inp(&mut m, 0x42) & 0x02, 0x02, "a V30");
     // the floppy interfaces' IDs and the mode port
     assert_eq!(inp(&mut m, 0x94), 0x44, "the 1MB interface");
-    assert_eq!(inp(&mut m, 0xCC), 0x74, "the 640KB interface");
     assert_eq!(inp(&mut m, 0xBE), 0x0B, "the 1MB interface, 2HD");
+    assert_eq!([0xC8, 0xCA, 0xCC].map(|p| inp(&mut m, p)), [0xFF; 3], "the 640KB interface does not answer");
     out(&mut m, 0xBE, 0x00);
     assert_eq!(inp(&mut m, 0xBE), 0x08, "the 640KB interface, 2DD");
-    // 94h bit 7 resets the FDC: a half-written command is dropped
+    assert_eq!(inp(&mut m, 0xCC), 0x74, "the 640KB interface");
+    assert_eq!([0x90, 0x92, 0x94].map(|p| inp(&mut m, p)), [0xFF; 3], "the 1MB interface does not answer");
     out(&mut m, 0x92, 0x03);
-    assert_eq!(inp(&mut m, 0x90) & 0x10, 0x10, "SPECIFY under way");
+    assert_eq!(inp(&mut m, 0xC8) & 0x10, 0x00, "nor takes a command");
+    // CCh (or 94h) bit 7 resets the FDC: a half-written command is dropped
+    out(&mut m, 0xCA, 0x03);
+    assert_eq!(inp(&mut m, 0xC8) & 0x10, 0x10, "SPECIFY under way");
     out(&mut m, 0x94, 0x80);
     out(&mut m, 0x94, 0x00);
-    assert_eq!(inp(&mut m, 0x90) & 0x10, 0x00, "reset");
+    assert_eq!(inp(&mut m, 0xC8) & 0x10, 0x10, "94h is not there");
+    out(&mut m, 0xCC, 0x80);
+    out(&mut m, 0xCC, 0x00);
+    assert_eq!(inp(&mut m, 0xC8) & 0x10, 0x00, "reset");
     // the beep counter (timer ch 1) again at 3FDBh, its control word at 3FDFh
     out(&mut m, 0x3FDF, 0x76);
     out(&mut m, 0x3FDB, 0x34);

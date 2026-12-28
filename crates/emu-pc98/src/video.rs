@@ -457,7 +457,8 @@ impl Pc98Video {
         let rep = (g.zoom as u32 + 1) * if g.row_lines() == 2 { 2 } else { 1 };
         let line200 = self.mode1 & 0x10 != 0;
         let digital_mask = if self.analog() { 15 } else { 7 };
-        // display areas 1 and 2 (PRAM 0-7): start word and lines (0: to the end)
+        // display areas 1 and 2 (PRAM 0-7): start word and lines (0: to the end),
+        // counted on the screen: a line shown twice counts as two
         let start_area = |n: usize| -> (u32, u32) {
             let (sad, len, _) = g.area(n);
             (sad, if len == 0 { u32::MAX } else { len })
@@ -494,8 +495,8 @@ impl Pc98Video {
             if sub >= rep {
                 sub = 0;
                 addr = addr.wrapping_add(pitch);
-                left = left.saturating_sub(1);
             }
+            left = left.saturating_sub(1);
         }
     }
 
