@@ -55,7 +55,8 @@
 //! right half's cell) and the second byte in the high byte. The cell after a
 //! full-width character's left half shows its right half whatever its code (NEC's
 //! N88-BASIC(86) puts a mark there, 0087h), except after a user character: there
-//! the cell's own code counts. Attributes (even
+//! the cell's own code counts. Two cells with the same right half's code are the
+//! two halves too (the boot sector of MS-DOS 3.3 writes its message so). Attributes (even
 //! bytes at A2000h): bit 0 shown (0 = secret), 1 blink, 2 reverse, 3 underline,
 //! 4 vertical line (simple graphics with flip-flop 0 set), bits 7-5 G R B. Secret
 //! and blink hide the character only; reverse then inverts the cell (a secret one
@@ -524,8 +525,12 @@ impl Pc98Video {
                     // bit 7 marks a kanji's right half; ANK codes use all 8 bits
                     let kanji = code & 0xFF00 != 0;
                     let right_of = left_half.take();
-                    if right_of.is_none() && kanji && code & 0x80 == 0 && full_width_rom(code) {
-                        left_half = Some(code);
+                    if right_of.is_none() && kanji && full_width_rom(code) {
+                        // two cells with the same right half's code are a pair as well
+                        let next = (row_addr + if wide { c * 2 + 2 } else { c + 1 }) & 0xFFF;
+                        if code & 0x80 == 0 || (c + 1 < cols && [tv[next * 2], tv[next * 2 + 1]] == code.to_le_bytes()) {
+                            left_half = Some(code);
+                        }
                     }
                     let shown = attr & 0x01 != 0 && (attr & 0x02 == 0 || blink_on);
                     let mut bits = if !shown {
@@ -537,7 +542,7 @@ impl Pc98Video {
                     } else if let Some(gl) = glyph_line {
                         match right_of {
                             Some(k) => self.pattern(font, k, gl, true),
-                            None if kanji => self.pattern(font, code & !0x80, gl, code & 0x80 != 0),
+                            None if kanji => self.pattern(font, code & !0x80, gl, code & 0x80 != 0 && left_half.is_none()),
                             None => self.pattern(font, code, gl, false),
                         }
                     } else {
@@ -556,7 +561,7 @@ impl Pc98Video {
                     if cursor_line && word as u32 == (g.ead & 0xFFF) {
                         cursor = true;
                         // on a full-width character's left half it covers both halves
-                        cursor_next = kanji && code & 0x80 == 0 && !(0x09..=0x0B).contains(&(code & 0x7F));
+                        cursor_next = kanji && (code & 0x80 == 0 || left_half.is_some()) && !(0x09..=0x0B).contains(&(code & 0x7F));
                     }
                     if cursor {
                         bits = !bits;
@@ -589,7 +594,7 @@ impl Pc98Video {
     }
 }
 
-/// The left half (bit 7 clear) of a full-width character of the ROM: not a
+/// A full-width character of the ROM (either half's code): not a
 /// half-width one (rows 29h-2Bh) nor a user character.
 fn full_width_rom(code: u16) -> bool {
     let c1 = (code & 0x7F) as usize;

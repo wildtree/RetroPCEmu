@@ -468,6 +468,16 @@ fn text_screen_ank_kanji_and_attributes() {
     m.run_for(40 * MS);
     assert_eq!((pixel(&m, 16, 0), pixel(&m, 20, 0)), (red, 0));
 
+    // the right half's code alone is that half; twice, both halves (MS-DOS's boot sector)
+    for (first, left) in [(0x20u8, 0), (0x90, red)] {
+        for (a, v) in [(2, first), (3, if left == 0 { 0 } else { 0x21 }), (4, 0x90), (5, 0x21)] {
+            wr(&mut m, 0xA0000 + a, v);
+        }
+        m.run_for(40 * MS);
+        assert_eq!((pixel(&m, 8, 0), pixel(&m, 9, 0)), (left, 0), "{:02X}h", first);
+        assert_eq!((pixel(&m, 16, 0), pixel(&m, 17, 0)), (0, red), "{:02X}h", first);
+    }
+
     // flip-flop 7 off: no text
     out(&mut m, 0x68, 0x0E);
     m.run_for(40 * MS);
