@@ -24,7 +24,8 @@
 //!       select (vertical line / simple graphics), 1 graphic mono, 2 40 columns,
 //!       3 font select, 4 200 lines (odd lines blank), 5 KAC dot access, 6 memory
 //!       switch write, 7 display), 6 mode flip-flop 2 (6Ah, w: bits 6-1 select,
-//!       bit 0 value; flip-flop 0 = 16-colour mode), 7 display page (A4h),
+//!       bit 0 value; flip-flop 0 = 16-colour mode; 82h-85h: the graphic GDC's
+//!       clock, 5MHz with both 83h and 85h: see [`crate::gdc`]), 7 display page (A4h),
 //!       8 access page (A6h), 9-12 palette (A8h AAh ACh AEh: in the 8-colour mode
 //!       two digital entries each (A8h = 3 / 7, AAh = 1 / 5, ACh = 2 / 6, AEh =
 //!       0 / 4, high nibble first); in the 16-colour mode A8h is the index and
@@ -99,7 +100,7 @@ pub struct Pc98Video {
     graph: Gdc,
     /// mode flip-flops 1 (bit n = flip-flop n)
     mode1: u8,
-    /// mode flip-flops 2 (bit 0 = 16 colours)
+    /// mode flip-flops 2 (bit 0 = 16 colours, bits 1-2 the graphic GDC's clock)
     mode2: u8,
     disp_page: u8,
     access_page: u8,
@@ -159,6 +160,9 @@ impl GdcVram for GVram<'_> {
 /// The text GDC's words: codes, then attributes from word 1000h.
 /// Mode flip-flop 1's bit that lets the memory switches be written (68h: 0Dh / 0Ch).
 const MSW_WRITE: u8 = 0x40;
+
+/// Mode flip-flops 2 (6Ah: 83h, 85h) that run the graphic GDC at 5MHz.
+const CLOCK5: u8 = 0x06;
 
 /// Offsets in the text VRAM of the eight memory switches.
 fn is_msw(o: usize) -> bool {
@@ -260,6 +264,11 @@ impl Pc98Video {
             };
             self.apal[i] = [on(4), on(2), on(1)];
         }
+    }
+
+    /// The graphic GDC runs at 5MHz (both flip-flops, 83h and 85h).
+    fn clock5(&self) -> bool {
+        self.mode2 & CLOCK5 == CLOCK5
     }
 
     fn analog(&self) -> bool {
@@ -434,7 +443,7 @@ impl Pc98Video {
         let g = &self.graph;
         let colors = self.graphic_colors();
         let page = self.disp_page as usize * 0x20000;
-        let pitch = if g.pitch == 0 { 40 } else { g.pitch };
+        let pitch = if g.pitch == 0 { 40 } else { g.display_pitch() };
         let rep = (g.zoom as u32 + 1) * if g.row_lines() == 2 { 2 } else { 1 };
         let line200 = self.mode1 & 0x10 != 0;
         let digital_mask = if self.analog() { 15 } else { 7 };
@@ -675,10 +684,15 @@ impl Device for Pc98Video {
                 }
             }
             6 => {
-                // only the 16-colour flip-flop is wired on this board
-                if (v >> 1) & 0x3F == 0 && self.planes == 4 {
-                    self.mode2 = (self.mode2 & !1) | (v & 1);
-                }
+                // only the 16-colour flip-flop and the graphic GDC's clock are wired
+                let bit = match v >> 1 {
+                    0x41 => 0x02,
+                    0x42 => 0x04,
+                    n if n & 0x3F == 0 && self.planes == 4 => 0x01,
+                    _ => 0,
+                };
+                self.mode2 = if v & 1 != 0 { self.mode2 | bit } else { self.mode2 & !bit };
+                self.graph.fast = self.clock5();
             }
             7 => self.disp_page = v & 1,
             8 => self.set_access(v, ctx),
@@ -816,6 +830,7 @@ impl Device for Pc98Video {
         self.graph.state(s);
         s.f(&mut self.mode1);
         s.f(&mut self.mode2);
+        self.graph.fast = self.clock5();
         s.f(&mut self.disp_page);
         s.f(&mut self.access_page);
         s.f(&mut self.grcg_mode);

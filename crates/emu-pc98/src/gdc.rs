@@ -12,6 +12,10 @@
 //! and the mode of the last WDAT (replace / complement / reset / set). An arc
 //! (D = radius - 1, DC = the last step, DM = the first one drawn), one octant per
 //! FIGD, starts from a cursor on the circle: the top, bottom, left or right of it.
+//!
+//! With twice the clock ([`Gdc::fast`]: the PC-98's 5MHz) a line has twice the
+//! display cycles for the same words, and SYNC and PITCH count cycles: the display
+//! goes on by half the pitch, and so do the figures whose FIGS has GD (DC bit 14).
 
 use std::collections::VecDeque;
 
@@ -34,6 +38,8 @@ pub struct Gdc {
     pub display: bool,
     pub pram: [u8; 16],
     pub pitch: u32,
+    /// two display cycles a word (set by the display device, not part of the state)
+    pub fast: bool,
     /// display zoom factor - 1
     pub zoom: u8,
     pub gchr_zoom: u8,
@@ -67,6 +73,7 @@ impl Default for Gdc {
             display: false,
             pram: [0; 16],
             pitch: 80,
+            fast: false,
             zoom: 0,
             gchr_zoom: 0,
             cchar: [0x0F, 0, 0],
@@ -100,6 +107,16 @@ fn sext14(v: u16) -> i32 {
 impl Gdc {
     pub fn reset(&mut self) {
         *self = Gdc::default();
+    }
+
+    /// Words from a displayed line to the next.
+    pub fn display_pitch(&self) -> u32 {
+        if self.fast { self.pitch / 2 } else { self.pitch }
+    }
+
+    /// Words from a line to the next for the figure at hand (GD: FIGS P3 bit 6).
+    fn draw_pitch(&self) -> i32 {
+        (if self.fast && self.figs[2] & 0x40 != 0 { self.pitch / 2 } else { self.pitch }) as i32
     }
 
     /// Active words per line (SYNC P2 + 2).
@@ -157,6 +174,7 @@ impl Gdc {
 
     fn reset_figs(&mut self) {
         self.fig_type = 0;
+        self.figs[2] = 0;
         self.dc = 0;
         self.d = 8;
         self.d2 = 8;
@@ -178,7 +196,7 @@ impl Gdc {
             dad = 15;
             ead -= 1;
         }
-        ead += dy * self.pitch as i32;
+        ead += dy * self.draw_pitch();
         self.ead = ead as u32 & ADDR_MASK;
         self.dad = dad as u8;
         self.mask = 1 << self.dad;
@@ -187,7 +205,7 @@ impl Gdc {
     fn step_word(&mut self, dir: u8) {
         let dx = X_DIR[dir as usize & 7];
         let dy = Y_DIR[dir as usize & 7];
-        self.ead = (self.ead as i32 + dx + dy * self.pitch as i32) as u32 & ADDR_MASK;
+        self.ead = (self.ead as i32 + dx + dy * self.draw_pitch()) as u32 & ADDR_MASK;
     }
 
     fn pattern(&self) -> u16 {
@@ -298,7 +316,7 @@ impl Gdc {
                 let dx = X_DIR[tan] * t + X_DIR[inw] * (r - y);
                 let dy = Y_DIR[tan] * t + Y_DIR[inw] * (r - y);
                 let dot = cd as i32 + dx;
-                let ead = cx as i32 + dot.div_euclid(16) + dy * self.pitch as i32;
+                let ead = cx as i32 + dot.div_euclid(16) + dy * self.draw_pitch();
                 self.ead = ead as u32 & ADDR_MASK;
                 self.dad = dot.rem_euclid(16) as u8;
                 self.dot(vram, pat >> (t & 15) & 1 != 0);

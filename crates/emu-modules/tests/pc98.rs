@@ -720,6 +720,43 @@ fn gdc_draws_lines_and_rectangles() {
     assert_eq!(curd, vec![0x34, 0x12, 0x00, 0x08, 0x00]);
 }
 
+/// The graphic GDC at 5MHz, set as NEC's BIOS does: 80 display cycles and PITCH 80
+/// for the 40 words of a line, the display area's image bit and FIGS's GD.
+#[test]
+fn the_graphic_gdc_at_5mhz_has_the_same_screen() {
+    let mut m = idle(&[]);
+    graphics_on(&mut m);
+    out(&mut m, 0x6A, 0x83);
+    out(&mut m, 0x6A, 0x85);
+    gdc(&mut m, 0xA2, 0x0E, &[0x02, 0x4E, 0x07, 0x25, 0x87, 0x07, 0x90, 0x65]);
+    gdc(&mut m, 0xA2, 0x47, &[0x50]);
+    gdc(&mut m, 0xA2, 0x4B, &[0x00]);
+    gdc(&mut m, 0xA2, 0x70, &[0x00, 0x00, 0x00, 0x59]);
+    gdc(&mut m, 0xA2, 0x0D, &[]);
+    // the CPU's dots at the left of lines 1 and 399
+    wr(&mut m, 0xA8000 + 80, 0x80);
+    wr(&mut m, 0xA8000 + 399 * 80, 0x80);
+    // a 45-degree line: (0, 40) to (7, 47) along dir 1
+    gdc(&mut m, 0xA2, 0x23, &[]);
+    gdc(&mut m, 0xA2, 0x78, &[0xFF, 0xFF]);
+    gdc(&mut m, 0xA2, 0x49, &[0x40, 0x06, 0x00]);
+    gdc(&mut m, 0xA2, 0x4C, &[0x09, 0x07, 0x40, 0x07, 0x00, 0x00, 0x00, 0x0E, 0x00]);
+    gdc(&mut m, 0xA2, 0x6C, &[]);
+    for i in 0..8 {
+        assert_eq!(rd(&m, 0xA8000 + (40 + i) * 80), 0x80 >> i, "diagonal line {}", i);
+    }
+    m.run_for(40 * MS);
+    assert_eq!((pixel(&m, 0, 0), pixel(&m, 0, 1), pixel(&m, 0, 2)), (0, 0x0000FF, 0));
+    assert_eq!((pixel(&m, 0, 398), pixel(&m, 0, 399)), (0, 0x0000FF));
+    assert_eq!(pixel(&m, 7, 47), 0x0000FF);
+    // back to 2.5MHz: the pitch is in words again
+    out(&mut m, 0x6A, 0x82);
+    out(&mut m, 0x6A, 0x84);
+    gdc(&mut m, 0xA2, 0x47, &[0x28]);
+    m.run_for(40 * MS);
+    assert_eq!((pixel(&m, 0, 1), pixel(&m, 0, 2)), (0x0000FF, 0));
+}
+
 #[test]
 fn system_ports_report_the_monitor_and_colours() {
     // MS-DOS reads 33h bit 3 to pick 16-line text rows (24kHz) over 8-line ones
