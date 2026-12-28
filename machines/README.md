@@ -32,7 +32,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/pc80s31.toml` | PC-80S31 ディスクユニット (サブアセンブリ。PC-8001・PC-8001mkII・PC-8801FH で共用。ポート F4h で 2HD モード) |
 | `parts/pcg.toml` | ハル研究所 PCG-8100 / 8200 / 8800 (サブアセンブリ) |
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
-| `parts/pc9801vm2_hw.toml` | PC-9801VM2 のハードウェア一式 (SASI ハードディスクインターフェイス `pc98_sasi` を含む。スイッチ `hdd_board` で外せる。BIOS と FONT の領域は読み込む側が決める。`pc9801vm2.toml`・`pc9801vm2_compat.toml` が使う) |
+| `parts/pc9801vm2_hw.toml` | PC-9801VM2 のハードウェア一式 (BIOS と FONT の領域とハードディスクインターフェイスは読み込む側が決める: `pc9801vm2.toml` は SCSI、`pc9801vm2_compat.toml` は SASI `pc98_sasi` (スイッチ `hdd_board` で外せる)。`pc9801vm2.toml`・`pc9801vm2_compat.toml` が使う) |
 | `parts/pc9801_26k.toml` | PC-9801-26K サウンドボード (YM2203、188h / 18Ah、任意の SOUND.ROM を CC000h に。サブアセンブリ) |
 | `parts/pc9801_55.toml` | PC-9801-55 SCSI インターフェイス (WD33C93 `pc98_scsi`、CC0h / CC2h / CC4h、ハードディスク `scsi0`〜`scsi3`、任意の SCSI.ROM を DC000h に。サブアセンブリ。`pc9801vm2.toml` が使う) |
 | `parts/pc98_iobank.toml` | PC-9801 の I/O バンクメモリ (I-O DATA 方式の EMS、ポート ECh、80000h〜9FFFFh に 128KB バンク。サブアセンブリ) |

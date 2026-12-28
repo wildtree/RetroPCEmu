@@ -44,9 +44,9 @@
 # (crates/emu-modules/tests/pc98.rs). The bus mouse (7FD9h-7FDFh; interrupt INT6
 # by default, a switch) is the host mouse once a double click on the screen
 # captures it. Hard disks: those of the PC-9801-55 SCSI board (parts/pc9801_55.toml, a
-# switch, on by default; INT1 so that it is apart from the SASI board's INT3), whose
-# BIOS MS-DOS boots from. The SASI board has no ROM here (see parts/pc9801vm2_hw.toml),
-# so NEC's BIOS does not know its drives. Not emulated: the printer.
+# switch, on by default), whose BIOS MS-DOS boots from. There is no SASI board: without
+# its ROM NEC's BIOS would not know its drives (pc9801vm2_compat.toml has one). Not
+# emulated: the printer.
 
 include = ["parts/pc9801vm2_hw.toml"]
 
@@ -79,6 +79,13 @@ choices = [
   { label = "INT2 (IR6)", label_ja = "INT2 (IR6)", value = 2 },
   { label = "INT3 (IR9)", label_ja = "INT3 (IR9)", value = 3 },
 ]
+
+# no SASI board
+[[latch]]
+name = "sasi_irq"
+
+[[latch]]
+name = "sasi_drq"
 
 [[module]]
 file = "parts/pc9801_55.toml"

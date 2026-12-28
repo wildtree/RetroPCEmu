@@ -13,6 +13,30 @@ name = "PC-9801VM2-COMPAT"
 rom_dir = "roms/pc98"
 keyboard = "pc98_keyboard.toml"
 
+# The PC-9801-27 SASI interface: 80h data, 82h control / status, DMA channel 0,
+# INT3 (IR9). Drives #1 and #2 are the slots hdd0 / hdd1. The board's own ROM
+# (the hard disk BIOS at D7000h) is not here: the compatible BIOS (bios.asm) has
+# the hard disk calls itself.
+[[switch]]
+name = "hdd_board"
+label = "SASI hard disk interface (PC-9801-27)"
+label_ja = "SASI ハードディスクインターフェイス (PC-9801-27)"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[device]]
+name = "sasi"
+type = "pc98_sasi"
+slot_prefix = "hdd"
+io = [{ space = "io", base = 0x80, reg = 0, count = 1 }, { space = "io", base = 0x82, reg = 1, count = 1 },
+      { space = "dack", base = 0, reg = 2, count = 1 }]
+inputs = { tc = "dma_tc", connected = "hdd_board" }
+outputs = { irq = "sasi_irq", drq = "sasi_drq" }
+
 # no SCSI board (NEC's BIOS for it wants NEC's BIOS in the machine)
 [[latch]]
 name = "scsi_int"

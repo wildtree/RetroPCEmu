@@ -7,7 +7,7 @@
 //! bank memory (EMS), a floppy sector read by DMA, and the PC-9801-55 SCSI board: its
 //! switches, its ROM's banks, a block written and read back by DMA, its interrupt.
 
-use emu_modules::emu_core::{self, key_code, serial::SerialIn, Machine, MediaCmd, MemFs, MS};
+use emu_modules::emu_core::{self, key_code, serial::SerialIn, Machine, MediaCmd, MediaKind, MemFs, MS};
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "../ROM/PC-9801VM2";
@@ -1154,8 +1154,9 @@ fn the_scsi_board_moves_blocks_by_dma() {
     assert_eq!(scsi_command(&mut m, &[0x08, 0, 0, 5, 1, 0], 512, 0x44), 0x16);
     assert!((0..512).all(|i| rd(&m, 0x10000 + i) == (i * 7 >> 3) as u8));
 
-    // the SASI board still has the channel to itself, with its drive
-    assert_eq!(m.media_blank_sizes("hdd0"), vec![5, 10, 20, 40]);
+    // the only hard disks: NEC's BIOS would not see those of a SASI board without its ROM
+    let disks: Vec<String> = m.media_slots().into_iter().filter(|s| s.info.kind == MediaKind::HardDisk).map(|s| s.name).collect();
+    assert_eq!(disks, ["scsi0", "scsi1", "scsi2", "scsi3"]);
 
     // what NEC's BIOS reads the disk's shape from: 512 bytes, 8 heads, 32 sectors
     assert_eq!(scsi_command(&mut m, &[0x1A, 0, 0xFF, 0, 0x40, 0], 0x40, 0x44), 0x16);
