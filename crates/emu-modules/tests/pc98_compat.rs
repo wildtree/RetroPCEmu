@@ -557,6 +557,48 @@ fn int1b_seeks_and_turns_the_side_only_when_told() {
     assert_eq!([0, 1, 2, 3].map(|i| rd(&m, 0x30000 + i * 512)), [0xA0, 0xA1, 0xA2, 18]);
 }
 
+/// The track ends at its last sector number, not at any number above it: sectors 14h and
+/// 15h are read one after the other on the same track, and 0Fh is followed by the other
+/// side's 1. Dragon Slayer: The Legend of Heroes keeps its program in sectors 10h-27h.
+#[test]
+fn int1b_reads_on_past_the_usual_sector_numbers() {
+    let src = "
+        cpu 8086
+        org 0
+        mov ax, 3000h
+        mov es, ax
+        mov ax, 0D690h
+        mov bx, 1024
+        mov cx, 0205h
+        mov dx, 0014h
+        xor bp, bp
+        int 1Bh
+        xor di, di
+        mov ds, di
+        mov [0600h], ah
+        mov ax, 0D690h
+        mov dx, 000Fh
+        mov bp, 1024
+        int 1Bh
+        mov [0601h], ah
+        mov byte [0602h], 1
+    stop: hlt
+        jmp stop
+    ";
+    let mut d = d88_12(&emu_asm::assemble(src).unwrap().bytes);
+    for (i, r) in [(3, 0x14), (4, 0x15), (14, 0x0F)] {
+        let s = &mut d.tracks[10].sectors[i];
+        s.r = r;
+        s.data[0] = r;
+    }
+    let mut m = machine();
+    m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();
+    m.run_for(3 * SEC);
+    assert_eq!(rd(&m, 0x602), 1, "both came back");
+    assert_eq!((rd(&m, 0x600), rd(&m, 0x601)), (0, 0), "no error");
+    assert_eq!([0, 1, 2, 3].map(|i| rd(&m, 0x30000 + i * 512)), [0x14, 0x15, 0x0F, 11]);
+}
+
 /// INT 1Bh AH = 0Eh / 8Eh: a drive's sides and its 40 or 80 cylinders. With 40 (2D) the
 /// head goes two steps a cylinder. The FDC's result bytes stay at 05D0h.
 #[test]

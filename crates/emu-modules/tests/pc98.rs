@@ -27,6 +27,8 @@ fn add_dir(fs: &mut MemFs, dir: &Path, prefix: &str) {
 const ANK_A: u8 = 0xF0;
 /// Kanji 3021h: left half lines AAh, right half 55h.
 const KANJI: (u8, u8) = (0xAA, 0x55);
+/// The half-width 2930h: every line 99h.
+const HALF: u8 = 0x99;
 
 fn font() -> Vec<u8> {
     let mut f = vec![0u8; 0x46800];
@@ -36,6 +38,8 @@ fn font() -> Vec<u8> {
     let k = 0x1800 + ((0x30 - 0x21) * 96 + (0x21 - 0x21)) * 32;
     f[k..k + 16].fill(KANJI.0);
     f[k + 16..k + 32].fill(KANJI.1);
+    let h = 0x1800 + ((0x29 - 0x21) * 96 + (0x30 - 0x21)) * 32;
+    f[h..h + 16].fill(HALF);
     f
 }
 
@@ -617,6 +621,13 @@ fn cg_ports_read_the_font() {
     assert_eq!(inp(&mut m, 0xA9), KANJI.0);
     out(&mut m, 0xA5, 0x02);
     assert_eq!(inp(&mut m, 0xA9), KANJI.1);
+    // half-width 2930h: the left half only
+    out(&mut m, 0xA3, 0x09);
+    out(&mut m, 0xA1, 0x30);
+    out(&mut m, 0xA5, 0x22);
+    assert_eq!(inp(&mut m, 0xA9), HALF);
+    out(&mut m, 0xA5, 0x02);
+    assert_eq!(inp(&mut m, 0xA9), 0, "nothing in the right half");
 }
 
 #[test]

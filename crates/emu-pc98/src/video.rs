@@ -679,7 +679,14 @@ impl Device for Pc98Video {
             }
             16 => {
                 let font = ctx.w.mem.region(self.font);
-                self.cg_byte(font, self.cg_line as usize & 15, self.cg_line & 0x20 == 0)
+                // a half-width character (rows 29h-2Bh) has nothing in the right half: Dragon
+                // Slayer: The Legend of Heroes puts the two together for its figures
+                let right = self.cg_line & 0x20 == 0;
+                if right && (0x09..=0x0B).contains(&(self.cg_hi & 0x7F)) {
+                    0
+                } else {
+                    self.cg_byte(font, self.cg_line as usize & 15, right)
+                }
             }
             _ => 0xFF,
         }

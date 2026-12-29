@@ -1660,10 +1660,9 @@ fdc_rw:
         add     ax, 1000h
         mov     es, ax
 .nc:    mov     ax, [bp+L_R]
-        inc     ax
-        mov     [bp+L_R], ax
-        cmp     ax, [bp+L_SPT]
-        jbe     .sec
+        inc     word [bp+L_R]
+        cmp     ax, [bp+L_SPT]      ; only the last sector itself ends the track, as the
+        jne     .sec                ; FDC's EOT does: some games number them from 10h on
         mov     word [bp+L_R], 1
         cmp     word [bp+L_BYTES], 0
         je      .done
