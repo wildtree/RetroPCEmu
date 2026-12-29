@@ -130,6 +130,8 @@ fn the_memory_is_counted_up_to_640kb() {
         let l = screen(&m)[0].trim_end().to_string();
         match seen.last_mut() {
             Some(s) if s.0 == l => s.1 += 1,
+            // the line half written: not one of them
+            Some(s) if s.1 == 1 && l.starts_with(&s.0) => s.0 = l,
             _ => seen.push((l, 1)),
         }
     }
@@ -749,6 +751,22 @@ fn a_disk_change_is_filed_in_the_work_area() {
     m.run_for(2 * SEC);
     assert_eq!((rd(&m, 0x600), rd(&m, 0x602) & 0xF0, rd(&m, 0x10000)), (2, 0, 0x22), "INT 1Bh reads the new disk");
     assert_eq!(rd(&m, 0x55E) & 0x80, 0, "INT 1Bh is over");
+}
+
+/// A reset keeps the graphics VRAM, the start-up code clears it, as NEC's does: both
+/// pages, all four planes. (MS-DOS shows the graphics before it clears them, and a
+/// picture from before the reset was there.)
+#[test]
+fn the_graphics_vram_is_cleared_at_reset() {
+    let mut m = machine();
+    let gvram = m.w.mem.find("gvram").unwrap();
+    m.run_for(SEC);
+    m.w.mem.region_mut(gvram).fill(0xA5);
+    m.reset();
+    assert!(m.w.mem.region(gvram).iter().all(|&b| b == 0xA5), "the reset itself leaves it");
+    m.run_for(SEC);
+    assert_eq!(m.w.mem.region(gvram).len(), 0x40000);
+    assert_eq!(m.w.mem.region(gvram).iter().filter(|&&b| b != 0).count(), 0);
 }
 
 /// The CRT mode (INT 18h 0Bh) has bit 6 clear, also with the cursor shown: 30BIOS

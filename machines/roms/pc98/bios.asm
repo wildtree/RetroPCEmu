@@ -803,6 +803,7 @@ crt_init:
 .ff:    cs lodsb
         out     68h, al
         loop    .ff
+        call    gvram_clear
         xor     al, al                  ; 8 colours (digital palette)
         out     6Ah, al
         mov     al, 37h
@@ -841,6 +842,31 @@ crt_init:
         jz      .std
         call    c0A
 .std:   ret
+
+; clear the graphics VRAM, as NEC's start-up code leaves it (its test ends with 0): a
+; reset does not, and MS-DOS shows the graphics before it clears them. The GRCG writes
+; tiles of 0 into the four planes of page 1, then of page 0 (selected from then on).
+gvram_clear:
+        push    es
+        mov     al, 80h                 ; TDW
+        out     7Ch, al
+        xor     ax, ax
+        mov     cx, 4
+.tile:  out     7Eh, al
+        loop    .tile
+        mov     dx, 0A800h
+        mov     es, dx
+        inc     ax
+.page:  out     0A6h, al
+        xor     di, di
+        mov     cx, 4000h
+        rep stosw
+        dec     ax
+        jz      .page
+        xor     al, al
+        out     7Ch, al
+        pop     es
+        ret
 
 sync_text:  db  10h, 4Eh, 07h, 25h, 07h, 07h, 90h, 65h
 sync_graph: db  02h, 26h, 03h, 11h, 83h, 07h, 90h, 65h
