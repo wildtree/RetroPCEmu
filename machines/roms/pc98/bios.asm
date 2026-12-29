@@ -71,6 +71,7 @@ CRT_W_VRAMADR   equ 0548h
 CRT_W_RASTER    equ 054Ah
 PRXCRT          equ 054Ch
 PRXDUPD         equ 054Dh
+CUR_SHOWN       equ 0559h       ; (unused by NEC) not 0: the cursor is shown
 DISK_EQUIP      equ 055Ch
 DISK_INTL       equ 055Eh       ; bit n: the 1MB interface's unit n; bit 7 (unused by NEC): in INT 1Bh
 DISK_INTH       equ 055Fh       ; bit 4 + n: the 640KB one's
@@ -818,6 +819,7 @@ crt_init:
         mov     al, 0Fh                 ; the line counter: 25 rows of 16 lines
         call    lc_set
         mov     byte [CRT_STS], 80h
+        mov     byte [CUR_SHOWN], 0
         mov     byte [CRT_RASTER], 0Fh
         mov     word [CRT_W_RASTER], 1900h
         mov     word [CRT_W_VRAMADR], 0
@@ -856,6 +858,7 @@ c0A:    push    ax
         and     al, 0Fh
         or      al, 80h                 ; 400 lines
         mov     [CRT_STS], al
+        mov     byte [CUR_SHOWN], 0
         mov     al, ah                  ; flip-flop 2: 40 columns
         and     al, 02h
         shr     al, 1
@@ -903,7 +906,7 @@ lc_set: push    ax
         out     7Ah, al
         pop     ax
         ret
-; 0Bh: AL = mode
+; 0Bh: AL = mode (bit 6 is 0: 30BIOS takes a 1 for itself, already there)
 c0B:    mov     al, [CRT_STS]
         ret
 ; 0Ch / 0Dh: text display on / off
@@ -991,7 +994,7 @@ c10:    push    ax
         mov     al, 4Bh
         call    tcmd
         mov     al, [CRT_RASTER]
-        test    byte [CRT_STS], 40h
+        test    byte [CUR_SHOWN], 1
         jz      .p
         or      al, 80h
 .p:     call    tprm
@@ -1011,7 +1014,7 @@ c10:    push    ax
         ret
 ; 11h / 12h: cursor shown / hidden
 c11:    push    ax
-        or      byte [CRT_STS], 40h
+        mov     byte [CUR_SHOWN], 1
         mov     al, 4Bh
         call    tcmd
         mov     al, [CRT_RASTER]
@@ -1020,7 +1023,7 @@ c11:    push    ax
         pop     ax
         ret
 c12:    push    ax
-        and     byte [CRT_STS], 0BFh
+        mov     byte [CUR_SHOWN], 0
         mov     al, 4Bh
         call    tcmd
         mov     al, [CRT_RASTER]

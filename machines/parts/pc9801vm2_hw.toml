@@ -499,6 +499,7 @@ type = "screen"
 width = 640
 height = 400
 aspect = 1.3333
+size_of = "video"         # higher than 400 lines when the text GDC is told so
 inputs = { vsync = "vsync" }
 layers = [{ device = "video" }]
 

@@ -71,6 +71,12 @@
 //! `frame_hz` (56.42) frames of `lines` (440) lines, 400 of them displayed; the
 //! GDC status shows vertical sync (bit 5) for the rest and horizontal blanking
 //! (bit 6) for the last fifth of each line.
+//!
+//! The text GDC makes the sync signals. When its SYNC parameters ask for more than
+//! 400 lines (30BIOS and the like: 30 rows of text, 480 lines) the picture is that
+//! high, and the frame as long as the parameters say (106 words are a line of the
+//! 24.8kHz monitor). The graphic GDC follows the text GDC's vertical sync: its
+//! picture starts where its own VS + VBP end, and is as high as its own AL.
 
 use crate::gdc::{Gdc, GdcVram};
 use emu_core::host::{Layer, OPAQUE};
@@ -81,6 +87,11 @@ const EV_VBLANK: u32 = 0;
 const EV_VBLANK_END: u32 = 1;
 
 const USER_ROWS: usize = 2;
+
+/// The displayed lines of the usual picture, and the words of its lines with the
+/// horizontal blanking (80 displayed, 8 + 10 + 8 around them).
+const STD_LINES: u32 = 400;
+const STD_LINE_WORDS: Time = 106;
 
 /// The line counter at reset: 16-line character faces, no smooth scroll.
 const LC_RESET: [u8; 6] = [0x00, 0x0F, 0x10, 0x00, 0x00, 0x00];
@@ -125,7 +136,6 @@ pub struct Pc98Video {
     crtv_armed: bool,
     vblank: bool,
     line_time: Time,
-    display_lines: u32,
     total_lines: u32,
     frame_start: Time,
     frame: u32,
@@ -249,7 +259,6 @@ impl Pc98Video {
             crtv_armed: false,
             vblank: false,
             line_time: frame_time / total as Time,
-            display_lines: 400,
             total_lines: total,
             frame_start: 0,
             frame: 0,
@@ -315,10 +324,31 @@ impl Pc98Video {
         c
     }
 
+    /// The text GDC asks for a picture of more than 400 lines.
+    fn tall(&self) -> bool {
+        self.text.active_lines() > STD_LINES && self.text.lines_before() > 0
+    }
+
+    /// Lines of the picture.
+    fn height(&self) -> u32 {
+        if self.tall() { self.text.active_lines() } else { STD_LINES }
+    }
+
+    /// The time of a line, and the lines not displayed.
+    fn timing(&self) -> (Time, u32) {
+        if self.tall() {
+            let words = self.text.line_words() as Time;
+            (self.line_time * words / STD_LINE_WORDS, self.text.lines_before() + self.text.lines_after())
+        } else {
+            (self.line_time, self.total_lines - STD_LINES)
+        }
+    }
+
     fn status(&self, gdc: &Gdc, ctx: &Ctx) -> u8 {
         let now = ctx.now();
-        let in_line = (now.saturating_sub(self.frame_start)) % self.line_time.max(1);
-        let hblank = in_line * 5 >= self.line_time * 4;
+        let line = self.timing().0.max(1);
+        let in_line = (now.saturating_sub(self.frame_start)) % line;
+        let hblank = in_line * 5 >= line * 4;
         gdc.status() | (self.vblank as u8) << 5 | (hblank as u8) << 6
     }
 
@@ -466,8 +496,13 @@ impl Pc98Video {
         let mut area = 0;
         let (mut addr, mut left) = start_area(0);
         let mut sub = 0;
-        for y in 0..400usize {
-            let row = &mut out.pixels[y * 640..(y + 1) * 640];
+        // in a picture of more than 400 lines: where the graphic GDC's lines are
+        let (mut top, mut lines) = (0, out.height);
+        if self.tall() && g.active_lines() > 0 && g.lines_before() > 0 {
+            top = g.lines_before() as i32 - self.text.lines_before() as i32;
+            lines = g.active_lines();
+        }
+        for y in 0..lines as i32 {
             if left == 0 && area == 0 {
                 area = 1;
                 let (a, l) = start_area(1);
@@ -475,9 +510,13 @@ impl Pc98Video {
                 left = l;
                 sub = 0;
             }
-            if line200 && y & 1 != 0 {
-                row.fill(OPAQUE | colors[0]);
+            let at = y + top;
+            if !(0..out.height as i32).contains(&at) {
+                // above or below the picture
+            } else if line200 && y & 1 != 0 {
+                out.pixels[at as usize * 640..][..640].fill(OPAQUE | colors[0]);
             } else {
+                let row = &mut out.pixels[at as usize * 640..][..640];
                 for xw in 0..40usize {
                     let w = ((addr as usize + xw) & 0x3FFF) * 2;
                     for b in 0..2 {
@@ -508,7 +547,7 @@ impl Pc98Video {
         let sg = self.mode1 & 0x01 != 0;
         let blink_on = (self.frame / 16) & 1 == 0;
         let cursor_on = g.cursor_shown() && (g.cursor_steady() || (self.frame / g.blink_rate()) & 1 == 0);
-        let lines = g.active_lines().clamp(1, 400) as usize;
+        let lines = g.active_lines().clamp(1, out.height) as usize;
         let [pl, bl, cl, ssl, sur, sdr] = self.lc.map(|v| v as usize & 0x1F);
         let cols = if wide { 40 } else { 80 };
         let cw = if wide { 16 } else { 8 };
@@ -651,7 +690,7 @@ impl Device for Pc98Video {
         ctx.set_signal(self.vsync, 0);
         self.frame_start = ctx.now();
         ctx.cancel(self.id, EV_VBLANK_END);
-        ctx.schedule_in(self.id, EV_VBLANK, self.line_time * self.display_lines as Time);
+        ctx.schedule_in(self.id, EV_VBLANK, self.line_time * STD_LINES as Time);
     }
 
     fn io_regs(&self) -> u32 {
@@ -790,8 +829,8 @@ impl Device for Pc98Video {
                     self.crtv_armed = false;
                     ctx.set_signal(self.crtv, 1);
                 }
-                let rest = self.total_lines - self.display_lines;
-                ctx.schedule_in(self.id, EV_VBLANK_END, self.line_time * rest as Time);
+                let (line, rest) = self.timing();
+                ctx.schedule_in(self.id, EV_VBLANK_END, line * rest as Time);
             }
             _ => {
                 self.vblank = false;
@@ -799,13 +838,13 @@ impl Device for Pc98Video {
                 self.frame_start = ctx.now();
                 ctx.set_signal(self.vsync, 0);
                 ctx.set_signal(self.crtv, 0);
-                ctx.schedule_in(self.id, EV_VBLANK, self.line_time * self.display_lines as Time);
+                ctx.schedule_in(self.id, EV_VBLANK, self.timing().0 * self.height() as Time);
             }
         }
     }
 
     fn render(&mut self, ctx: &mut Ctx, out: &mut Layer) {
-        out.resize(640, 400);
+        out.resize(640, self.height());
         out.clear(OPAQUE);
         let mem = &ctx.w.mem;
         if self.graph.display {
@@ -832,13 +871,15 @@ impl Device for Pc98Video {
 
     fn debug_state(&self) -> String {
         format!(
-            "text: display={} AW={} AL={} rows of {} cursor={:05X} | graph: display={} pitch={} ead={:05X} dad={} | mode1={:02X} mode2={:02X} page disp={} access={}",
+            "text: display={} AW={} AL={} sync={:02X?} rows of {} cursor={:05X} | graph: display={} sync={:02X?} pitch={} ead={:05X} dad={} | mode1={:02X} mode2={:02X} page disp={} access={}",
             self.text.display,
             self.text.active_words(),
             self.text.active_lines(),
+            self.text.sync,
             self.text.row_lines(),
             self.text.ead,
             self.graph.display,
+            self.graph.sync,
             self.graph.pitch,
             self.graph.ead,
             self.graph.dad,

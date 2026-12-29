@@ -834,6 +834,59 @@ fn display_areas_count_the_lines_of_the_screen() {
     assert_eq!(lit, [146, 147, 148, 149, 398, 399]);
 }
 
+/// The SYNC parameters of 30BIOS for 30 rows: the picture has 480 lines and the frame
+/// 522; the graphic screen's place follows from its own parameters (all 480 lines, or
+/// 400 in the middle). The usual parameters bring the usual picture back.
+#[test]
+fn a_text_gdc_told_480_lines_makes_the_picture_higher() {
+    let size = |m: &Machine| m.screen(0).map(|f| (f.width, f.height, f.pixels.len())).unwrap();
+    let frame = |m: &mut Machine| {
+        let mut edge = || {
+            for v in [0, 1] {
+                while m.signal_value("vsync").unwrap() != v {
+                    m.run_for(MS / 100);
+                }
+            }
+            m.now()
+        };
+        let t = edge();
+        (edge() - t) as f64 / MS as f64
+    };
+    let mut m = idle(&[]);
+    text_on(&mut m);
+    graphics_on(&mut m);
+    // row 29 of the text (word 80 x 29) and the graphic screen's first line
+    wr(&mut m, 0xA0000 + 80 * 29 * 2, 0x41);
+    wr(&mut m, 0xA2000 + 80 * 29 * 2, 0xE1);
+    wr(&mut m, 0xA8000 + 79, 0x01);
+    m.run_for(60 * MS);
+    assert_eq!(size(&m), (640, 400, 640 * 400));
+    assert!((frame(&mut m) - 17.72).abs() < 0.05, "440 lines of 24.83kHz");
+
+    gdc(&mut m, 0x62, 0x0E, &[0x00, 0x4E, 0x47, 0x26, 0x07, 0x0C, 0xE0, 0x31]);
+    gdc(&mut m, 0x62, 0x0D, &[]);
+    gdc(&mut m, 0xA2, 0x0E, &[0x02, 0x26, 0x43, 0x12, 0x83, 0x0C, 0xE0, 0x31]);
+    gdc(&mut m, 0xA2, 0x0D, &[]);
+    m.run_for(60 * MS);
+    assert_eq!(size(&m), (640, 480, 640 * 480));
+    assert_eq!((pixel(&m, 0, 463), pixel(&m, 0, 464), pixel(&m, 0, 479)), (0, 0xFFFFFF, 0xFFFFFF), "the 30th row");
+    let lit = |m: &Machine| (0..480).filter(|&y| pixel(m, 639, y) != 0).collect::<Vec<_>>();
+    assert_eq!(lit(&m)[0], 0, "the graphic screen from the top");
+    let t = frame(&mut m);
+    assert!((t - 21.03).abs() < 0.05, "522 lines of 24.83kHz: {t}ms");
+
+    // the graphic GDC with 400 lines, 40 more before and after them
+    gdc(&mut m, 0xA2, 0x0E, &[0x02, 0x26, 0x43, 0x12, 0x83, 0x34, 0x90, 0xD1]);
+    gdc(&mut m, 0xA2, 0x0D, &[]);
+    m.run_for(60 * MS);
+    assert_eq!(lit(&m), [40], "the graphic screen in the middle");
+
+    text_on(&mut m);
+    m.run_for(60 * MS);
+    assert_eq!(size(&m), (640, 400, 640 * 400));
+    assert!((frame(&mut m) - 17.72).abs() < 0.05);
+}
+
 #[test]
 fn system_ports_report_the_monitor_and_colours() {
     // MS-DOS reads 33h bit 3 to pick 16-line text rows (24kHz) over 8-line ones

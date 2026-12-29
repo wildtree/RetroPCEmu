@@ -372,6 +372,8 @@ width = 640
 height = 400
 aspect = 1.3333                 # 表示時の縦横比
 blank = "!crtc_display"         # 真の間は黒
+# size_of = "text"              # このレイヤーの部品が描いた大きさを、そのまま画面の大きさにする (PC-9801VM2。
+                                # GDC の設定で 400 ラインより高くなる)
 inputs = { vsync = "vrtc" }     # 立ち上がりで 1 フレーム合成 (無ければ fps で周期合成)
 layers = [                      # 奥から手前へ
   { device = "gfx_color", enable = "port31[3] && port31[4]" },

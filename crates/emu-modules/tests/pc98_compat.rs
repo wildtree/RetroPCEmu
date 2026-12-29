@@ -751,6 +751,30 @@ fn a_disk_change_is_filed_in_the_work_area() {
     assert_eq!(rd(&m, 0x55E) & 0x80, 0, "INT 1Bh is over");
 }
 
+/// The CRT mode (INT 18h 0Bh) has bit 6 clear, also with the cursor shown: 30BIOS
+/// takes a 1 there for itself, already resident, and then leaves MS-DOS at 25 rows.
+#[test]
+fn int18_0b_keeps_bit_6_clear() {
+    let src = "
+        cpu 8086
+        org 0
+        xor ax, ax
+        mov ds, ax
+        mov ah, 11h
+        int 18h
+        mov ah, 0Bh
+        int 18h
+        mov [0600h], al
+        mov byte [0601h], 1
+    stop: hlt
+        jmp stop
+    ";
+    let mut m = machine();
+    m.insert_media("fdd0", fdi_2hd(&emu_asm::assemble(src).unwrap().bytes), "boot.fdi").unwrap();
+    m.run_for(2 * SEC);
+    assert_eq!((rd(&m, 0x600), rd(&m, 0x601)), (0x80, 1));
+}
+
 /// The graphic screen in 200-line mode (INT 18h 42h): `ch` 80h the upper half of
 /// the VRAM, 40h the lower; each line shown on the even raster, the odd one blank.
 #[test]

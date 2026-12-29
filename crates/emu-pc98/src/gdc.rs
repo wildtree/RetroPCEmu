@@ -127,6 +127,20 @@ impl Gdc {
     pub fn active_lines(&self) -> u32 {
         self.sync[6] as u32 | ((self.sync[7] as u32 & 3) << 8)
     }
+    /// Lines from the start of the vertical sync to the first displayed one
+    /// (SYNC VS + VBP).
+    pub fn lines_before(&self) -> u32 {
+        (self.sync[2] as u32 >> 5 | (self.sync[3] as u32 & 3) << 3) + (self.sync[7] as u32 >> 2)
+    }
+    /// Lines from the last displayed one to the vertical sync (SYNC VFP).
+    pub fn lines_after(&self) -> u32 {
+        self.sync[5] as u32 & 0x3F
+    }
+    /// Words per line with the horizontal blanking (AW + HS + HFP + HBP; the
+    /// parameters hold one less, AW two).
+    pub fn line_words(&self) -> u32 {
+        self.active_words() + (self.sync[2] as u32 & 0x1F) + (self.sync[3] as u32 >> 2) + (self.sync[4] as u32 & 0x3F) + 3
+    }
     /// Lines per character row (CCHAR LR + 1).
     pub fn row_lines(&self) -> u32 {
         (self.cchar[0] as u32 & 0x1F) + 1

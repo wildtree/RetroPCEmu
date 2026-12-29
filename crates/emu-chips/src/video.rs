@@ -101,6 +101,8 @@ pub struct Screen {
     width: u32,
     height: u32,
     layers: Vec<LayerSlot>,
+    /// the layer whose bitmap's size the screen takes (`size_of`)
+    size_of: Option<usize>,
     blank: Option<SigId>,
     background: SigId,
     period: Option<Time>,
@@ -129,6 +131,13 @@ impl Screen {
             let g = |k: &str, d: u32| t.get(k).and_then(|v| v.as_integer()).map(|v| v as u32).unwrap_or(d);
             layers.push(LayerSlot { dev, enable, rect: [g("x", 0), g("y", 0), g("w", width), g("h", height)], buf: Layer::default() });
         }
+        let size_of = match bc.table.get("size_of").and_then(|v| v.as_str()).map(str::to_string) {
+            Some(n) => {
+                let dev = bc.device_named(&n)?;
+                Some(layers.iter().position(|l| l.dev == dev).ok_or_else(|| format!("screen '{}': size_of names no layer", bc.name))?)
+            }
+            None => None,
+        };
         let blank = bc.table.get("blank").cloned().map(|v| bc.signal_expr("blank", &v));
         let vsync = bc.has_input("vsync");
         if vsync {
@@ -141,6 +150,7 @@ impl Screen {
             width,
             height,
             layers,
+            size_of,
             blank,
             background: bc.input("background", bc.int("background", 0) as u32 & 0xFF_FFFF),
             period: if vsync { None } else { Some((SEC as f64 / fps) as Time) },
@@ -149,16 +159,23 @@ impl Screen {
     }
 
     fn compose(&mut self, ctx: &mut Ctx) {
+        if let Some(l) = self.size_of.map(|i| &mut self.layers[i]) {
+            if ctx.render_device(l.dev, &mut l.buf) && l.buf.width > 0 && l.buf.height > 0 {
+                (self.width, self.height) = (l.buf.width, l.buf.height);
+                l.rect = [0, 0, self.width, self.height];
+                self.px.resize((self.width * self.height) as usize, 0);
+            }
+        }
         let (sw, sh) = (self.width as usize, self.height as usize);
         let background = ctx.signal(self.background) & 0xFF_FFFF;
         self.px.iter_mut().for_each(|p| *p = background);
         let blank = self.blank.is_some_and(|b| ctx.signal(b) != 0);
         if !blank {
-            for l in &mut self.layers {
+            for (i, l) in self.layers.iter_mut().enumerate() {
                 if ctx.signal(l.enable) == 0 {
                     continue;
                 }
-                if !ctx.render_device(l.dev, &mut l.buf) || l.buf.width == 0 || l.buf.height == 0 {
+                if (self.size_of != Some(i) && !ctx.render_device(l.dev, &mut l.buf)) || l.buf.width == 0 || l.buf.height == 0 {
                     continue;
                 }
                 let [x0, y0, w, h] = l.rect.map(|v| v as usize);
@@ -184,6 +201,7 @@ impl Screen {
             }
         }
         let f = ctx.screen(self.frame);
+        f.resize(self.width, self.height);
         f.pixels.copy_from_slice(&self.px);
         f.seq += 1;
     }
