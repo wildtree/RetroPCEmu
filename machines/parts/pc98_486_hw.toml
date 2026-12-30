@@ -202,6 +202,7 @@ iospace = "io"
 int_ack = "pic"
 reset_port = 0xF0
 fpu_port = 0xF8
+fill_port = 0x43D
 inputs = { intr = "pic_int", a20 = "a20", reset = "cpu_reset" }
 outputs = { ferr = "fpu_error" }
 

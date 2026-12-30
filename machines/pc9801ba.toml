@@ -11,8 +11,7 @@
 # F8000h-FFFFFh), FONT.ROM (288768 bytes, as the PC-9801VM2's); optional: SETUP.ROM (24KB,
 # the settings menu: HELP held while the machine starts), IDE.ROM (8KB, D8000h-D9FFFh: without
 # it the machine has no IDE disk), BASIC_CRT_KB.ROM (32KB), SOUND.ROM and SCSI.ROM (as the PC-9801VM2's). The BIOS and the ITF of a PC-9821Ap2 do: their test
-# finds no 256 colours and no second-level cache and says so ("EXTENDED GVRAM ERROR",
-# "CACHE ERROR"), and goes on.
+# finds no 256 colours, says so ("EXTENDED GVRAM ERROR") and goes on.
 #
 # Not emulated: the second-level cache, the printer.
 

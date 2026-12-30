@@ -20,6 +20,10 @@ pub trait Bus486 {
     /// `n` (1, 2 or 4) bytes at a physical address, little endian; they never cross
     /// a 4KB page.
     fn read(&mut self, addr: u32, n: u32) -> u32;
+    /// A program's data is about to be read there (not code, nor the CPU's own tables).
+    /// `cached`: the internal cache is on.
+    #[inline(always)]
+    fn data_read(&mut self, _addr: u32, _cached: bool) {}
     /// (Only the low `n` bytes of `v` count.)
     fn write(&mut self, addr: u32, v: u32, n: u32);
     fn io_read(&mut self, port: u16, cycles: u64) -> u8;
@@ -91,6 +95,7 @@ pub const CR0_EM: u32 = 4;
 pub const CR0_TS: u32 = 8;
 pub const CR0_NE: u32 = 0x20;
 pub const CR0_WP: u32 = 0x1_0000;
+pub const CR0_CD: u32 = 0x4000_0000;
 pub const CR0_PG: u32 = 0x8000_0000;
 /// PE MP EM TS NE WP AM NW CD PG; ET (bit 4) is always 1.
 const CR0_BITS: u32 = 0xE005_002F;
@@ -579,6 +584,7 @@ impl I486 {
     pub(crate) fn lin_read<B: Bus486>(&mut self, b: &mut B, lin: u32, n: u32, user: bool) -> R<u32> {
         if (lin & 0xFFF) + n <= 0x1000 {
             let p = self.translate(b, lin, false, user)?;
+            b.data_read(p, self.cr0 & CR0_CD == 0);
             return Ok(b.read(p, n));
         }
         self.read_across(b, lin, n, user)

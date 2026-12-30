@@ -13,7 +13,7 @@
 # BASIC_CRT_KB.ROM (32KB), SOUND.ROM and SCSI.ROM (as the PC-9801VM2's), the YM2608's
 # rhythm ROM (parts/pc9801_86.toml).
 #
-# Not emulated: the second-level cache (the start-up test says "CACHE ERROR" and goes on), the
+# Not emulated: the second-level cache (an option: the start-up test finds none), the
 # high resolution mode and its board, the accelerator's slot, the printer, memory past 16MB.
 
 include = ["parts/pc9821_hw.toml"]

@@ -2,9 +2,11 @@
 //! CPU speed register.
 //!
 //! From the PC-9801FA on the DIP switches are registers, two banks of twelve bytes at
-//! 841Eh, 851Eh ... 8F1Eh. The start-up test (ITF) fills them from the settings kept by
-//! the battery; the hardware takes some bits from there: this device gives the bytes of
-//! the first bank as signals, and the machine definition picks the bits. (What they mean:
+//! 841Eh, 851Eh ... 8F1Eh, kept by the battery: neither a reset nor the power touches
+//! them. The start-up test (ITF) checks that each has an odd number of ones, and if one has
+//! not, says "SET THE SOFTWARE DIP-SWITCH" and writes the factory settings. The hardware
+//! takes some bits from there: this device gives the bytes of the first bank as signals,
+//! and the machine definition picks the bits. (What they mean:
 //! UNDOCUMENTED 9801/9821 Vol. 2,
 //! https://www.webtech.co.jp/company/doc/undocumented_mem/io_sdip.txt)
 //!
@@ -67,7 +69,6 @@ impl SoftDip {
 
 impl Device for SoftDip {
     fn reset(&mut self, ctx: &mut Ctx) {
-        self.sw = [[0; SWITCHES]; 2];
         self.bank = 0;
         self.speed = 0;
         ctx.cancel(self.id, EV_RESET);
@@ -75,8 +76,8 @@ impl Device for SoftDip {
         ctx.set_signal(self.cpu_reset, 0);
         self.start = ctx.now();
         self.high = None;
-        for s in self.out {
-            ctx.set_signal(s, 0);
+        for (s, v) in self.out.into_iter().zip(self.sw[0]) {
+            ctx.set_signal(s, v as u32);
         }
         ctx.set_signal(self.bank_out, 0);
     }
@@ -139,6 +140,15 @@ impl Device for SoftDip {
         if tag == EV_RESET {
             ctx.schedule_in(self.id, EV_DROP, US);
         }
+    }
+
+    fn battery(&mut self, s: &mut StateIo) {
+        for b in &mut self.sw {
+            s.f(b);
+        }
+    }
+    fn battery_label(&self) -> [&'static str; 2] {
+        ["Software DIP switches", "ソフトウェア DIP スイッチ"]
     }
 
     fn debug_state(&self) -> String {

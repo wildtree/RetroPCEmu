@@ -2,8 +2,8 @@
 //! is a small program of the test's own, the BIOS a pattern. Checks what this machine
 //! has over the PC-9801VM2: the memory above 1MB and its window, the ROM and RAM banks,
 //! A20, the resets of the CPU alone, the EGC seen from the CPU, the DMA past 64KB, the
-//! 1.44MB mode of the drives, the software DIP switches, the time stamp, the settings
-//! kept by the battery, the IDE disk and its BIOS, an FPU error's interrupt, a saved
+//! 1.44MB mode of the drives, the software DIP switches, the time stamp, what the
+//! battery keeps, what a port tells of the cache, the IDE disk and its BIOS, an FPU error's interrupt, a saved
 //! state. Of the Ap2: the 256 colours as the CPU, the ports and the screen have them, the
 //! ROM at the end of the 4GB, the sound of the PC-9801-86.
 
@@ -301,6 +301,52 @@ fn software_dip_switches_and_time_stamp() {
     m.run_for(100 * MS);
     let d = stamp(&mut m) - t;
     assert!((30719..=30722).contains(&d), "{}", d);
+}
+
+/// The switches are registers with a battery: the start-up test looks at them, and not at
+/// a copy, to see whether the machine was ever set up.
+#[test]
+fn software_dip_switches_are_kept_by_the_battery() {
+    let mut m = idle(&[]);
+    out(&mut m, 0x851E, 0xE3);
+    out(&mut m, 0x871E, 0x20);
+    out(&mut m, 0x8F1F, 0xC0);
+    out(&mut m, 0x851E, 0x55);
+    let check = |m: &mut Machine, what: &str| {
+        assert_eq!((inp(m, 0x851E), inp(m, 0x871E), m.signal_value("dipsw2")), (0xE3, 0x20, Some(0xF3)), "{}", what);
+        out(m, 0x8F1F, 0xC0);
+        assert_eq!(inp(m, 0x851E), 0x55, "{}: the second bank", what);
+    };
+    m.reset();
+    check(&mut m, "after a reset");
+    let kept = m.save_battery();
+    let mut m = idle(&[]);
+    assert_eq!(inp(&mut m, 0x851E), 0, "a new machine");
+    m.load_battery(&kept).unwrap();
+    m.reset();
+    check(&mut m, "from the battery");
+    m.clear_battery();
+    out(&mut m, 0x8F1F, 0x80);
+    assert_eq!(inp(&mut m, 0x851E), 0, "the battery taken out");
+}
+
+/// Bit 2 of port 43Dh tells of a line filled in the CPU's cache, as the start-up test
+/// wants it: with the first 32 bits of each 16 bytes only.
+#[test]
+fn a_port_tells_of_cache_lines_filled() {
+    let prog = |cr0: u8| {
+        let mut p = vec![0xFA, 0x0F, 0x20, 0xC0, 0x66, 0x25, 0xFF, 0xFF, 0xFF, cr0, 0x0F, 0x22, 0xC0, 0xFC]; // CR0 AND ..FFFFFFh
+        p.extend([0xBA, 0x3D, 0x04, 0xBE, 0x00, 0x10, 0xBF, 0x00, 0x05, 0xB9, 0x08, 0x00, 0xEC]); // from 1000h to 0500h, 8 times
+        p.extend([0x66, 0xAD, 0xEC, 0xAA, 0xE2, 0xFA, 0xF4]); // LODSD; IN AL,DX; STOSB; LOOP; HLT
+        p
+    };
+    let bits = |cr0: u8| {
+        let mut m = machine(&prog(cr0), &[]);
+        m.run_for(MS);
+        (0..8).map(|i| rd(&m, 0x500 + i) >> 2 & 1).collect::<Vec<_>>()
+    };
+    assert_eq!(bits(0x1F), [1, 0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(bits(0xFF), [0; 8], "the cache off");
 }
 
 /// The 8251's keyboard reset: the keys held are told of again (HELP held at a reset

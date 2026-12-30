@@ -12,6 +12,7 @@
 //! reset_port = 0xF0       # a write to this port resets the CPU alone (PC-98)
 //! fpu_port = 0xF8         # i486dx: a write tells the FPU to go on after an error
 //! chip_id = 0x0435        # what DX is after a reset (0433h, i486: 0423h)
+//! fill_port = 0x43D       # bit 2 there: a data read has filled a line of the cache
 //! top_rom = 0x20000       # what the top of the 4GB shows of the first megabyte's end
 //! top_map = 0x1F00000     # instead: where in the space the last megabyte of the 4GB is
 //! trace = false           # keep the last 4096 PCs (shown by --dump)
@@ -22,7 +23,8 @@
 //! `intr` is a level (taken while IF = 1), `nmi` is taken on its rising edge, `a20`
 //! is the address line's gate, the rising edge of `reset` resets the CPU alone. The CPU starts at FFFFFFF0h: physical addresses past
 //! the end of the space are open bus, except for the last `top_rom` bytes of the 4GB,
-//! which are those below 100000h. The debugger sees linear addresses.
+//! which are those below 100000h. The internal cache is not emulated, but for what
+//! `fill_port` tells of it (see [`Fills`]). The debugger sees linear addresses.
 
 use crate::dis486;
 use crate::i486::*;
@@ -42,6 +44,7 @@ struct Wires {
     int_vector: u8,
     reset_port: Option<u16>,
     fpu_port: Option<u16>,
+    fill_port: Option<u16>,
     /// the FERR# pin
     ferr: Option<SigId>,
     /// highest physical address in the space
@@ -66,9 +69,47 @@ impl Wires {
     }
 }
 
+/// The lines of the internal cache, only as far as a port of the PC-98 can tell: its bit 2
+/// is 1 if a data read has filled a line since the port was read last. The start-up test
+/// reads the port around every load of 8KB, and wants a fill with the first 32 bits of
+/// each 16 bytes and none with the others. So the lines are followed only for a few data
+/// reads after an access to the port, from an empty cache. (Not part of a saved state.)
+struct Fills {
+    /// data reads left to follow
+    left: u32,
+    filled: bool,
+    /// the line number + 1 in each of the 512 places
+    lines: Box<[u32; 512]>,
+}
+
+const FOLLOW: u32 = 16;
+
+impl Fills {
+    fn new() -> Fills {
+        Fills { left: 0, filled: false, lines: Box::new([0; 512]) }
+    }
+    #[inline(never)]
+    fn data_read(&mut self, addr: u32) {
+        self.left -= 1;
+        let line = (addr >> 4) + 1;
+        let place = &mut self.lines[(addr >> 4 & 511) as usize];
+        self.filled |= *place != line;
+        *place = line;
+    }
+    fn port_read(&mut self) -> bool {
+        if self.left == 0 {
+            self.lines.fill(0);
+            self.filled = false;
+        }
+        self.left = FOLLOW;
+        std::mem::take(&mut self.filled)
+    }
+}
+
 pub struct I486Device {
     pub core: I486,
     w: Wires,
+    fills: Fills,
     trace: Vec<u32>,
     trace_pos: usize,
 }
@@ -80,6 +121,7 @@ impl I486Device {
         let top_rom = if top_map != 0 { 0x10_0000 } else { bc.int("top_rom", 0x2_0000).clamp(0x10, 0x10_0000) as u32 };
         let port = bc.int("reset_port", -1);
         let fpu_port = bc.int("fpu_port", -1);
+        let fill_port = bc.int("fill_port", -1);
         bc.input_listen("reset", 0, 0);
         let mut core = I486::new();
         core.has_fpu = fpu;
@@ -97,11 +139,13 @@ impl I486Device {
                 int_vector: bc.int("int_vector", 0xFF) as u8,
                 reset_port: if port >= 0 { Some(port as u16) } else { None },
                 fpu_port: if fpu_port >= 0 && fpu { Some(fpu_port as u16) } else { None },
+                fill_port: u16::try_from(fill_port).ok(),
                 ferr: if fpu { Some(bc.output("ferr")) } else { None },
                 last: if top_map != 0 { (top_map & !0xF_FFFF) - 1 } else { bc.w.spaces[space as usize].addr_mask },
                 top: 0u32.wrapping_sub(top_rom),
                 top_map: top_map & !0xF_FFFF & bc.w.spaces[space as usize].addr_mask,
             },
+            fills: Fills::new(),
             trace: if bc.bool("trace", false) { vec![0; bc.int("trace_len", 4096).max(64) as usize] } else { vec![] },
             trace_pos: 0,
         })
@@ -111,12 +155,19 @@ impl I486Device {
 struct Bus<'x, 'a> {
     ctx: &'x mut Ctx<'a>,
     w: Wires,
+    fills: &'x mut Fills,
     reset: bool,
     /// a write to the port that acknowledges an FPU error
     ignne: bool,
 }
 
 impl Bus486 for Bus<'_, '_> {
+    #[inline(always)]
+    fn data_read(&mut self, addr: u32, cached: bool) {
+        if self.fills.left != 0 && cached {
+            self.fills.data_read(addr);
+        }
+    }
     #[inline]
     fn read(&mut self, addr: u32, n: u32) -> u32 {
         let Some(a) = self.w.place(addr) else { return mask(n) };
@@ -179,7 +230,11 @@ impl Bus486 for Bus<'_, '_> {
     }
     fn io_read(&mut self, port: u16, cycles: u64) -> u8 {
         self.ctx.sync_cycles(cycles);
-        self.ctx.io_read(self.w.io, port as u32)
+        let v = self.ctx.io_read(self.w.io, port as u32);
+        if self.w.fill_port == Some(port) {
+            return v & !4 | (self.fills.port_read() as u8) << 2;
+        }
+        v
     }
     fn io_write(&mut self, port: u16, v: u8, cycles: u64) {
         self.ctx.sync_cycles(cycles);
@@ -265,7 +320,7 @@ impl Device for I486Device {
         }
         ctx.wait = 0;
         let dbg = ctx.dbg_active();
-        let mut bus = Bus { ctx, w: self.w, reset: false, ignne: false };
+        let mut bus = Bus { ctx, w: self.w, fills: &mut self.fills, reset: false, ignne: false };
         if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {
