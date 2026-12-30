@@ -48,7 +48,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/mz1e05.toml` | シャープ MZ-1E05 フロッピーディスクユニット (MB8876 + 2 ドライブ。サブアセンブリ。MZ-1500 で使用) |
 | `parts/mz1e05_bios.toml` | MZ-1E05 の ROM (MZ-700 用。F000h に割り付け。ファイルは無くても可) |
 | `pc88_keymap.toml`, `pc8001_keymap.toml`, `mz700_keymap.toml`, `p6_keymap.toml`, `msx_keymap.toml`, `x1_keymap.toml`, `pc98_keymap.toml`, `x68000_keymap.toml` | キー配列 |
-| `pc88_keyboard.toml`, `pc98_keyboard.toml`, `pc8001_keyboard.toml`, `pc8001mk2_keyboard.toml` (mkII・mkIISR), `pc6001_keyboard.toml`, `p6_keyboard.toml` (PC-6001mkII・PC-6601・SR), `mz700_keyboard.toml` (MZ-1500 も), `x1_keyboard.toml`, `x1turbo_keyboard.toml`, `msx_keyboard.toml`, `fm7_keyboard.toml`, `x68000_keyboard.toml` | 画面キーボード (実機の写真や図に合わせた配置と刻印) |
+| `pc88_keyboard.toml`, `pc98_keyboard.toml`, `pc98vf_keyboard.toml` (vf･1〜vf･5 のある PC-9801RA 以降: PC-9801BA・PC-9821Ap2), `pc8001_keyboard.toml`, `pc8001mk2_keyboard.toml` (mkII・mkIISR), `pc6001_keyboard.toml`, `p6_keyboard.toml` (PC-6001mkII・PC-6601・SR), `mz700_keyboard.toml` (MZ-1500 も), `x1_keyboard.toml`, `x1turbo_keyboard.toml`, `msx_keyboard.toml`, `fm7_keyboard.toml`, `x68000_keyboard.toml` | 画面キーボード (実機の写真や図に合わせた配置と刻印) |
 | `generic_keyboard.toml` | 画面キーボードを持たない定義に出す、日本語 106/109 キーの配列 |
 
 ```

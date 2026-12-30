@@ -21,7 +21,7 @@ include = ["parts/pc98_486_hw.toml"]
 name = "PC-9801BA"
 description = "NEC PC-9801BA: 486DX2 40MHz, 640KB + 7MB, 640x400 GDC / EGC graphics (16 colours), PC-9801-26K, 2HD/2DD floppy, IDE hard disk"
 rom_dir = "../ROM/PC-9801BA"
-keyboard = "pc98_keyboard.toml"
+keyboard = "pc98vf_keyboard.toml"
 
 [clock.cpu]
 hz = 39321600

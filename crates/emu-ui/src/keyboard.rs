@@ -1067,7 +1067,7 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
     }
 
     /// Every bundled layout, by file name.
-    const BUNDLED: [(&str, &str); 13] = [
+    const BUNDLED: [(&str, &str); 14] = [
         ("fm7", include_str!("../../../machines/fm7_keyboard.toml")),
         ("generic", include_str!("../../../machines/generic_keyboard.toml")),
         ("msx", include_str!("../../../machines/msx_keyboard.toml")),
@@ -1078,6 +1078,7 @@ rows = [["A", { label = "SHIFT", key = "ShiftLeft", mode = "sticky" }, { label =
         ("pc8001mk2", include_str!("../../../machines/pc8001mk2_keyboard.toml")),
         ("pc88", include_str!("../../../machines/pc88_keyboard.toml")),
         ("pc98", include_str!("../../../machines/pc98_keyboard.toml")),
+        ("pc98vf", include_str!("../../../machines/pc98vf_keyboard.toml")),
         ("x1", include_str!("../../../machines/x1_keyboard.toml")),
         ("x1turbo", include_str!("../../../machines/x1turbo_keyboard.toml")),
         ("x68000", include_str!("../../../machines/x68000_keyboard.toml")),

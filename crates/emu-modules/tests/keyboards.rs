@@ -142,6 +142,25 @@ fn the_x68000_keyboard_is_complete() {
     assert_eq!(pages, real);
 }
 
+/// So has the later PC-98s', vf･1 to vf･5 (52h-56h) too.
+#[test]
+fn the_later_pc98_keyboard_is_complete() {
+    let layout = emu_modules::emu_core::config::KeyboardLayout::parse(std::str::from_utf8(builtin_file("pc98vf_keyboard.toml").unwrap()).unwrap()).unwrap();
+    let keys = table("pc98_keymap.toml")["keys"].as_table().unwrap().clone();
+    let real: Vec<i64> = (0x00..=0x56).chain(0x60..=0x6B).chain(0x70..=0x74).collect();
+    for l in [layout.wide.as_ref().unwrap(), &layout] {
+        let all = l.page.iter().flat_map(|p| p.rows.iter().flatten()).map(|k| k.full()).filter(|k| k.goto.is_empty());
+        let mut v: Vec<i64> = all.map(|k| keys[&k.key].as_integer().unwrap()).collect();
+        v.sort();
+        v.dedup();
+        assert_eq!(v, real);
+    }
+    for (n, code) in (0x52..=0x56).enumerate() {
+        let key = layout.wide.as_ref().unwrap().page[0].rows[0].iter().map(|k| k.full()).find(|k| k.label == format!("vf･{}", n + 1)).unwrap();
+        assert_eq!(keys[&key.key].as_integer(), Some(code));
+    }
+}
+
 /// The narrow window's pages have every key of the whole keyboard, and nothing the
 /// real one lacks but the keys that spare a SHIFT.
 #[test]
@@ -160,7 +179,7 @@ fn the_pages_have_the_keys_of_the_whole_keyboard() {
         assert_eq!(codes(&layout), whole, "{}", f);
         n += 1;
     }
-    assert_eq!(n, 13 - 1);
+    assert_eq!(n, 14 - 1);
 }
 
 /// The definitions from the source tree, the ROMs from the built-in set only.
