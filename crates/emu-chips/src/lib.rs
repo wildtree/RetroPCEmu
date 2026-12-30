@@ -1,6 +1,7 @@
 //! Generic chip library. Nothing in here knows which machine it is part of; every
 //! machine-specific detail comes from the definition file (ports, wiring, parameters).
 
+pub mod ata;
 pub mod ay8910;
 pub mod crtc;
 pub mod d88;

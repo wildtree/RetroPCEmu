@@ -8,6 +8,8 @@
 //!          controller, when connected), hd_mode (when connected: bit n = 1 puts drive n
 //!          in 2HD mode, 0 in 2D/2DD mode; a disk of the other density is not read
 //!          (no address mark), and FORMAT records the density in the image),
+//!          mode_144 (when connected: bit n = 1 turns drive n at the 300rpm of the 1.44MB
+//!          disks; only then are those read, and only they),
 //!          ready (when connected: bit n = 1 is unit n's READY, whatever the
 //!          drive holds: the X68000 feeds one line to all four; the chip polls it
 //!          between commands, a change raises INT, and SENSE INTERRUPT STATUS
@@ -134,6 +136,7 @@ pub struct Upd765 {
     gap3: usize,
     int: bool,
     hd_mode: Option<SigId>,
+    mode_144: Option<SigId>,
     ready_in: Option<SigId>,
     force_ready: Option<SigId>,
     pair: Option<SigId>,
@@ -219,6 +222,7 @@ impl Upd765 {
             bc.input_listen("reset", 0, 1);
         }
         let hd_mode = if bc.has_input("hd_mode") { Some(bc.input("hd_mode", 0)) } else { None };
+        let mode_144 = if bc.has_input("mode_144") { Some(bc.input("mode_144", 0)) } else { None };
         let ready_in = if bc.has_input("ready") { Some(bc.input_listen("ready", 0, 2)) } else { None };
         let force_ready = if bc.has_input("force_ready") { Some(bc.input("force_ready", 0)) } else { None };
         let pair = if bc.has_input("pair") { Some(bc.input("pair", 1)) } else { None };
@@ -259,6 +263,7 @@ impl Upd765 {
             gap3: bc.int("gap3", 32) as usize,
             int: false,
             hd_mode,
+            mode_144,
             ready_in,
             force_ready,
             pair,
@@ -375,10 +380,9 @@ impl Upd765 {
     /// The drive can read the inserted disk: it is a 2HD disk in a 2HD drive, or
     /// a 2D/2DD one in a 2D/2DD drive.
     fn density_ok(&self, us: usize, ctx: &Ctx) -> bool {
-        match (self.drive_hd(us, ctx), self.drives.get(us).and_then(|d| d.disk())) {
-            (Some(hd), Some(d)) => (d.media == 0x20) == hd,
-            _ => true,
-        }
+        let Some(d) = self.drives.get(us).and_then(|d| d.disk()) else { return true };
+        let hd = d.media == 0x20;
+        self.drive_hd(us, ctx).is_none_or(|on| on == hd) && self.mode_144.is_none_or(|s| !hd || (ctx.signal(s) >> us & 1 != 0) == d.is_144())
     }
 
     fn st0_base(&self) -> u8 {

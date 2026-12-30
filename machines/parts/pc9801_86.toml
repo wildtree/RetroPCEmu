@@ -1,0 +1,67 @@
+# NEC PC-9801-86 sound board, or the same function inside a PC-9821A, as a sub-assembly:
+# a YM2608 (OPNA) without ADPCM RAM and a PCM converter with a 32KB FIFO.
+#
+# Ports: 0188h, 018Ah, 018Ch, 018Eh the OPNA (address / status, data, and the extended
+# pair), A460h the sound ID and the OPNA's mask, A466h-A46Ch and A66Eh the PCM (see
+# crates/emu-pc98/src/pcm86.rs). The OPNA's extended pair answers whether A460h bit 0
+# allows it or not. Joystick port as on the PC-9801-26K.
+#
+# Used in the place of parts/pc9801_26k.toml, with the same connections (host_io,
+# host_mem, connected, irq, int_sel); both interrupts come on the one line.
+#
+# ROM (optional, from the machine's ROM folder): SOUND.ROM, the 16KB sound BIOS, at
+# CC000h-CFFFFh; ym2608_adpcm_rom.bin, the chip's 8KB rhythm ROM, or 2608_bd.wav,
+# 2608_sd.wav, 2608_top.wav, 2608_hh.wav, 2608_tom.wav, 2608_rim.wav (without them the
+# rhythm section is silent).
+
+[clock.opna]
+hz = 7987200
+
+[[region]]
+name = "rom"
+size = 0x4000
+file = "SOUND.ROM"
+optional = true
+fill = 0xFF
+
+[[region]]
+name = "rhythm"
+size = 0x2000
+file = "ym2608_adpcm_rom.bin"
+optional = true
+fill = 0xFF
+
+[[map]]
+space = "host_mem"
+range = [0xCC000, 0xCFFFF]
+read = "rom"
+write = "none"
+when = "connected"
+
+[[device]]
+name = "pcm"
+type = "pcm86"
+io = [{ space = "host_io", base = 0xA460, reg = 0, count = 1 }, { space = "host_io", base = 0xA466, reg = 1, count = 4, stride = 2 },
+      { space = "host_io", base = 0xA66E, reg = 5, count = 1 }]
+inputs = { connected = "connected" }
+outputs = { irq = "pcm_irq", opna_on = "opna_on" }
+
+[[device]]
+name = "opna"
+type = "ym2608"
+clock = "opna"
+rhythm = "rhythm"
+rhythm_wav = ["2608_bd.wav", "2608_sd.wav", "2608_top.wav", "2608_hh.wav", "2608_tom.wav", "2608_rim.wav"]
+io = [{ space = "host_io", base = 0x188, reg = 0, count = 4, stride = 2 }]
+inputs = { porta = "~joy & 0x3F | (int_sel == 0 ? 0x00 : int_sel == 1 ? 0x80 : int_sel == 2 ? 0xC0 : 0x40)", connected = "connected && opna_on" }
+outputs = { irq = "opna_irq" }
+
+[[signal]]
+name = "irq"
+expr = "connected && (opna_irq || pcm_irq)"
+
+[[device]]
+name = "joystick"
+type = "joystick"
+pad = 0
+outputs = { state = "joy" }

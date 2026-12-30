@@ -15,8 +15,15 @@
 //!
 //! `intr` is a level (taken while IF = 1), `nmi` is taken on its rising edge.
 //! The debugger sees CS:IP as a 20-bit physical address.
+//!
+//! The 486 (`i486sx`, `i486dx`) is a core of its own: see [`dev486`].
 
+pub mod dev486;
 pub mod dis;
+pub mod dis486;
+pub mod fpu;
+pub mod i486;
+mod i486_sys;
 pub mod x86;
 
 use emu_core::debug::{CpuDebug, Insn, Reg};
@@ -28,6 +35,8 @@ use x86::{Model, X86, X86Bus};
 pub fn register(reg: &mut Registry) {
     reg.add("v30", "NEC V30 (uPD70116) CPU", |bc| Ok(Box::new(X86Device::new(bc, Model::V30)?)));
     reg.add("i8086", "Intel 8086 CPU", |bc| Ok(Box::new(X86Device::new(bc, Model::I8086)?)));
+    reg.add("i486sx", "Intel 486SX CPU (no FPU)", |bc| Ok(Box::new(dev486::I486Device::new(bc, false)?)));
+    reg.add("i486dx", "Intel 486DX CPU (with its FPU)", |bc| Ok(Box::new(dev486::I486Device::new(bc, true)?)));
 }
 
 pub struct X86Device {

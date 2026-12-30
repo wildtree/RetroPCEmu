@@ -459,6 +459,18 @@ pub struct RegionCfg {
     /// Kept by a battery while the machine is off.
     #[serde(default)]
     pub battery: Option<BatteryCfg>,
+    /// Bytes to change once the files are loaded, where the ROM of a sister model has to
+    /// do. Only when all of `old` is there: another ROM stays as it is.
+    #[serde(default)]
+    pub patch: Vec<RegionPatch>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RegionPatch {
+    pub offset: usize,
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
 }
 
 /// `[[region]] battery`: which bytes are kept (by default all of them), and what the

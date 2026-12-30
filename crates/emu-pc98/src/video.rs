@@ -11,10 +11,15 @@
 //! gvram = "gvram"        # 256KB: page p, plane k (B R G I) at p * 20000h + k * 8000h
 //! font = "font"          # FONT.ROM: 8x8 ANK, 8x16 ANK at 800h, 16x16 kanji at 1800h
 //! planes = 4             # 3, or 4 with the 16-colour board (analogue palette)
+//! setup = "setup_ram"    # optional, 8KB: what A9h and the CG window reach while `cg_setup` is 1 (the
+//!                        # settings that later machines keep by the battery)
+//! egc = true             # optional: the EGC of the machines with a 286 or later
+//! pegc = "pegc_vram"     # optional, 512KB: the 256 colours of the PC-9821s
 //! inputs = { board16 = "color16" }  # optional: 0 = the 16-colour board is out
 //!                        # (taken at reset: 3 planes, no analogue palette)
 //! io = [ ... ]           # registers below
 //! outputs = { crtv = "crtv", vsync = "vsync", access = "gaccess", grcg = "grcg" }
+//!                        # with pegc also: pegc, pegc_linear, pegc_bank0, pegc_bank1
 //! ```
 //!
 //! regs: 0 text GDC status / parameter (60h), 1 text GDC data / command (62h),
@@ -39,7 +44,24 @@
 //!       SDR, w: bits 4-0): a row's first line counts PL, the character face is
 //!       counts 0 to CL - 1 and the underline is at BL; the rows from the one
 //!       counting SUR as 0 to SDR are the smooth scroll area, whose lines run SSL
-//!       ahead (into the next row)
+//!       ahead (into the next row), 25-40 the EGC's registers (4A0h-4AFh, w: see
+//!       [`crate::egc`]), 41 the flip-flops' states (9A0h, w: which one, r: bit 0 its
+//!       state, bit 1 the graphic GDC at 5MHz), 42 the monitor's horizontal frequency
+//!       (9A8h: bit 0 = 1 31.5kHz, 0 24.8kHz)
+//!
+//! With `egc`, 6Ah has three more: 04h / 05h the GRCG or the EGC, taken while 07h (06h:
+//! no) allows it. The EGC then has the CPU's accesses while the GRCG's bit 7 is set, and
+//! the graphic GDC draws through either of them (the GRCG of the older machines is not
+//! in its way).
+//!
+//! With `pegc` (see [`crate::pegc`]), 6Ah has 20h / 21h (16 or 256 colours: `pegc` is then 1,
+//! or 2 with the planes) and 68h / 69h (two pages of 256KB, chosen by A4h, or one of 512KB),
+//! again while 07h allows it. The palette ports are its 8 bit wide ones meanwhile: A8h the
+//! colour, AAh green, ACh red, AEh blue. A word of the graphic GDC's addresses is 16 dots, as
+//! ever. Its memory: map the region at A8000h (at `pegc_bank0` * 8000h) and B0000h
+//! (`pegc_bank1`) while `pegc` is 1, all of it at F00000h while `pegc_linear` is 1, this
+//! device's 40000h at A8000h while `pegc` is 2, and its 60000h at E0000h while `pegc` is not 0.
+//!
 //! mem:  the last 256 bytes of the text VRAM (3F00h-3FFFh; map their writes here), so
 //!       that the memory switches (3FE2h + 4n, n = 0-7: kept by the battery) change
 //!       only while flip-flop 6 allows it; the CG window (A4000h-A4FFFh, with KAC dot access: the selected
@@ -75,10 +97,12 @@
 //! The text GDC makes the sync signals. When its SYNC parameters ask for more than
 //! 400 lines (30BIOS and the like: 30 rows of text, 480 lines) the picture is that
 //! high, and the frame as long as the parameters say (106 words are a line of the
-//! 24.8kHz monitor). The graphic GDC follows the text GDC's vertical sync: its
+//! 24.8kHz monitor). At 31.5kHz the parameters say it all. The graphic GDC follows the text GDC's vertical sync: its
 //! picture starts where its own VS + VBP end, and is as high as its own AL.
 
+use crate::egc::{Egc, Lane};
 use crate::gdc::{Gdc, GdcVram};
+use crate::pegc::{first_palette, Pegc, DOTS};
 use emu_core::host::{Layer, OPAQUE};
 use emu_core::memory::RegionId;
 use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC};
@@ -92,6 +116,9 @@ const USER_ROWS: usize = 2;
 /// horizontal blanking (80 displayed, 8 + 10 + 8 around them).
 const STD_LINES: u32 = 400;
 const STD_LINE_WORDS: Time = 106;
+
+/// Dots a second at 31.5kHz.
+const DOT_HZ_31K: Time = 25_175_000;
 
 /// The line counter at reset: 16-line character faces, no smooth scroll.
 const LC_RESET: [u8; 6] = [0x00, 0x0F, 0x10, 0x00, 0x00, 0x00];
@@ -115,6 +142,21 @@ pub struct Pc98Video {
     mode1: u8,
     /// mode flip-flops 2 (bit 0 = 16 colours, bits 1-2 the graphic GDC's clock)
     mode2: u8,
+    /// the EGC, on machines that have it
+    egc: Option<Box<Egc>>,
+    /// the 256 colours, on machines that have them: registers, VRAM, palette (g, r, b)
+    pegc: Option<Box<Pegc>>,
+    pegc_vram: RegionId,
+    pal256: [[u8; 3]; 256],
+    pal256_index: u8,
+    pegc_out: [SigId; 4],
+    /// 9A8h
+    hfreq: u8,
+    /// the settings' memory behind the CG port, and the signal that shows it
+    setup: Option<RegionId>,
+    cg_setup: SigId,
+    /// flip-flop that 9A0h reads
+    ff_sel: u8,
     disp_page: u8,
     access_page: u8,
     /// GRCG mode (7Ch), tiles (B R G I) and the next tile written
@@ -148,6 +190,14 @@ struct GVram<'a> {
     mem: &'a mut [u8],
     page: usize,
     planes: u32,
+    charger: Charger<'a>,
+}
+
+/// What is between the graphic GDC and its VRAM.
+enum Charger<'a> {
+    None,
+    Grcg { mode: u8, tile: [u8; 4] },
+    Egc(&'a mut Egc),
 }
 
 impl GVram<'_> {
@@ -159,6 +209,20 @@ impl GVram<'_> {
 
 impl GdcVram for GVram<'_> {
     fn read_word(&mut self, addr: u32) -> u16 {
+        match self.charger {
+            Charger::None => {}
+            // the dots drawn alone reach the RMW cycle and the EGC, not the picture's
+            Charger::Egc(_) => return 0,
+            Charger::Grcg { mode, tile } => {
+                return if mode & 0x40 != 0 {
+                    0
+                } else {
+                    let o = self.page * 0x20000 + (addr as usize & 0x3FFF) * 2;
+                    let v = [0, 1].map(|i| grcg_compare(self.mem, o + i, mode, tile, self.planes as usize).reverse_bits());
+                    u16::from_le_bytes(v)
+                };
+            }
+        }
         let plane = Self::plane(addr);
         if plane >= self.planes {
             return 0xFFFF;
@@ -167,6 +231,21 @@ impl GdcVram for GVram<'_> {
         u16::from_le_bytes([self.mem[o].reverse_bits(), self.mem[o + 1].reverse_bits()])
     }
     fn write_word(&mut self, addr: u32, v: u16) {
+        let at = self.page * 0x20000 + (addr as usize & 0x3FFF) * 2;
+        match &mut self.charger {
+            Charger::None => {}
+            Charger::Egc(e) => {
+                let old = plane_words(self.mem, at, self.planes);
+                put_plane_words(self.mem, at, self.planes, e.write(old, v.reverse_bits(), Lane::Word));
+                return;
+            }
+            Charger::Grcg { mode, tile } => {
+                let [a, b] = v.to_le_bytes();
+                grcg_put(self.mem, at, a.reverse_bits(), *mode, *tile, self.planes as usize);
+                grcg_put(self.mem, at + 1, b.reverse_bits(), *mode, *tile, self.planes as usize);
+                return;
+            }
+        }
         let plane = Self::plane(addr);
         if plane >= self.planes {
             return;
@@ -177,12 +256,48 @@ impl GdcVram for GVram<'_> {
     }
 }
 
+/// The planes' words at an even offset, their leftmost dot in bit 15.
+fn plane_words(mem: &[u8], o: usize, planes: u32) -> [u16; 4] {
+    std::array::from_fn(|k| if (k as u32) < planes { u16::from_be_bytes([mem[o + k * 0x8000], mem[o + k * 0x8000 + 1]]) } else { 0 })
+}
+
+fn put_plane_words(mem: &mut [u8], o: usize, planes: u32, v: [u16; 4]) {
+    for (k, v) in v.iter().enumerate().take(planes as usize) {
+        mem[o + k * 0x8000..][..2].copy_from_slice(&v.to_be_bytes());
+    }
+}
+
+/// The GRCG's reads (TCR): 1 where the planes in use match the tiles.
+fn grcg_compare(mem: &[u8], o: usize, mode: u8, tile: [u8; 4], planes: usize) -> u8 {
+    (0..planes).filter(|k| mode & (1 << k) == 0).fold(0xFF, |v, k| v & !(mem[o + k * 0x8000] ^ tile[k]))
+}
+
+/// The GRCG's writes (TDW, RMW).
+fn grcg_put(mem: &mut [u8], o: usize, v: u8, mode: u8, tile: [u8; 4], planes: usize) {
+    for k in (0..planes).filter(|k| mode & (1 << k) == 0) {
+        let b = &mut mem[o + k * 0x8000];
+        *b = if mode & 0x40 != 0 { (*b & !v) | (tile[k] & v) } else { tile[k] };
+    }
+}
+
 /// The text GDC's words: codes, then attributes from word 1000h.
 /// Mode flip-flop 1's bit that lets the memory switches be written (68h: 0Dh / 0Ch).
 const MSW_WRITE: u8 = 0x40;
 
 /// Mode flip-flops 2 (6Ah: 83h, 85h) that run the graphic GDC at 5MHz.
 const CLOCK5: u8 = 0x06;
+
+/// Mode flip-flops 2: the EGC in the GRCG's place (05h), and the leave to change it (07h).
+const EGC_MODE: u8 = 0x08;
+const FF_UNLOCK: u8 = 0x10;
+
+/// Mode flip-flops 2: 256 colours (21h), one page of 512KB (69h).
+const PEGC_MODE: u8 = 0x20;
+const ONE_PAGE: u8 = 0x40;
+
+/// Where the PEGC's planes and its registers are in this device's memory.
+const MEM_PLANES: u32 = 0x40000;
+const MEM_REGS: u32 = 0x60000;
 
 /// Offsets in the text VRAM of the eight memory switches.
 fn is_msw(o: usize) -> bool {
@@ -227,6 +342,18 @@ impl Pc98Video {
         if tsize < 0x4000 || gsize < 0x40000 {
             return Err(format!("pc98_video '{}': tvram needs 16KB and gvram 256KB", bc.name));
         }
+        if bc.str("setup").is_some() {
+            let r = bc.region("setup")?;
+            if bc.w.mem.regions[r as usize].size < 0x2000 {
+                return Err(format!("pc98_video '{}': setup needs 8KB", bc.name));
+            }
+        }
+        let pegc_vram = bc.region_opt("pegc")?;
+        if let Some(r) = pegc_vram {
+            if (bc.w.mem.regions[r as usize].size as usize) < DOTS {
+                return Err(format!("pc98_video '{}': pegc needs 512KB", bc.name));
+            }
+        }
         let mut v = Pc98Video {
             id: bc.id,
             tvram,
@@ -243,6 +370,16 @@ impl Pc98Video {
             graph: Gdc::default(),
             mode1: 0,
             mode2: 0,
+            egc: bc.bool("egc", false).then(Default::default),
+            pegc: pegc_vram.map(|_| Default::default()),
+            pegc_vram: pegc_vram.unwrap_or(gvram),
+            pal256: [[0; 3]; 256],
+            pal256_index: 0,
+            pegc_out: if pegc_vram.is_some() { ["pegc", "pegc_linear", "pegc_bank0", "pegc_bank1"].map(|n| bc.output(n)) } else { [0; 4] },
+            hfreq: 0,
+            setup: if bc.str("setup").is_some() { Some(bc.region("setup")?) } else { None },
+            cg_setup: bc.input("cg_setup", 0),
+            ff_sel: 0,
             disp_page: 0,
             access_page: 0,
             grcg_mode: 0,
@@ -268,6 +405,9 @@ impl Pc98Video {
     }
 
     fn reset_palette(&mut self) {
+        if self.pegc.is_some() {
+            self.pal256 = first_palette();
+        }
         self.dpal = [0x37, 0x15, 0x26, 0x04];
         for i in 0..16 {
             let on = |b: usize| -> u8 {
@@ -336,7 +476,12 @@ impl Pc98Video {
 
     /// The time of a line, and the lines not displayed.
     fn timing(&self) -> (Time, u32) {
-        if self.tall() {
+        if self.hfreq & 1 != 0 && self.text.active_lines() > 0 && self.text.lines_before() > 0 {
+            let line = SEC * self.text.line_words() as Time * 8 / DOT_HZ_31K;
+            // (fewer lines than the picture has: the rest is blank)
+            let total = self.text.active_lines() + self.text.lines_before() + self.text.lines_after();
+            (line, total.saturating_sub(self.height()).max(1))
+        } else if self.tall() {
             let words = self.text.line_words() as Time;
             (self.line_time * words / STD_LINE_WORDS, self.text.lines_before() + self.text.lines_after())
         } else {
@@ -363,13 +508,15 @@ impl Pc98Video {
         }
         let c1 = (code & 0x7F) as usize;
         let c2 = ((code >> 8) & 0x7F) as usize;
-        if !(0x21..=0x7E).contains(&c2) {
+        // (all 96 of a row are there: the start-up test of the later machines tries 7620h too)
+        let user = (0x56..0x56 + USER_ROWS).contains(&c1) && c2 >= 0x20;
+        if !user && !(0x21..=0x7E).contains(&c2) {
             return 0;
         }
         // rows 29h-2Bh are half-width
         let right = right && !(0x09..=0x0B).contains(&c1);
         let half = if right { 16 } else { 0 };
-        if (0x56..0x56 + USER_ROWS).contains(&c1) {
+        if user {
             return self.user[((c1 - 0x56) * 96 + (c2 - 0x20)) * 32 + half + line];
         }
         if c1 == 0 {
@@ -395,6 +542,14 @@ impl Pc98Video {
             let o = ((c1 - 0x56) * 96 + (c2 - 0x20)) * 32 + if right { 16 } else { 0 } + (line & 15);
             self.user[o] = v;
         }
+    }
+
+    /// Where the CG port (or window) reaches in the settings' memory, while it is shown: rows
+    /// 76h-77h, all 128 second bytes, two halves of 16 lines.
+    fn setup_at(&self, line: usize, ctx: &Ctx) -> Option<(RegionId, usize)> {
+        let r = self.setup.filter(|_| ctx.signal(self.cg_setup) != 0)?;
+        let o = (self.cg_hi as usize & 1) << 12 | (self.cg_lo as usize & 0x7F) << 5 | (self.cg_line as usize & 0x20) >> 1 | (line & 15);
+        Some((r, o))
     }
 
     /// The CG window's byte at `offset`: the half it reaches (true = right), or
@@ -430,33 +585,101 @@ impl Pc98Video {
             let plane = (o as usize >> 15) & 3;
             return if (plane as u32) < self.planes { mem[base + plane * 0x8000] } else { 0xFF };
         }
-        let mut v = 0xFF;
-        for k in 0..self.planes as usize {
-            if self.grcg_mode & (1 << k) == 0 {
-                v &= !(mem[base + k * 0x8000] ^ self.grcg_tile[k]);
-            }
-        }
-        v
+        grcg_compare(mem, base, self.grcg_mode, self.grcg_tile, self.planes as usize)
     }
 
     fn grcg_write(&mut self, o: u32, v: u8, ctx: &mut Ctx) {
         let (mode, tile, planes) = (self.grcg_mode, self.grcg_tile, self.planes as usize);
         let mem = ctx.mem().region_mut(self.gvram);
         let base = self.access_page as usize * 0x20000 + (o as usize & 0x7FFF);
-        for k in 0..planes {
-            if mode & (1 << k) == 0 {
-                let b = &mut mem[base + k * 0x8000];
-                *b = if mode & 0x40 != 0 { (*b & !v) | (tile[k] & v) } else { tile[k] };
-            }
+        grcg_put(mem, base, v, mode, tile, planes);
+    }
+
+    /// The EGC has the accesses to the graphic VRAM (and takes its registers).
+    fn egc_on(&self) -> bool {
+        self.mode2 & EGC_MODE != 0 && self.grcg_mode & 0x80 != 0
+    }
+
+    fn egc_read(&mut self, o: u32, lane: Lane, ctx: &Ctx) -> u16 {
+        let base = self.access_page as usize * 0x20000 + (o as usize & 0x7FFE);
+        let v = plane_words(ctx.w.mem.region(self.gvram), base, self.planes);
+        self.egc.as_mut().map_or(0xFFFF, |e| e.read(v, lane))
+    }
+
+    fn egc_write(&mut self, o: u32, data: u16, lane: Lane, ctx: &mut Ctx) {
+        let base = self.access_page as usize * 0x20000 + (o as usize & 0x7FFE);
+        let mem = ctx.mem().region_mut(self.gvram);
+        if let Some(e) = &mut self.egc {
+            let v = e.write(plane_words(mem, base, self.planes), data, lane);
+            put_plane_words(mem, base, self.planes, v);
         }
+    }
+
+    /// The 256 colours are on.
+    fn pegc_on(&self) -> bool {
+        self.mode2 & PEGC_MODE != 0
+    }
+
+    fn set_pegc(&self, ctx: &mut Ctx) {
+        let Some(p) = &self.pegc else { return };
+        let on = self.pegc_on();
+        let [b0, b1] = p.banks();
+        let v = [if !on { 0 } else { 1 + p.planar() as u32 }, (on && p.linear()) as u32, b0 as u32, b1 as u32];
+        for (s, v) in self.pegc_out.iter().zip(v) {
+            ctx.set_signal(*s, v);
+        }
+    }
+
+    fn pegc_reg(&self, offset: u32) -> u8 {
+        self.pegc.as_ref().map_or(0xFF, |p| p.read_reg(offset - MEM_REGS))
+    }
+
+    fn pegc_read(&mut self, offset: u32, dots: usize, ctx: &Ctx) -> u32 {
+        let mem = ctx.w.mem.region(self.pegc_vram);
+        self.pegc.as_mut().map_or(!0, |p| p.read(mem, offset - MEM_PLANES, dots))
+    }
+
+    fn pegc_write(&mut self, offset: u32, dots: usize, v: u32, ctx: &mut Ctx) {
+        let mem = ctx.mem().region_mut(self.pegc_vram);
+        if let Some(p) = &mut self.pegc {
+            p.write(mem, offset - MEM_PLANES, dots, v);
+        }
+    }
+
+    /// The graphic GDC, and what it draws on.
+    fn graph_vram<'a>(&'a mut self, ctx: &'a mut Ctx) -> (&'a mut Gdc, GVram<'a>) {
+        let egc_on = self.egc_on();
+        let charger = match &mut self.egc {
+            Some(e) if egc_on => Charger::Egc(e),
+            Some(_) if self.grcg_mode & 0x80 != 0 => Charger::Grcg { mode: self.grcg_mode, tile: self.grcg_tile },
+            _ => Charger::None,
+        };
+        let mem = ctx.mem().region_mut(self.gvram);
+        (&mut self.graph, GVram { mem, page: self.access_page as usize, planes: self.planes, charger })
+    }
+
+    /// What 9A0h reads: the flip-flop chosen.
+    fn flip_flop(&self) -> u8 {
+        let on = match self.ff_sel {
+            0x00 => return 0xFF,
+            0x01 => self.mode1 & 0x02 != 0,
+            0x02 => self.mode1 & 0x10 != 0,
+            0x03 => self.mode1 & 0x80 != 0,
+            0x04 => self.mode2 & 1 != 0,
+            0x07 => self.mode2 & EGC_MODE != 0,
+            0x08 => self.mode2 & FF_UNLOCK != 0,
+            0x09 => self.mode2 & 0x02 != 0,
+            0x0A => self.pegc_on(),
+            0x0D => self.mode2 & ONE_PAGE != 0,
+            _ => false,
+        };
+        0xFC | (self.clock5() as u8) << 1 | on as u8
     }
 
     fn gdc_command(&mut self, graphic: bool, v: u8, ctx: &mut Ctx) {
         if graphic {
-            let page = self.access_page as usize;
-            let planes = self.planes;
-            let mem = ctx.mem().region_mut(self.gvram);
-            self.graph.command(v, &mut GVram { mem, page, planes });
+            let (graph, mut vram) = self.graph_vram(ctx);
+            graph.command(v, &mut vram);
         } else {
             let locked = self.mode1 & MSW_WRITE == 0;
             let mem = ctx.mem().region_mut(self.tvram);
@@ -466,10 +689,8 @@ impl Pc98Video {
 
     fn gdc_param(&mut self, graphic: bool, v: u8, ctx: &mut Ctx) {
         if graphic {
-            let page = self.access_page as usize;
-            let planes = self.planes;
-            let mem = ctx.mem().region_mut(self.gvram);
-            self.graph.param(v, &mut GVram { mem, page, planes });
+            let (graph, mut vram) = self.graph_vram(ctx);
+            graph.param(v, &mut vram);
         } else {
             let locked = self.mode1 & MSW_WRITE == 0;
             let mem = ctx.mem().region_mut(self.tvram);
@@ -482,6 +703,13 @@ impl Pc98Video {
     fn render_graphics(&self, gv: &[u8], out: &mut Layer) {
         let g = &self.graph;
         let colors = self.graphic_colors();
+        let wide = self.pegc_on();
+        let colors256 = if wide { self.pal256.map(|[g, r, b]| OPAQUE | u32::from_be_bytes([0, r, g, b])) } else { [0; 256] };
+        // (words of a page, and where it begins)
+        let (words, base) = match self.mode2 & ONE_PAGE != 0 {
+            true => (0x8000, 0),
+            false => (0x4000, self.disp_page as usize * (DOTS / 2)),
+        };
         let page = self.disp_page as usize * 0x20000;
         let pitch = if g.pitch == 0 { 40 } else { g.display_pitch() };
         let rep = (g.zoom as u32 + 1) * if g.row_lines() == 2 { 2 } else { 1 };
@@ -514,7 +742,14 @@ impl Pc98Video {
             if !(0..out.height as i32).contains(&at) {
                 // above or below the picture
             } else if line200 && y & 1 != 0 {
-                out.pixels[at as usize * 640..][..640].fill(OPAQUE | colors[0]);
+                out.pixels[at as usize * 640..][..640].fill(if wide { colors256[0] } else { OPAQUE | colors[0] });
+            } else if wide {
+                for (xw, row) in out.pixels[at as usize * 640..][..640].chunks_exact_mut(16).enumerate() {
+                    let o = base + ((addr as usize + xw) & (words - 1)) * 16;
+                    for (p, &v) in row.iter_mut().zip(&gv[o..o + 16]) {
+                        *p = colors256[v as usize];
+                    }
+                }
             } else {
                 let row = &mut out.pixels[at as usize * 640..][..640];
                 for xw in 0..40usize {
@@ -678,6 +913,16 @@ impl Device for Pc98Video {
         self.graph.reset();
         self.mode1 = 0;
         self.mode2 = 0;
+        if let Some(e) = &mut self.egc {
+            **e = Egc::default();
+        }
+        if let Some(p) = &mut self.pegc {
+            **p = Pegc::default();
+        }
+        self.pal256_index = 0;
+        self.hfreq = 0;
+        self.set_pegc(ctx);
+        self.ff_sel = 0;
         self.lc = LC_RESET;
         self.disp_page = 0;
         self.set_access(0, ctx);
@@ -694,7 +939,7 @@ impl Device for Pc98Video {
     }
 
     fn io_regs(&self) -> u32 {
-        25
+        43
     }
 
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
@@ -706,7 +951,9 @@ impl Device for Pc98Video {
             7 => self.disp_page,
             8 => self.access_page,
             9 => {
-                if self.analog() {
+                if self.pegc_on() {
+                    self.pal256_index
+                } else if self.analog() {
                     self.apal_index
                 } else {
                     self.dpal[0]
@@ -714,9 +961,18 @@ impl Device for Pc98Video {
             }
             10..=12 => {
                 let k = (reg - 10) as usize;
-                if self.analog() { self.apal[self.apal_index as usize & 15][k] } else { self.dpal[k + 1] }
+                if self.pegc_on() {
+                    self.pal256[self.pal256_index as usize][k]
+                } else if self.analog() {
+                    self.apal[self.apal_index as usize & 15][k]
+                } else {
+                    self.dpal[k + 1]
+                }
             }
             16 => {
+                if let Some((r, o)) = self.setup_at(self.cg_line as usize, ctx) {
+                    return ctx.w.mem.region(r)[o];
+                }
                 let font = ctx.w.mem.region(self.font);
                 // a half-width character (rows 29h-2Bh) has nothing in the right half: Dragon
                 // Slayer: The Legend of Heroes puts the two together for its figures
@@ -727,6 +983,8 @@ impl Device for Pc98Video {
                     self.cg_byte(font, self.cg_line as usize & 15, right)
                 }
             }
+            41 => self.flip_flop(),
+            42 => self.hfreq,
             _ => 0xFF,
         }
     }
@@ -747,20 +1005,27 @@ impl Device for Pc98Video {
                 }
             }
             6 => {
-                // only the 16-colour flip-flop and the graphic GDC's clock are wired
+                // the 16-colour flip-flop, the graphic GDC's clock and the EGC are wired
                 let bit = match v >> 1 {
                     0x41 => 0x02,
                     0x42 => 0x04,
+                    2 if self.egc.is_some() && self.mode2 & FF_UNLOCK != 0 => EGC_MODE,
+                    3 if self.egc.is_some() => FF_UNLOCK,
+                    0x10 if self.pegc.is_some() && self.mode2 & FF_UNLOCK != 0 => PEGC_MODE,
+                    0x34 if self.pegc.is_some() && self.mode2 & FF_UNLOCK != 0 => ONE_PAGE,
                     n if n & 0x3F == 0 && self.planes == 4 => 0x01,
                     _ => 0,
                 };
                 self.mode2 = if v & 1 != 0 { self.mode2 | bit } else { self.mode2 & !bit };
                 self.graph.fast = self.clock5();
+                self.set_pegc(ctx);
             }
             7 => self.disp_page = v & 1,
             8 => self.set_access(v, ctx),
             9 => {
-                if self.analog() {
+                if self.pegc_on() {
+                    self.pal256_index = v;
+                } else if self.analog() {
                     self.apal_index = v & 15;
                 } else {
                     self.dpal[0] = v;
@@ -768,7 +1033,9 @@ impl Device for Pc98Video {
             }
             10..=12 => {
                 let k = (reg - 10) as usize;
-                if self.analog() {
+                if self.pegc_on() {
+                    self.pal256[self.pal256_index as usize][k] = v;
+                } else if self.analog() {
                     self.apal[self.apal_index as usize & 15][k] = v & 15;
                 } else {
                     self.dpal[k + 1] = v;
@@ -778,6 +1045,10 @@ impl Device for Pc98Video {
             14 => self.cg_hi = v,
             15 => self.cg_line = v,
             16 => {
+                if let Some((r, o)) = self.setup_at(self.cg_line as usize, ctx) {
+                    ctx.mem().region_mut(r)[o] = v;
+                    return;
+                }
                 let (line, right) = (self.cg_line as usize & 15, self.cg_line & 0x20 == 0);
                 self.cg_write(line, right, v);
             }
@@ -787,24 +1058,55 @@ impl Device for Pc98Video {
                 self.grcg_next = (self.grcg_next + 1) & 3;
             }
             19..=24 => self.lc[reg as usize - 19] = v & 0x1F,
+            25..=40 if self.egc_on() => {
+                if let Some(e) = &mut self.egc {
+                    e.write_reg(reg as usize - 25, v);
+                }
+            }
+            41 => self.ff_sel = v,
+            42 if self.pegc.is_some() => self.hfreq = v & 3,
             _ => {}
         }
     }
 
     fn mem_read(&mut self, offset: u32, ctx: &mut Ctx) -> u8 {
+        if offset >= MEM_REGS {
+            return self.pegc_reg(offset);
+        } else if offset >= MEM_PLANES {
+            return self.pegc_read(offset, 8, ctx) as u8;
+        }
         if offset >= 0x10000 {
+            if self.egc_on() {
+                return if offset & 1 == 0 { (self.egc_read(offset, Lane::Even, ctx) >> 8) as u8 } else { self.egc_read(offset, Lane::Odd, ctx) as u8 };
+            }
             return self.grcg_read(offset - 0x10000, ctx);
+        }
+        let Some(right) = self.window_half(offset) else { return 0xFF };
+        // (the ITF does this without KAC dot access)
+        if let Some((r, o)) = self.setup_at(offset as usize >> 1, ctx) {
+            return ctx.w.mem.region(r)[o];
         }
         if self.mode1 & 0x20 == 0 {
             return 0xFF;
         }
-        let Some(right) = self.window_half(offset) else { return 0xFF };
         let font = ctx.w.mem.region(self.font);
         self.cg_byte(font, (offset as usize >> 1) & 15, right)
     }
 
     fn mem_write(&mut self, offset: u32, v: u8, ctx: &mut Ctx) {
+        if offset >= MEM_REGS {
+            if let Some(p) = &mut self.pegc {
+                p.write_reg(offset - MEM_REGS, v);
+            }
+            return self.set_pegc(ctx);
+        } else if offset >= MEM_PLANES {
+            return self.pegc_write(offset, 8, v as u32, ctx);
+        }
         if offset >= 0x10000 {
+            if self.egc_on() {
+                let lane = if offset & 1 == 0 { Lane::Even } else { Lane::Odd };
+                return self.egc_write(offset, v as u16 * 0x0101, lane, ctx);
+            }
             return self.grcg_write(offset - 0x10000, v, ctx);
         }
         if offset & 0xFF00 == 0x3F00 {
@@ -813,11 +1115,50 @@ impl Device for Pc98Video {
             }
             return;
         }
-        if self.mode1 & 0x20 != 0 {
-            if let Some(right) = self.window_half(offset) {
-                self.cg_write((offset as usize >> 1) & 15, right, v);
-            }
+        let Some(right) = self.window_half(offset) else { return };
+        if let Some((r, o)) = self.setup_at(offset as usize >> 1, ctx) {
+            ctx.mem().region_mut(r)[o] = v;
+        } else if self.mode1 & 0x20 != 0 {
+            self.cg_write((offset as usize >> 1) & 15, right, v);
         }
+    }
+
+    fn mem_read16(&mut self, offset: u32, ctx: &mut Ctx) -> u16 {
+        if (MEM_PLANES..MEM_REGS).contains(&offset) {
+            return self.pegc_read(offset, 16, ctx) as u16;
+        }
+        if (0x10000..MEM_PLANES).contains(&offset) && self.egc_on() {
+            return self.egc_read(offset, Lane::Word, ctx).swap_bytes();
+        }
+        let lo = self.mem_read(offset, ctx);
+        u16::from_le_bytes([lo, self.mem_read(offset + 1, ctx)])
+    }
+
+    fn mem_read32(&mut self, offset: u32, ctx: &mut Ctx) -> u32 {
+        if (MEM_PLANES..MEM_REGS).contains(&offset) {
+            return self.pegc_read(offset, 32, ctx);
+        }
+        let lo = self.mem_read16(offset, ctx) as u32;
+        lo | (self.mem_read16(offset + 2, ctx) as u32) << 16
+    }
+
+    fn mem_write32(&mut self, offset: u32, v: u32, ctx: &mut Ctx) {
+        if (MEM_PLANES..MEM_REGS).contains(&offset) {
+            return self.pegc_write(offset, 32, v, ctx);
+        }
+        self.mem_write16(offset, v as u16, ctx);
+        self.mem_write16(offset + 2, (v >> 16) as u16, ctx);
+    }
+
+    fn mem_write16(&mut self, offset: u32, v: u16, ctx: &mut Ctx) {
+        if (MEM_PLANES..MEM_REGS).contains(&offset) {
+            return self.pegc_write(offset, 16, v as u32, ctx);
+        }
+        if (0x10000..MEM_PLANES).contains(&offset) && self.egc_on() {
+            return self.egc_write(offset, v.swap_bytes(), Lane::Word, ctx);
+        }
+        self.mem_write(offset, v as u8, ctx);
+        self.mem_write(offset + 1, (v >> 8) as u8, ctx);
     }
 
     fn on_event(&mut self, tag: u32, ctx: &mut Ctx) {
@@ -848,7 +1189,7 @@ impl Device for Pc98Video {
         out.clear(OPAQUE);
         let mem = &ctx.w.mem;
         if self.graph.display {
-            self.render_graphics(mem.region(self.gvram), out);
+            self.render_graphics(mem.region(if self.pegc_on() { self.pegc_vram } else { self.gvram }), out);
         }
         if self.text.display && self.mode1 & 0x80 != 0 {
             self.render_text(mem.region(self.tvram), mem.region(self.font), out);
@@ -887,7 +1228,8 @@ impl Device for Pc98Video {
             self.mode2,
             self.disp_page,
             self.access_page
-        )
+        ) + &self.egc.as_ref().map(|e| format!(" | {}", e.describe())).unwrap_or_default()
+            + &self.pegc.as_ref().map(|p| format!(" | 9A8h={:02X} {}", self.hfreq, p.describe())).unwrap_or_default()
     }
 
     fn state(&mut self, s: &mut StateIo) {
@@ -913,5 +1255,15 @@ impl Device for Pc98Video {
         s.f(&mut self.vblank);
         s.f(&mut self.frame_start);
         s.f(&mut self.frame);
+        if let Some(e) = &mut self.egc {
+            e.state(s);
+            s.f(&mut self.ff_sel);
+        }
+        if let Some(p) = &mut self.pegc {
+            p.state(s);
+            s.f(&mut self.pal256);
+            s.f(&mut self.pal256_index);
+            s.f(&mut self.hfreq);
+        }
     }
 }

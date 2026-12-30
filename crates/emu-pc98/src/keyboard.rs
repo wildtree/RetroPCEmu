@@ -7,7 +7,9 @@
 //! baud); RxRDY raises `int` (IR1) until the data register is read.
 //!
 //! regs:    0 data (r), 1 status (r: bit 1 RxRDY, bits 0 / 2 TxRDY / TxEMPTY
-//!          always 1) / mode and command (w, accepted and ignored)
+//!          always 1) / mode and command (w; only the command's bits 6, the 8251's
+//!          reset, and 3 count: the end of bit 3 = 1 resets the keyboard, which then
+//!          tells of the keys that are down, so the start-up ROM finds a HELP held)
 //! outputs: int
 //! params:  keymap (optional file: `[keys]` host key name = key code, replacing
 //!          the built-in JIS layout below, and `[chars]` for character input),
@@ -110,6 +112,9 @@ pub struct Pc98Keyboard {
     repeat: Option<u8>,
     /// the keys down as the computer has been told, SHIFT too
     held: Vec<u8>,
+    /// the 8251: the next write is the mode, the last command
+    mode_next: bool,
+    command: u8,
     byte_time: Time,
     repeat_first: Time,
     repeat_next: Time,
@@ -139,6 +144,8 @@ impl Pc98Keyboard {
             kana: false,
             repeat: None,
             held: vec![],
+            mode_next: true,
+            command: 0,
             byte_time: (bc.float("byte_us", 570.0) * US as f64) as Time,
             repeat_first: (bc.float("repeat_ms", 500.0) * MS as f64) as Time,
             repeat_next: (bc.float("repeat_every_ms", 40.0) * MS as f64) as Time,
@@ -152,6 +159,26 @@ impl Pc98Keyboard {
         }
         if !self.rxrdy && !ctx.is_scheduled(self.id, EV_BYTE) {
             ctx.schedule_in(self.id, EV_BYTE, self.byte_time);
+        }
+    }
+
+    /// The keyboard starts anew, and tells of the keys that are down.
+    fn restart(&mut self, ctx: &mut Ctx) {
+        self.queue.clear();
+        self.rxrdy = false;
+        self.repeat = None;
+        ctx.cancel(self.id, EV_BYTE);
+        ctx.cancel(self.id, EV_REPEAT);
+        ctx.set_signal(self.int_out, 0);
+        // the locks are mechanical: a locked key reports itself again
+        if self.caps {
+            self.send(CAPS, ctx);
+        }
+        if self.kana {
+            self.send(KANA, ctx);
+        }
+        for code in std::mem::take(&mut self.held) {
+            self.key(code, true, ctx);
         }
     }
 
@@ -193,23 +220,13 @@ impl Pc98Keyboard {
 
 impl Device for Pc98Keyboard {
     fn reset(&mut self, ctx: &mut Ctx) {
-        self.queue.clear();
-        self.rxrdy = false;
-        self.repeat = None;
         self.held.clear();
+        self.mode_next = true;
+        self.command = 0;
         self.host_shift.clear();
         self.char_held.clear();
         self.ahead = None;
-        ctx.cancel(self.id, EV_BYTE);
-        ctx.cancel(self.id, EV_REPEAT);
-        ctx.set_signal(self.int_out, 0);
-        // the locks are mechanical: a locked key reports itself again
-        if self.caps {
-            self.send(CAPS, ctx);
-        }
-        if self.kana {
-            self.send(KANA, ctx);
-        }
+        self.restart(ctx);
     }
 
     fn io_regs(&self) -> u32 {
@@ -228,6 +245,21 @@ impl Device for Pc98Keyboard {
             self.rx
         } else {
             0x85 | (self.rxrdy as u8) << 1
+        }
+    }
+
+    fn io_write(&mut self, reg: u32, v: u8, ctx: &mut Ctx) {
+        if reg != 1 {
+            return;
+        }
+        if std::mem::take(&mut self.mode_next) {
+            return;
+        }
+        let keyboard_reset = self.command & !v & 0x08 != 0;
+        self.command = v;
+        self.mode_next = v & 0x40 != 0;
+        if keyboard_reset {
+            self.restart(ctx);
         }
     }
 
@@ -320,5 +352,7 @@ impl Device for Pc98Keyboard {
         s.f(&mut self.kana);
         s.f(&mut self.repeat);
         s.f(&mut self.held);
+        s.f(&mut self.mode_next);
+        s.f(&mut self.command);
     }
 }

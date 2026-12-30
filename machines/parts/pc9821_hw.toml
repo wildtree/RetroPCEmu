@@ -1,0 +1,132 @@
+# The hardware of the PC-9821A series, on top of the 486 machines' (pc98_486_hw.toml): the
+# 256 colours, the PC-9801-86 sound in the place of the PC-9801-26K, the last megabyte of
+# the 4GB. The including file gives what that one asks for.
+#
+# Ports besides those in there:
+#   6Ah        20h / 21h: 16 / 256 colours; 68h / 69h: two pages or one
+#   A8h-AEh    with 256 colours: colour number, green, red, blue, 8 bits each
+#   9A8h       the monitor's 24.8kHz or 31.5kHz
+#   188h-18Eh, A460h-A46Ch, A66Eh  the sound (parts/pc9801_86.toml)
+# and in the memory, with 256 colours: E0000h-E7FFFh their registers (crates/emu-pc98/src/
+# pegc.rs), A8000h-B7FFFh two pieces of 32KB of their VRAM (or its planes), F00000h-F7FFFFh
+# all of it (E0102h bit 0; not while 43Bh gives the memory's 16th megabyte to the RAM) and
+# FFF00000h-FFF7FFFFh too.
+
+include = ["parts/pc98_486_hw.toml"]
+
+# ======================================================================= memory
+
+# (16MB more at the end: the last megabyte is the last of the CPU's 4GB)
+[[space]]
+name = "main"
+extend = true
+addr_bits = 25
+
+[[device]]
+name = "cpu"
+extend = true
+top_map = 0x1F00000
+
+[[map]]
+space = "main"
+range = [0x1FE8000, 0x1FFFFFF]
+read = "bios"
+write = "none"
+
+[[map]]
+space = "main"
+range = [0x1FE8000, 0x1FFFFFF]
+read = "ram"
+offset = 0xE8000
+when = "p53d[1]"
+
+[[map]]
+space = "main"
+range = [0x1FF8000, 0x1FFFFFF]
+read = "itf"
+when = "itf_bank"
+
+[[map]]
+space = "main"
+range = [0x1FF8000, 0x1FFFFFF]
+read = "itf_banks"
+offset = "p43f[3:2] << 15"
+when = "itf_bank && !p43f[4]"
+
+# ======================================================================= 256 colours
+
+[[region]]
+name = "pegc_vram"
+size = 0x80000
+
+[[device]]
+name = "video"
+extend = true
+pegc = "pegc_vram"
+io = [{ space = "io", base = 0x9A8, reg = 42, count = 1 }]
+outputs = { pegc = "pegc", pegc_linear = "pegc_linear", pegc_bank0 = "pegc_bank0", pegc_bank1 = "pegc_bank1" }
+
+[[map]]
+space = "main"
+range = [0xA8000, 0xAFFFF]
+rw = "pegc_vram"
+offset = "pegc_bank0 << 15"
+when = "pegc == 1"
+
+[[map]]
+space = "main"
+range = [0xB0000, 0xB7FFF]
+rw = "pegc_vram"
+offset = "pegc_bank1 << 15"
+when = "pegc == 1"
+
+[[map]]
+space = "main"
+range = [0xB8000, 0xBFFFF]
+rw = "none"
+when = "pegc == 1"
+
+[[map]]
+space = "main"
+range = [0xA8000, 0xBFFFF]
+rw = "@video"
+offset = 0x40000
+when = "pegc == 2"
+
+[[map]]
+space = "main"
+range = [0xE0000, 0xE7FFF]
+rw = "@video"
+offset = 0x60000
+when = "pegc != 0"
+
+[[map]]
+space = "main"
+range = [0xF00000, 0xF7FFFF]
+rw = "pegc_vram"
+when = "pegc_linear && !p43b[2]"
+
+[[map]]
+space = "main"
+range = [0x1F00000, 0x1F7FFFF]
+rw = "pegc_vram"
+when = "pegc_linear"
+
+# ======================================================================= sound
+
+[[module]]
+prefix = "snd"
+extend = true
+file = "parts/pc9801_86.toml"
+
+[[switch]]
+name = "board26k"
+extend = true
+label = "Sound (PC-9801-86)"
+label_ja = "サウンド機能 (PC-9801-86 相当)"
+
+[[switch]]
+name = "snd_int"
+extend = true
+label = "Sound interrupt"
+label_ja = "サウンド割り込み"

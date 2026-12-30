@@ -36,6 +36,25 @@ pub trait Device {
         0xFF
     }
     fn mem_write(&mut self, _offset: u32, _v: u8, _ctx: &mut Ctx) {}
+    /// The same for a CPU with a 16 bit bus, at an even address (`Ctx::read16`): for
+    /// devices that tell a word from two bytes.
+    fn mem_read16(&mut self, offset: u32, ctx: &mut Ctx) -> u16 {
+        let lo = self.mem_read(offset, ctx);
+        u16::from_le_bytes([lo, self.mem_read(offset + 1, ctx)])
+    }
+    fn mem_write16(&mut self, offset: u32, v: u16, ctx: &mut Ctx) {
+        self.mem_write(offset, v as u8, ctx);
+        self.mem_write(offset + 1, (v >> 8) as u8, ctx);
+    }
+    /// The same with 32 bits, at a multiple of 4 (`Ctx::read32`).
+    fn mem_read32(&mut self, offset: u32, ctx: &mut Ctx) -> u32 {
+        let lo = self.mem_read16(offset, ctx) as u32;
+        lo | (self.mem_read16(offset + 2, ctx) as u32) << 16
+    }
+    fn mem_write32(&mut self, offset: u32, v: u32, ctx: &mut Ctx) {
+        self.mem_write16(offset, v as u16, ctx);
+        self.mem_write16(offset + 2, (v >> 16) as u16, ctx);
+    }
 
     /// A listened input signal changed.
     fn on_signal(&mut self, _input: u32, _value: u32, _ctx: &mut Ctx) {}
@@ -599,6 +618,87 @@ impl<'a> Ctx<'a> {
         }
         if watched {
             self.dbg_access(BpKind::Write, space, a, v);
+        }
+    }
+
+    /// A little-endian word at an even address: one access for a memory-mapped device
+    /// (`Device::mem_read16`), two for everything else.
+    pub fn read16(&mut self, space: SpaceId, addr: u32) -> u16 {
+        let sp = &self.w.spaces[space as usize];
+        let a = addr & sp.addr_mask & !1;
+        let pg = sp.rpages[(a >> sp.page_bits) as usize];
+        if pg.kind != PAGE_DEV || pg.hold != 0 || sp.bus_hold != 0 {
+            return u16::from_le_bytes([self.read(space, a), self.read(space, a + 1)]);
+        }
+        let off = a & ((1 << sp.page_bits) - 1);
+        let (unm, watched) = (sp.unmapped, sp.watched);
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        let devs = self.devs;
+        let v = match devs[pg.dev as usize].try_borrow_mut() {
+            Ok(mut d) => d.mem_read16(pg.base + off, self),
+            Err(_) => u16::from_le_bytes([unm, unm]),
+        };
+        if watched {
+            self.dbg_access(BpKind::Read, space, a, v as u8);
+            self.dbg_access(BpKind::Read, space, a + 1, (v >> 8) as u8);
+        }
+        v
+    }
+
+    pub fn write16(&mut self, space: SpaceId, addr: u32, v: u16) {
+        let sp = &self.w.spaces[space as usize];
+        let a = addr & sp.addr_mask & !1;
+        let pg = sp.wpages[(a >> sp.page_bits) as usize];
+        if pg.kind != PAGE_DEV || pg.hold != 0 || sp.bus_hold != 0 {
+            self.write(space, a, v as u8);
+            self.write(space, a + 1, (v >> 8) as u8);
+            return;
+        }
+        let off = a & ((1 << sp.page_bits) - 1);
+        let watched = sp.watched;
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        let devs = self.devs;
+        if let Ok(mut d) = devs[pg.dev as usize].try_borrow_mut() {
+            d.mem_write16(pg.base + off, v, self);
+        }
+        if watched {
+            self.dbg_access(BpKind::Write, space, a, v as u8);
+            self.dbg_access(BpKind::Write, space, a + 1, (v >> 8) as u8);
+        }
+    }
+
+    /// 32 bits at a multiple of 4.
+    pub fn read32(&mut self, space: SpaceId, addr: u32) -> u32 {
+        let sp = &self.w.spaces[space as usize];
+        let a = addr & sp.addr_mask & !3;
+        let pg = sp.rpages[(a >> sp.page_bits) as usize];
+        if pg.kind != PAGE_DEV || pg.hold != 0 || sp.bus_hold != 0 || sp.watched {
+            return self.read16(space, a) as u32 | (self.read16(space, a + 2) as u32) << 16;
+        }
+        let off = a & ((1 << sp.page_bits) - 1);
+        let unm = sp.unmapped;
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        let devs = self.devs;
+        match devs[pg.dev as usize].try_borrow_mut() {
+            Ok(mut d) => d.mem_read32(pg.base + off, self),
+            Err(_) => u32::from_le_bytes([unm; 4]),
+        }
+    }
+
+    pub fn write32(&mut self, space: SpaceId, addr: u32, v: u32) {
+        let sp = &self.w.spaces[space as usize];
+        let a = addr & sp.addr_mask & !3;
+        let pg = sp.wpages[(a >> sp.page_bits) as usize];
+        if pg.kind != PAGE_DEV || pg.hold != 0 || sp.bus_hold != 0 || sp.watched {
+            self.write16(space, a, v as u16);
+            self.write16(space, a + 2, (v >> 16) as u16);
+            return;
+        }
+        let off = a & ((1 << sp.page_bits) - 1);
+        self.wait += pg.wait as u32 + sp.bus_wait_val;
+        let devs = self.devs;
+        if let Ok(mut d) = devs[pg.dev as usize].try_borrow_mut() {
+            d.mem_write32(pg.base + off, v, self);
         }
     }
 

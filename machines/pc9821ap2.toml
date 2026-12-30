@@ -1,0 +1,105 @@
+# NEC PC-9821Ap2 (98MATE A)
+#
+# i486DX2 at 66MHz, 640KB and 1 to 14MB above the first megabyte (a switch), the 16 colours,
+# GRCG and EGC, 256 of 16.7 million colours (PEGC), 24.8 and 31.5kHz monitor modes with 400
+# and 480 lines, two 2HD / 2DD / 1.44MB drives, the sound of the PC-9801-86, an IDE hard disk
+# and the PC-9801-55 SCSI board. The ports are in parts/pc9821_hw.toml, pc98_486_hw.toml
+# and pc9801vm2.toml.
+#
+# ROM files (in <data dir>/PC-9821Ap2/ROM), as a PC-9821Ap2's dump is split: BIOS.ROM (96KB,
+# E8000h-FFFFFh), ITF.ROM (32KB, F8000h-FFFFFh), FONT.ROM (288768 bytes, as the
+# PC-9801VM2's); optional: SETUP.ROM (24KB, the settings menu: HELP held while the machine
+# starts), IDE.ROM (8KB, D8000h-D9FFFh: without it the machine has no IDE disk),
+# BASIC_CRT_KB.ROM (32KB), SOUND.ROM and SCSI.ROM (as the PC-9801VM2's), the YM2608's
+# rhythm ROM (parts/pc9801_86.toml).
+#
+# Not emulated: the second-level cache (the start-up test says "CACHE ERROR" and goes on), the
+# high resolution mode and its board, the accelerator's slot, the printer, memory past 16MB.
+
+include = ["parts/pc9821_hw.toml"]
+
+[machine]
+name = "PC-9821Ap2"
+description = "NEC PC-9821Ap2: 486DX2 66MHz, 640KB + 7MB, 640x400 / 640x480 graphics (16 / 256 colours), PC-9801-86 sound, 2HD/2DD floppy, IDE hard disk"
+rom_dir = "../ROM/PC-9821Ap2"
+keyboard = "pc98_keyboard.toml"
+
+[clock.cpu]
+hz = 66355200
+
+# (the DX2 with the power management)
+[[device]]
+name = "cpu"
+extend = true
+chip_id = 0x0435
+
+[[device]]
+name = "softdip"
+extend = true
+wait_cycles = 72
+
+[[boot_key]]
+label = "HELP: settings menu"
+label_ja = "HELP: 設定メニュー"
+keys = ["End"]
+hold_ms = 3000
+
+[[switch]]
+name = "scsi_board"
+label = "SCSI hard disk interface (PC-9801-55)"
+label_ja = "SCSI ハードディスクインターフェイス (PC-9801-55)"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
+name = "scsi_int"
+label = "SCSI interrupt"
+label_ja = "SCSI 割り込み"
+default = 1
+reset = true
+choices = [
+  { label = "INT0 (IR3)", label_ja = "INT0 (IR3)", value = 0 },
+  { label = "INT1 (IR5)", label_ja = "INT1 (IR5)", value = 1 },
+  { label = "INT2 (IR6)", label_ja = "INT2 (IR6)", value = 2 },
+  { label = "INT3 (IR9)", label_ja = "INT3 (IR9)", value = 3 },
+]
+
+[[module]]
+file = "parts/pc9801_55.toml"
+prefix = "scsi"
+connect = { host_io = "io", host_mem = "main", host_dack = "dack", connected = "scsi_board", int_sel = "scsi_int", irq = "scsi_irq", drq = "scsi_drq" }
+
+[[region]]
+name = "bios"
+size = 0x18000
+fill = 0xFF
+files = [{ file = "BIOS.ROM", offset = 0 }]
+
+[[region]]
+name = "itf"
+size = 0x8000
+file = "ITF.ROM"
+
+[[region]]
+name = "ide_bios"
+size = 0x2000
+fill = 0xFF
+file = "IDE.ROM"
+optional = true
+
+[[region]]
+name = "itf_banks"
+size = 0x20000
+fill = 0xFF
+files = [{ file = "SETUP.ROM", offset = 0x1A000 }, { file = "BASIC_CRT_KB.ROM", offset = 0 }]
+optional = true
+
+[[region]]
+name = "font"
+size = 0x46800
+fill = 0x00
+files = [{ file = "FONT.ROM", offset = 0 }]

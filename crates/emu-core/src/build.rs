@@ -252,7 +252,11 @@ impl<'a> BuildCtx<'a> {
     }
 }
 
-fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table, String> {
+/// What outer files change in the modules of the files they include: by prefix, and
+/// whether such a module was there.
+type ModuleChanges = Vec<(String, toml::Table, bool)>;
+
+fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32, changes: &mut ModuleChanges) -> Result<toml::Table, String> {
     if depth > 8 {
         return Err("include nesting too deep".into());
     }
@@ -269,15 +273,34 @@ fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table,
         .and_then(|v| v.as_array().cloned())
         .map(|a| a.iter().filter_map(|x| x.as_table().cloned()).collect())
         .unwrap_or_default();
+    // (modules are put in with the file that has them: `extend = true` is for the files below)
+    let (more, mods): (Vec<_>, Vec<_>) = mods.into_iter().partition(|m| m.get("extend").and_then(|v| v.as_bool()) == Some(true));
+    let outer = changes.len();
+    for mut m in more {
+        m.remove("extend");
+        let prefix = m.get("prefix").and_then(|v| v.as_str()).ok_or("module needs 'prefix'")?.to_string();
+        changes.push((prefix, m, false));
+    }
     let mut root = toml::Table::new();
     for inc in incs {
-        let sub = load_tree(fs, &inc, depth + 1)?;
+        let sub = load_tree(fs, &inc, depth + 1, changes)?;
         merge_tables(&mut root, sub);
+    }
+    if let Some((prefix, ..)) = changes.drain(outer..).find(|c| !c.2) {
+        return Err(format!("{}: [[module]] '{}': nothing to extend", path, prefix));
     }
     // the file's own content, then its modules: a module is an add-on whose [[map]]
     // rules overlay the host's (later rules win)
     merge_tables(&mut root, t);
-    for m in mods {
+    extend_entries(&mut root).map_err(|e| format!("{}: {}", path, e))?;
+    for mut m in mods {
+        // (the outermost file has the last word)
+        for (prefix, more, used) in changes.iter_mut().rev() {
+            if m.get("prefix").and_then(|v| v.as_str()) == Some(prefix) {
+                merge_tables(&mut m, more.clone());
+                *used = true;
+            }
+        }
         let file = m.get("file").and_then(|v| v.as_str()).ok_or("module needs 'file'")?;
         let prefix = m.get("prefix").and_then(|v| v.as_str()).ok_or("module needs 'prefix'")?;
         let mut connect = HashMap::new();
@@ -287,7 +310,7 @@ fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table,
                 connect.insert(k.clone(), v.to_string());
             }
         }
-        let mut sub = load_tree(fs, file, depth + 1)?;
+        let mut sub = load_tree(fs, file, depth + 1, &mut vec![])?;
         sub.remove("machine");
         sub.remove("scheduler");
         // a signal connected to one the host defines is the host's: the module's own
@@ -308,6 +331,26 @@ fn load_tree(fs: &dyn FileSystem, path: &str, depth: u32) -> Result<toml::Table,
         merge_tables(&mut root, sub);
     }
     Ok(root)
+}
+
+/// Merge every entry with `extend = true` into the one of the same name before it (of an
+/// included file): its arrays are added, its tables merged, its other keys replaced.
+fn extend_entries(root: &mut toml::Table) -> Result<(), String> {
+    for (section, v) in root.iter_mut() {
+        let toml::Value::Array(list) = v else { continue };
+        let mut i = 0;
+        while i < list.len() {
+            let Some(true) = list[i].as_table_mut().and_then(|t| t.remove("extend")).and_then(|v| v.as_bool()) else {
+                i += 1;
+                continue;
+            };
+            let toml::Value::Table(more) = list.remove(i) else { continue };
+            let name = more.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let first = list[..i].iter_mut().filter_map(|e| e.as_table_mut()).find(|e| e.get("name").and_then(|v| v.as_str()) == Some(&name));
+            merge_tables(first.ok_or_else(|| format!("[[{}]] '{}': nothing to extend", section, name))?, more);
+        }
+    }
+    Ok(())
 }
 
 /// Context variable names that are never treated as signals when renaming.
@@ -465,7 +508,7 @@ fn compile(w: &mut World, src: &str, vars: &[&str]) -> Result<u32, String> {
 
 /// Build a machine from a definition file.
 pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine, String> {
-    let tree = load_tree(fs, path, 0)?;
+    let tree = load_tree(fs, path, 0, &mut vec![])?;
     let cfg = MachineCfg::deserialize(toml::Value::Table(tree)).map_err(|e| format!("{}: {}", path, e))?;
     let mut w = World::default();
     let rom_dir = cfg.machine.rom_dir.clone();
@@ -578,6 +621,18 @@ pub fn build(path: &str, fs: &dyn FileSystem, reg: &Registry) -> Result<Machine,
             return Err(format!("region '{}': {}", r.name, e));
         }
         eprintln!("note: region '{}': {}", r.name, e);
+    }
+    for r in &cfg.region {
+        let Some(id) = w.mem.find(&r.name).filter(|_| !r.patch.is_empty()) else { continue };
+        let mem = w.mem.region_mut(id);
+        if r.patch.iter().any(|p| p.old.len() != p.new.len() || p.offset + p.old.len() > mem.len()) {
+            return Err(format!("region '{}': bad patch", r.name));
+        }
+        if r.patch.iter().all(|p| mem[p.offset..].starts_with(&p.old)) {
+            for p in &r.patch {
+                mem[p.offset..][..p.new.len()].copy_from_slice(&p.new);
+            }
+        }
     }
     for s in &cfg.space {
         if s.page_bits == 0 || s.page_bits > s.addr_bits || s.addr_bits > 32 {
@@ -1012,6 +1067,50 @@ mod tests {
         // neither: an error naming both
         let e = font_machine(&[]).err().unwrap();
         assert!(e.contains("font") && e.contains("kanji"), "{}", e);
+    }
+
+    #[test]
+    fn region_patch() {
+        let def = r#"
+            [machine]
+            name = "t"
+            [[region]]
+            name = "rom"
+            size = 0x100
+            file = "a.rom"
+            patch = [{ offset = 1, old = [2, 3], new = [9, 8] }, { offset = 3, old = [4], new = [7] }]
+        "#;
+        let load = |rom: &[u8]| {
+            let mut fs = crate::host::MemFs::default();
+            fs.files.insert("m.toml".into(), def.as_bytes().to_vec());
+            fs.files.insert("a.rom".into(), rom.to_vec());
+            let m = build("m.toml", &fs, &Registry::new()).unwrap();
+            let id = m.w.mem.find("rom").unwrap();
+            m.w.mem.region(id)[..4].to_vec()
+        };
+        assert_eq!(load(&[1, 2, 3, 4]), [1, 9, 8, 7]);
+        // one of the two differs: another ROM, left alone
+        assert_eq!(load(&[1, 2, 3, 5]), [1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn entries_extend_those_of_an_include() {
+        let mut fs = crate::host::MemFs::default();
+        fs.files.insert("base.toml".into(), b"[[signal]]\nname = \"a\"\nexpr = \"1\"\n[[signal]]\nname = \"b\"\nexpr = \"a + 1\"\n".to_vec());
+        fs.files.insert("m.toml".into(), b"include = [\"base.toml\"]\n[machine]\nname = \"t\"\n[[signal]]\nname = \"a\"\nextend = true\nexpr = \"5\"\n".to_vec());
+        let m = build("m.toml", &fs, &Registry::new()).unwrap();
+        assert_eq!((m.signal_value("a"), m.signal_value("b")), (Some(5), Some(6)));
+        fs.files.insert("m.toml".into(), b"[machine]\nname = \"t\"\n[[signal]]\nname = \"c\"\nextend = true\nexpr = \"5\"\n".to_vec());
+        assert!(build("m.toml", &fs, &Registry::new()).err().unwrap().contains("nothing to extend"));
+        // a module, two files below
+        fs.files.insert("p1.toml".into(), b"[[signal]]\nname = \"v\"\nexpr = \"in + 1\"\n".to_vec());
+        fs.files.insert("p2.toml".into(), b"[[signal]]\nname = \"v\"\nexpr = \"in + 100\"\n".to_vec());
+        fs.files.insert("base.toml".into(), b"[[signal]]\nname = \"a\"\nexpr = \"1\"\n[[module]]\nfile = \"p1.toml\"\nprefix = \"x\"\nconnect = { in = \"a\" }\n".to_vec());
+        fs.files.insert("mid.toml".into(), b"include = [\"base.toml\"]\n".to_vec());
+        fs.files.insert("m.toml".into(), b"include = [\"mid.toml\"]\n[machine]\nname = \"t\"\n[[module]]\nprefix = \"x\"\nextend = true\nfile = \"p2.toml\"\n".to_vec());
+        assert_eq!(build("m.toml", &fs, &Registry::new()).unwrap().signal_value("x.v"), Some(101));
+        fs.files.insert("m.toml".into(), b"include = [\"mid.toml\"]\n[machine]\nname = \"t\"\n[[module]]\nprefix = \"y\"\nextend = true\nfile = \"p2.toml\"\n".to_vec());
+        assert!(build("m.toml", &fs, &Registry::new()).err().unwrap().contains("nothing to extend"));
     }
 
     #[test]

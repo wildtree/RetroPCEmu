@@ -4,18 +4,23 @@
 //!          address ... 7 ch3 count, 8 status (r) / command (w), 9 request,
 //!          10 single mask, 11 mode, 12 clear byte pointer, 13 temporary (r) /
 //!          master clear (w), 14 clear masks, 15 all masks),
-//!          16-19 = page register of channel 0-3 (address bits 16-23)
+//!          16-19 = page register of channel 0-3 (address bits 16-23),
+//!          20 = what happens at the end of a page (PC-98 port 29h, w; with
+//!          `carry`: bits 1-0 channel, bits 3-2: 0 wrap in the 64KB, 1 in the 1MB,
+//!          3 in the 16MB)
 //! inputs:  dreq0..dreq3 (request lines, active high), dack0..dack3 (0: two devices
-//!          share the channel, and this one says which asks; see dack_space)
+//!          share the channel, and this one says which asks; see dack_space),
+//!          below_1mb (1: address bits 23-20 stay 0)
 //! outputs: tc (pulsed when a channel's count runs out: the device's terminal count)
 //! params:  space (memory side), dack_space (I/O space of the device side: channel n
 //!          moves its byte by reading / writing port n there, which the device binds
-//!          to its DMA acknowledge register; port n + 4 while the input dack<n> is up)
+//!          to its DMA acknowledge register; port n + 4 while the input dack<n> is up),
+//!          carry (false: register 20 is not there)
 //!
 //! A request is served at the next scheduler event after DREQ rises, and the
 //! channel then moves bytes for as long as DREQ stays up (a device that raises it
 //! again at once is drained in one go). Verify transfers only count. Addresses
-//! wrap within their 64KB page, as on the PC-9801 (no 1MB mode).
+//! wrap within their 64KB page, unless register 20 says otherwise.
 
 use emu_core::io::IoId;
 use emu_core::memory::SpaceId;
@@ -38,6 +43,8 @@ pub struct I8237 {
     dreq: [SigId; 4],
     dack_sel: [SigId; 4],
     tc_out: SigId,
+    below_1mb: SigId,
+    carry: bool,
     ch: [Chan; 4],
     command: u8,
     status: u8,
@@ -45,6 +52,8 @@ pub struct I8237 {
     soft_req: u8,
     flip: bool,
     temp: u8,
+    /// register 20's mode of each channel
+    wrap: [u8; 4],
 }
 
 impl I8237 {
@@ -57,6 +66,8 @@ impl I8237 {
             dreq,
             dack_sel: [0, 1, 2, 3].map(|i| bc.input(&format!("dack{}", i), 0)),
             tc_out: bc.output("tc"),
+            below_1mb: bc.input("below_1mb", 0),
+            carry: bc.bool("carry", false),
             ch: [Chan::default(); 4],
             command: 0,
             status: 0,
@@ -64,6 +75,7 @@ impl I8237 {
             soft_req: 0,
             flip: false,
             temp: 0,
+            wrap: [0; 4],
         })
     }
 
@@ -81,7 +93,10 @@ impl I8237 {
     /// One byte on channel `c`; true when its count ran out.
     fn transfer(&mut self, c: usize, ctx: &mut Ctx) -> bool {
         let ch = self.ch[c];
-        let phys = ((ch.page as u32) << 16) | ch.addr as u32;
+        let mut phys = ((ch.page as u32) << 16) | ch.addr as u32;
+        if ctx.signal(self.below_1mb) != 0 {
+            phys &= 0xF_FFFF;
+        }
         let port = c as u32 + if ctx.signal(self.dack_sel[c]) != 0 { 4 } else { 0 };
         match (ch.mode >> 2) & 3 {
             1 => {
@@ -99,7 +114,14 @@ impl I8237 {
             _ => {}
         }
         let ch = &mut self.ch[c];
-        ch.addr = if ch.mode & 0x20 != 0 { ch.addr.wrapping_sub(1) } else { ch.addr.wrapping_add(1) };
+        let down = ch.mode & 0x20 != 0;
+        let (addr, end) = if down { ch.addr.overflowing_sub(1) } else { ch.addr.overflowing_add(1) };
+        ch.addr = addr;
+        if end && self.wrap[c] != 0 {
+            let next = if down { ch.page.wrapping_sub(1) } else { ch.page.wrapping_add(1) };
+            let m = if self.wrap[c] == 1 { 0x0F } else { 0xFF };
+            ch.page = (ch.page & !m) | (next & m);
+        }
         let (count, done) = ch.count.overflowing_sub(1);
         ch.count = count;
         if done {
@@ -125,6 +147,7 @@ impl Device for I8237 {
         self.mask = 0x0F;
         self.soft_req = 0;
         self.flip = false;
+        self.wrap = [0; 4];
         for c in 0..4 {
             ctx.cancel(self.id, c);
         }
@@ -132,7 +155,7 @@ impl Device for I8237 {
     }
 
     fn io_regs(&self) -> u32 {
-        20
+        21
     }
 
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
@@ -211,6 +234,7 @@ impl Device for I8237 {
                 }
             }
             16..=19 => self.ch[(reg - 16) as usize].page = v,
+            20 if self.carry => self.wrap[(v & 3) as usize] = v >> 2 & 3,
             _ => {}
         }
     }
@@ -269,5 +293,8 @@ impl Device for I8237 {
         s.f(&mut self.soft_req);
         s.f(&mut self.flip);
         s.f(&mut self.temp);
+        if self.carry {
+            s.f(&mut self.wrap);
+        }
     }
 }

@@ -390,6 +390,8 @@ impl Gdc {
             0x00 | 0x01 | 0x09 => self.display = false,
             0x0E | 0x0F => self.display = v & 1 != 0,
             0x0C | 0x0D => self.display = v & 1 != 0,
+            // (05h: the BIOS of the PC-9821s sends it where nothing is to be shown)
+            0x05 => self.display = false,
             0x6B => self.display = true,
             0x70..=0x7F => self.pram_ptr = v & 0x0F,
             0x6C => self.draw_figure(vram),

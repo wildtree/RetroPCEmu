@@ -131,6 +131,11 @@ impl Disk {
         Ok(disks)
     }
 
+    /// A 1.44MB disk: more on a track than the 2HD disks of 360rpm hold.
+    pub fn is_144(&self) -> bool {
+        self.media == 0x20 && self.tracks.iter().take(4).any(|t| t.sectors.iter().filter(|s| s.n == 2).count() > 16)
+    }
+
     /// Raw sector dump: guess geometry from the size (PC-88 2D: 40x2x16x256;
     /// MSX 2DD: 80x2x9x512 and 1DD: 80x1x9x512, one side only; N88-BASIC(86) 2HD:
     /// 77x2x26x256 with a single density track 0 of 26x128).

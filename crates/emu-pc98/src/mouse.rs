@@ -10,10 +10,11 @@
 //! when pressed. While port C bit 4 is 0 the interface raises its interrupt line
 //! (a short pulse) 120 times a second, or 60 / 30 / 15 by the rate port's bits 1-0.
 //!
-//! regs:    0 port A (r), 1 port B (r: 00h), 2 port C (r / w: bits 7-4 as above,
+//! regs:    0 port A (r), 1 port B (r: `port_b`), 2 port C (r / w: bits 7-4 as above,
 //!          bits 3-0 read 0), 3 control (w: bit 7 = 1 a mode word, ignored; 0 sets
 //!          (bit 0 = 1) or clears port C bit (bits 3-1)), 4 interrupt rate (w)
 //! outputs: int
+//! params:  port_b (0: some machines have switches there; bit 6 = 1 the RAM at 80000h is used)
 
 use emu_core::host::{MOUSE_LEFT, MOUSE_RIGHT};
 use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo, Time, SEC, US};
@@ -31,12 +32,13 @@ pub struct Pc98Mouse {
     buttons: u32,
     portc: u8,
     rate: u8,
+    port_b: u8,
 }
 
 impl Pc98Mouse {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         bc.w.mouse = true;
-        Ok(Pc98Mouse { id: bc.id, int_out: bc.output("int"), x: 0, y: 0, latch_x: 0, latch_y: 0, buttons: 0, portc: 0, rate: 0 })
+        Ok(Pc98Mouse { id: bc.id, int_out: bc.output("int"), x: 0, y: 0, latch_x: 0, latch_y: 0, buttons: 0, portc: 0, rate: 0, port_b: bc.int("port_b", 0) as u8 })
     }
 
     fn period(&self) -> Time {
@@ -86,6 +88,7 @@ impl Device for Pc98Mouse {
                 let right = if self.buttons & MOUSE_RIGHT != 0 { 0 } else { 0x20 };
                 v | left | right | 0x40
             }
+            1 => self.port_b,
             2 => self.portc,
             _ => 0x00,
         }

@@ -1,0 +1,426 @@
+# What the PC-9801 machines have in common: the interrupt controllers, the DMA
+# controller, the system ports, the keyboard, the bus mouse, the timer, the RS-232C,
+# the floppy disk controller, the display and the expansion boards. Included by the
+# hardware of each: pc9801vm2_hw.toml (V30) and pc98_486_hw.toml (486). The port map
+# is described in pc9801vm2.toml.
+#
+# The including file gives:
+#   [clock.timer]
+#   regions   bios (the BIOS), font (46800h bytes, FONT.ROM's layout)
+#   space     main, with the RAM and the BIOS in it, and the device cpu
+#   signals   color16 (0: the 16-colour board is out)
+# and extends the signal dipsw2 (what 31h reads) and the port B of prnport (what 42h
+# reads); `extend = true` can add to the other entries too.
+
+[[hotkey]]
+key = "F12"
+action = "reset"
+
+[scheduler]
+quantum_us = 20
+
+# ======================================================================= switches
+
+[[switch]]
+name = "board26k"
+label = "PC-9801-26K sound board"
+label_ja = "サウンドボード PC-9801-26K"
+default = 1
+reset = true
+choices = [
+  { label = "Off", label_ja = "なし", value = 0 },
+  { label = "On", label_ja = "あり", value = 1 },
+]
+
+[[switch]]
+name = "snd_int"
+label = "26K interrupt"
+label_ja = "26K 割り込み"
+default = 2
+reset = true
+choices = [
+  { label = "INT0 (IR3)", label_ja = "INT0 (IR3)", value = 0 },
+  { label = "INT41 (IR10)", label_ja = "INT41 (IR10)", value = 1 },
+  { label = "INT5 (IR12)", label_ja = "INT5 (IR12)", value = 2 },
+  { label = "INT6 (IR13)", label_ja = "INT6 (IR13)", value = 3 },
+]
+
+[[switch]]
+name = "mouse_int"
+label = "Mouse interrupt"
+label_ja = "マウス割り込み"
+default = 3
+reset = true
+choices = [
+  { label = "INT0 (IR3)", label_ja = "INT0 (IR3)", value = 0 },
+  { label = "INT1 (IR5)", label_ja = "INT1 (IR5)", value = 1 },
+  { label = "INT2 (IR6)", label_ja = "INT2 (IR6)", value = 2 },
+  { label = "INT6 (IR13)", label_ja = "INT6 (IR13)", value = 3 },
+]
+
+[[switch]]
+name = "ems_banks"
+label = "I/O bank memory (EMS)"
+label_ja = "I/Oバンクメモリ (EMS)"
+default = 0
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "512KB", label_ja = "512KB", value = 4 },
+  { label = "1MB", label_ja = "1MB", value = 8 },
+  { label = "2MB", label_ja = "2MB", value = 16 },
+]
+
+# ======================================================================= memory
+
+# (the memory switches 1-8, at A3FE2h + 4 * (n - 1), are kept by a battery)
+[[region]]
+name = "tvram"
+size = 0x4000
+battery = { label = "Memory switches", label_ja = "メモリスイッチ", start = 0x3FE2, step = 4, count = 8 }
+
+[[region]]
+name = "gvram"
+size = 0x40000
+
+[[iospace]]
+name = "io"
+mask = 0xFFFF
+unmapped = 0xFF
+
+# A machine that loads this also has its hard disk interface's signals: scsi_int,
+# scsi_irq and scsi_drq of the SCSI board (parts/pc9801_55.toml), sasi_irq and sasi_drq
+# of the SASI interface (pc98_sasi); latches that stay 0 for the one it does not have.
+
+# the DMA controller's side of the bus: channel n's acknowledge is port n (channel 0's
+# is port 4 for the SCSI board)
+[[iospace]]
+name = "dack"
+mask = 0x7
+
+[[map]]
+space = "main"
+range = [0xA0000, 0xA3FFF]
+rw = "tvram"
+
+# ... where the memory switches take writes only when 68h allows it (0Dh; 0Ch: no)
+[[map]]
+space = "main"
+range = [0xA3F00, 0xA3FFF]
+write = "@video"
+offset = 0x3F00
+
+[[map]]
+space = "main"
+range = [0xA4000, 0xA4FFF]
+rw = "@video"
+
+[[map]]
+space = "main"
+range = [0xA8000, 0xBFFFF]
+rw = "gvram"
+offset = "gaccess * 0x20000"
+
+[[map]]
+space = "main"
+range = [0xE0000, 0xE7FFF]
+rw = "gvram"
+offset = "gaccess * 0x20000 + 0x18000"
+when = "color16"
+
+# the GRCG (7Ch bit 7) takes the CPU's accesses to the graphic VRAM
+[[map]]
+space = "main"
+range = [0xA8000, 0xBFFFF]
+rw = "@video"
+offset = 0x10000
+when = "grcg"
+
+[[map]]
+space = "main"
+range = [0xE0000, 0xE7FFF]
+rw = "@video"
+offset = 0x28000
+when = "grcg && color16"
+
+# ======================================================================= interrupts
+
+[[device]]
+name = "pic"
+type = "i8259"
+io = [{ space = "io", base = 0x00, reg = 0, count = 1 },
+      { space = "io", base = 0x02, reg = 1, count = 1 }]
+slaves = { "7" = "pic2" }
+inputs = { ir0 = "timer_out0", ir1 = "kb_int", ir2 = "crtv", ir3 = "int0", ir4 = "rs_int", ir5 = "int1", ir6 = "int2", ir7 = "pic2_int" }
+outputs = { int = "pic_int" }
+
+[[device]]
+name = "pic2"
+type = "i8259"
+io = [{ space = "io", base = 0x08, reg = 0, count = 1 },
+      { space = "io", base = 0x0A, reg = 1, count = 1 }]
+inputs = { ir1 = "int3", ir2 = "int41", ir3 = "int42", ir4 = "int5", ir5 = "int6" }
+outputs = { int = "pic2_int" }
+
+# the expansion bus's interrupt lines
+[[signal]]
+name = "int0"
+expr = "(snd_int == 0 && snd_irq) || (mouse_int == 0 && mouse_irq) || (scsi_int == 0 && scsi_irq)"
+
+[[signal]]
+name = "int1"
+expr = "(mouse_int == 1 && mouse_irq) || (scsi_int == 1 && scsi_irq)"
+
+[[signal]]
+name = "int2"
+expr = "(mouse_int == 2 && mouse_irq) || (scsi_int == 2 && scsi_irq)"
+
+[[signal]]
+name = "int3"
+expr = "sasi_irq || (scsi_int == 3 && scsi_irq)"
+
+[[signal]]
+name = "int41"
+expr = "(fdc_int && !fdmode[0]) || (snd_int == 1 && snd_irq)"
+
+[[signal]]
+name = "int42"
+expr = "fdc_int && fdmode[0]"
+
+[[signal]]
+name = "int5"
+expr = "snd_int == 2 && snd_irq"
+
+[[signal]]
+name = "int6"
+expr = "(snd_int == 3 && snd_irq) || (mouse_int == 3 && mouse_irq)"
+
+# ======================================================================= DMA
+
+[[device]]
+name = "dma"
+type = "i8237"
+space = "main"
+dack_space = "dack"
+io = [
+  { space = "io", base = 0x01, reg = 0, count = 1 }, { space = "io", base = 0x03, reg = 1, count = 1 },
+  { space = "io", base = 0x05, reg = 2, count = 1 }, { space = "io", base = 0x07, reg = 3, count = 1 },
+  { space = "io", base = 0x09, reg = 4, count = 1 }, { space = "io", base = 0x0B, reg = 5, count = 1 },
+  { space = "io", base = 0x0D, reg = 6, count = 1 }, { space = "io", base = 0x0F, reg = 7, count = 1 },
+  { space = "io", base = 0x11, reg = 8, count = 1 }, { space = "io", base = 0x13, reg = 9, count = 1 },
+  { space = "io", base = 0x15, reg = 10, count = 1 }, { space = "io", base = 0x17, reg = 11, count = 1 },
+  { space = "io", base = 0x19, reg = 12, count = 1 }, { space = "io", base = 0x1B, reg = 13, count = 1 },
+  { space = "io", base = 0x1D, reg = 14, count = 1 }, { space = "io", base = 0x1F, reg = 15, count = 1 },
+  # bank registers: 21h ch 1, 23h ch 2, 25h ch 3, 27h ch 0
+  { space = "io", base = 0x21, reg = 17, count = 1 }, { space = "io", base = 0x23, reg = 18, count = 1 },
+  { space = "io", base = 0x25, reg = 19, count = 1 }, { space = "io", base = 0x27, reg = 16, count = 1 },
+]
+inputs = { dreq0 = "sasi_drq || scsi_drq", dack0 = "scsi_drq", dreq2 = "fdc_drq && fdmode[0]", dreq3 = "fdc_drq && !fdmode[0]" }
+outputs = { tc = "dma_tc" }
+
+# ======================================================================= system ports
+
+[[latch]]
+name = "cal"
+
+[[io]]
+space = "io"
+port = 0x20
+write = "cal"
+
+# A VM2 has the uPD1990A; the uPD4990A of the later models does all it does, and
+# takes the serial commands (C2-C0 = 7) their BIOS gives.
+[[device]]
+name = "calendar"
+type = "upd1990"
+variant = "4990"
+time_source = "host"
+inputs = { cmd = "cal & 7", stb = "cal[3]", clk = "cal[4]", din = "cal[5]" }
+outputs = { dout = "cal_dout" }
+
+# What 31h reads: DIP switch 2 (the machine extends it)
+[[signal]]
+name = "dipsw2"
+expr = "0xE3"
+
+# Port B (33h): bits 7-5 the RS-232C CI / CS / CD (1 = off), bit 3 a 24kHz
+# (400-line) monitor, bits 2-1 no parity errors, bit 0 the calendar's data.
+# Port C (35h): bits 2-0 the RS-232C's TxRDY, TxEMPTY and RxRDY interrupts allowed.
+# MS-DOS picks 8-line text rows for a 200-line monitor when bit 3 is 0.
+[[device]]
+name = "sysport"
+type = "i8255"
+sync = "none"
+io = [{ space = "io", base = 0x31, reg = 0, count = 1 }, { space = "io", base = 0x33, reg = 1, count = 1 },
+      { space = "io", base = 0x35, reg = 2, count = 1 }, { space = "io", base = 0x37, reg = 3, count = 1 }]
+inputs = { pa = "dipsw2", pb = "0x88 | (rs_plugged && rs_cts ? 0 : 0x40) | (rs_plugged && rs_cd ? 0 : 0x20) | cal_dout" }
+outputs = { pc = "sys_pc" }
+
+[[device]]
+name = "prnport"
+type = "i8255"
+sync = "none"
+io = [{ space = "io", base = 0x40, reg = 0, count = 1 }, { space = "io", base = 0x42, reg = 1, count = 1 },
+      { space = "io", base = 0x44, reg = 2, count = 1 }, { space = "io", base = 0x46, reg = 3, count = 1 }]
+inputs = { pb = "0x94" }
+
+[[device]]
+name = "keyboard"
+type = "pc98_keyboard"
+keymap = "pc98_keymap.toml"
+io = [{ space = "io", base = 0x41, reg = 0, count = 1 }, { space = "io", base = 0x43, reg = 1, count = 1 }]
+outputs = { int = "kb_int" }
+
+# the bus mouse interface (8255 at 7FD9h-7FDFh; the VM2 has no interrupt rate port)
+[[device]]
+name = "mouse"
+type = "pc98_mouse"
+io = [{ space = "io", base = 0x7FD9, reg = 0, count = 1 }, { space = "io", base = 0x7FDB, reg = 1, count = 1 },
+      { space = "io", base = 0x7FDD, reg = 2, count = 1 }, { space = "io", base = 0x7FDF, reg = 3, count = 1 }]
+outputs = { int = "mouse_irq" }
+
+[[device]]
+name = "timer"
+type = "i8253"
+clocks = ["timer", "timer", "timer"]
+audio = 1
+rate = 2
+volume = 0.4
+io = [{ space = "io", base = 0x71, reg = 0, count = 1 }, { space = "io", base = 0x73, reg = 1, count = 1 },
+      { space = "io", base = 0x75, reg = 2, count = 1 }, { space = "io", base = 0x77, reg = 3, count = 1 },
+      # the beep counter and the control word again at 3FDBh / 3FDFh
+      { space = "io", base = 0x3FDB, reg = 1, count = 1 }, { space = "io", base = 0x3FDF, reg = 3, count = 1 }]
+inputs = { sound1 = "!sys_pc[3]" }
+outputs = { out0 = "timer_out0", hz2 = "timer_hz2" }
+
+# RS-232C: 30h data, 32h mode / command / status. Counter 2 is the 8251's clock: 16
+# times the speed in the usual mode, so 19200 baud comes out exact of 2.4576MHz (a count
+# of 8) and not of 1.9968MHz (9600: 13). CTS only shows on 33h, and does not hold the
+# transmitter. (NEC's PC-9800 technical data book; UNDOCUMENTED 9801/9821 Vol. 2:
+# https://www.webtech.co.jp/company/doc/undocumented_mem/io_rs.txt, io_tcu.txt)
+[[device]]
+name = "uart"
+type = "i8251"
+io = [{ space = "io", base = 0x30, reg = 0, count = 1 }, { space = "io", base = 0x32, reg = 1, count = 1 }]
+inputs = { rxd2 = "rs_rxd", dsr = "rs_plugged && rs_dsr", rate = "timer_hz2 < 16 ? 1 : timer_hz2 / 16" }
+outputs = { rxrdy = "uart_rxrdy", txrdy = "uart_txrdy", txempty = "uart_txempty", rxen = "uart_rxen", txd = "uart_txd", rts = "uart_rts", dtr = "uart_dtr", brk = "uart_brk", baud = "uart_baud", format = "uart_format" }
+
+[[device]]
+name = "rs232c"         # the host plugs into it (Machine::serial_ports)
+type = "serial_port"
+inputs = { txd = "uart_txd", rate = "uart_baud", format = "uart_format", hold = "uart_rxrdy", rts = "uart_rts", dtr = "uart_dtr", brk = "uart_brk" }
+outputs = { rxd = "rs_rxd", cts = "rs_cts", dsr = "rs_dsr", cd = "rs_cd", plugged = "rs_plugged" }
+
+[[signal]]
+name = "rs_int"
+expr = "(uart_rxrdy && sys_pc[0]) || (uart_txempty && sys_pc[1]) || (uart_txrdy && sys_pc[2])"
+
+# ======================================================================= floppy disks
+
+# BEh bit 0: the interface the drives answer to (1 = 1MB: INT42, DMA channel 2;
+# 0 = 640KB: INT41, channel 3); bit 1: what the drives read (1 = 2HD, 0 = 2DD).
+# The two are apart: NEC's BIOS reads a 2DD disk on the 1MB interface. Bit 3 reads
+# 1 (DIP switch 3-2: the 1MB interface at power on). Only the ports of the interface
+# chosen answer: NEC's BIOS initializes both and goes on when one does not. (Answered
+# on both, it waited 24 seconds for the other's interrupt before a 2D or 2DD disk.)
+[[latch]]
+name = "fdmode"
+reset = 0x03
+
+[[io]]
+space = "io"
+port = 0xBE
+write = "fdmode"
+read = "0x08 | (fdmode & 3)"
+
+# 94h / CCh: control (bit 7 the FDC's reset, bit 6 ready, bit 4 DMA, bit 3 motor).
+# Read: bits 7-4 the interface (94h: the 1MB one, 4; CCh: the 640KB one, 7 with
+# READY), bits 3-2 = 01 the internal drives are #1 and #2 (DIP switch 1-4 off).
+# NEC's BIOS takes the drives for 2HD / 2DD ones by these two bits.
+# Written: bit 7 resets the FDC, bit 6 forces READY. NEC's BIOS sets it at power-on and
+# counts the drives that RECALIBRATE finds, which then need no disk in them.
+[[latch]]
+name = "fdctl"
+
+[[io]]
+space = "io"
+port = 0x94
+write = "fdctl"
+value = "fdmode[0] ? data : old"
+read = "fdmode[0] ? 0x44 : 0xFF"
+
+[[io]]
+space = "io"
+port = 0xCC
+write = "fdctl"
+value = "fdmode[0] ? old : data"
+read = "fdmode[0] ? 0xFF : 0x74"
+
+[[device]]
+name = "fdc"
+type = "upd765"
+drives = 2
+slot_prefix = "fdd"
+dma = true
+byte_us = 16
+# A disk put in or taken out raises the interrupt. The BIOS then writes ST0 to the
+# drive's result bytes (0:0564h + 8 * unit): Alice Soft's DOS, and with it its games,
+# waits there for the disk it asked for and does not touch the drive before.
+poll_ready = true
+io = [{ space = "io", base = 0x90, reg = 0, count = 1 }, { space = "io", base = 0x92, reg = 1, count = 1 },
+      { space = "io", base = 0xC8, reg = 8, count = 1 }, { space = "io", base = 0xCA, reg = 9, count = 1 },
+      # DMA ch 2 (1MB) and ch 3 (640KB) both reach the data register
+      { space = "dack", base = 2, reg = 4, count = 1 }, { space = "dack", base = 3, reg = 4, count = 1 }]
+inputs = { hd_mode = "fdmode[1] ? 3 : 0", tc = "dma_tc", reset = "fdctl[7]", force_ready = "fdctl[6]", pair = "fdmode[0]" }
+outputs = { int = "fdc_int", drq = "fdc_drq" }
+
+# ======================================================================= video
+
+[[device]]
+name = "video"
+type = "pc98_video"
+tvram = "tvram"
+gvram = "gvram"
+font = "font"
+planes = 4
+io = [
+  { space = "io", base = 0x60, reg = 0, count = 1 }, { space = "io", base = 0x62, reg = 1, count = 1 },
+  { space = "io", base = 0xA0, reg = 2, count = 1 }, { space = "io", base = 0xA2, reg = 3, count = 1 },
+  { space = "io", base = 0x64, reg = 4, count = 1, dir = "w" },
+  { space = "io", base = 0x68, reg = 5, count = 1, dir = "w" }, { space = "io", base = 0x6A, reg = 6, count = 1, dir = "w" },
+  { space = "io", base = 0xA4, reg = 7, count = 1 }, { space = "io", base = 0xA6, reg = 8, count = 1 },
+  { space = "io", base = 0xA8, reg = 9, count = 1 }, { space = "io", base = 0xAA, reg = 10, count = 1 },
+  { space = "io", base = 0xAC, reg = 11, count = 1 }, { space = "io", base = 0xAE, reg = 12, count = 1 },
+  { space = "io", base = 0xA1, reg = 13, count = 1 }, { space = "io", base = 0xA3, reg = 14, count = 1 },
+  { space = "io", base = 0xA5, reg = 15, count = 1 }, { space = "io", base = 0xA9, reg = 16, count = 1 },
+  # the GRCG
+  { space = "io", base = 0x7C, reg = 17, count = 1, dir = "w" }, { space = "io", base = 0x7E, reg = 18, count = 1, dir = "w" },
+  # the line counter: PL, BL, CL, SSL, SUR, SDR
+  { space = "io", base = 0x70, reg = 19, count = 1, dir = "w" }, { space = "io", base = 0x72, reg = 20, count = 1, dir = "w" },
+  { space = "io", base = 0x74, reg = 21, count = 1, dir = "w" }, { space = "io", base = 0x76, reg = 22, count = 1, dir = "w" },
+  { space = "io", base = 0x78, reg = 23, count = 1, dir = "w" }, { space = "io", base = 0x7A, reg = 24, count = 1, dir = "w" },
+]
+inputs = { board16 = "color16" }
+outputs = { crtv = "crtv", vsync = "vsync", access = "gaccess", grcg = "grcg" }
+
+[[device]]
+name = "screen"
+type = "screen"
+width = 640
+height = 400
+aspect = 1.3333
+size_of = "video"         # higher than 400 lines when the text GDC is told so
+inputs = { vsync = "vsync" }
+layers = [{ device = "video" }]
+
+# ======================================================================= expansion boards
+
+[[module]]
+file = "parts/pc9801_26k.toml"
+prefix = "snd"
+connect = { host_io = "io", host_mem = "main", connected = "board26k", irq = "snd_irq", int_sel = "snd_int" }
+
+[[module]]
+file = "parts/pc98_iobank.toml"
+prefix = "ems"
+connect = { host_io = "io", host_mem = "main", banks = "ems_banks" }
