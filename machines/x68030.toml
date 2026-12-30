@@ -1,0 +1,94 @@
+# SHARP X68030 (CZ-500C)
+#
+# The X68000's hardware (see x68000.toml for the memory map) with a 32-bit
+# processor; as the XVI, with the X68030's differences:
+#   - the MC68EC030 at 25MHz (no MMU), its coprocessor socket empty as it comes or
+#     with an MC68882 at 25MHz in it (a switch). Without one FPU instructions are
+#     the line F exception. FLOAT4.X uses the FPU, FLOAT2.X does without
+#   - 4MB of RAM as it comes (up to 12MB, a switch)
+#   - E8E00Bh reads DCh
+#   - the X68030's IPL ROM (IPLROM30.DAT)
+# The RAM and ROM are on a 32-bit bus, the VRAM and the devices on a 16-bit one.
+# Their speeds in `areas` are estimates, not measured on the machine.
+#
+# ROM files (in <data dir>/X68030/ROM): IPLROM30.DAT (128KB, the X68030's IPL ROM
+# SHARP released), CGROM.DAT (768KB, optional: as on x68000.toml), SCSIINROM.DAT
+# (8KB, optional: as on x68000xvi.toml).
+
+include = ["parts/x68000_hw.toml", "parts/x68000_scsi.toml"]
+
+[machine]
+name = "X68030"
+description = "SHARP X68030: MC68EC030 25MHz, 4MB (up to 12MB), 768x512 text / graphics / sprites, OPM, ADPCM, 2HD floppy, SCSI"
+rom_dir = "../ROM/X68000"
+keyboard = "x68000_keyboard.toml"
+
+# Keys the ROM looks at while it starts (menu: reset holding ...)
+# OPT.1: the usual order (floppy first), whatever SWITCH.X has set
+[[boot_key]]
+label = "OPT.1: start from the floppy"
+label_ja = "OPT.1: FD から起動"
+keys = ["F11"]
+hold_ms = 2500
+
+[[boot_key]]
+label = "CLR: initialize the SRAM"
+label_ja = "CLR: SRAM を初期化"
+keys = ["NumLock"]
+hold_ms = 2500
+
+[[region]]
+name = "ipl"
+size = 0x20000
+fill = 0xFF
+files = [{ file = "IPLROM30.DAT", offset = 0 }]
+
+[clock.cpu]
+hz = 25000000
+
+[[device]]
+name = "cpu"
+type = "mc68030"
+clock = "cpu"
+space = "main"
+reset_base = 0xFF0000
+bus_error = true
+areas = [
+  { range = [0x000000, 0xBFFFFF], width = 32, cycles = 4 },
+  { range = [0xC00000, 0xEFFFFF], width = 16, cycles = 8, cache = false },
+  { range = [0xF00000, 0xFFFFFF], width = 32, cycles = 6 },
+]
+int_ack = { "1" = "ioc", "3" = "dmac", "5" = "scc", "6" = "mfp" }
+inputs = { irq1 = "ioc_int", irq3 = "dmac_int", irq5 = "scc_int", irq6 = "mfp_int", fpu = "fpu" }
+
+# ======================================================================= switches
+
+[[switch]]
+name = "ram_mb"
+label = "Main memory"
+label_ja = "メインメモリ"
+default = 4
+reset = true
+choices = [
+  { label = "4MB", label_ja = "4MB", value = 4 },
+  { label = "6MB", label_ja = "6MB", value = 6 },
+  { label = "8MB", label_ja = "8MB", value = 8 },
+  { label = "10MB", label_ja = "10MB", value = 10 },
+  { label = "12MB", label_ja = "12MB", value = 12 },
+]
+
+[[switch]]
+name = "fpu"
+label = "Coprocessor (FPU)"
+label_ja = "数値演算プロセッサ (FPU)"
+default = 0
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "MC68882 (25MHz)", label_ja = "MC68882 (25MHz)", value = 1 },
+]
+
+# E8E00Bh: a 68030 (Dxh) at 25MHz (xCh)
+[[signal]]
+name = "mpu_id"
+expr = "0xDC"

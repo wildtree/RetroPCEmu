@@ -3,10 +3,11 @@
 #   ipl      region, 20000h bytes, FE0000h-FFFFFFh
 #   ram_mb   switch: the megabytes of RAM fitted (1, 2, 4, ..., 12)
 #   mpu_id   signal: what E8E00Bh reads (the MPU type and clock: FFh 68000 at
-#            10MHz, FEh 68000 at 16MHz)
+#            10MHz, FEh 68000 at 16MHz, DCh 68030 at 25MHz)
 #   hdd_int, hdd_drq  signals: the hard disk port's (E96000h) interrupt to the
 #            IOC and request to DMA channel 1 (the SASI port, or the SCSI inside)
-# and [clock.cpu] to change the CPU's clock from 10MHz.
+# and the CPU, "cpu" (parts/x68000_cpu.toml: the MC68000), with [clock.cpu] to
+# change its clock from 10MHz.
 # The memory map is described in x68000.toml.
 
 [scheduler]
@@ -168,18 +169,6 @@ space = "main"
 range = [0xFE0000, 0xFFFFFF]
 read = "ipl"
 write = "none"
-
-# ======================================================================= CPU
-
-[[device]]
-name = "cpu"
-type = "mc68000"
-clock = "cpu"
-space = "main"
-reset_base = 0xFF0000
-bus_error = true
-int_ack = { "1" = "ioc", "3" = "dmac", "5" = "scc", "6" = "mfp" }
-inputs = { irq1 = "ioc_int", irq3 = "dmac_int", irq5 = "scc_int", irq6 = "mfp_int" }
 
 # ======================================================================= system ports
 

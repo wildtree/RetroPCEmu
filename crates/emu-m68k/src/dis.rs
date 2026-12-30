@@ -1,4 +1,4 @@
-//! MC68000 disassembler (Motorola syntax) for the debugger.
+//! MC68000 and MC68030 disassembler (Motorola syntax) for the debugger.
 
 use emu_core::debug::{Insn, InsnKind};
 
@@ -6,6 +6,8 @@ struct R<'a> {
     rd: &'a mut dyn FnMut(u32) -> u8,
     pc: u32,
     bytes: Vec<u8>,
+    /// The 68020's and 68030's instructions too.
+    adv: bool,
 }
 
 impl R<'_> {
@@ -54,7 +56,10 @@ fn ea(r: &mut R, mode: u32, reg: u32, sz: u32, target: &mut Option<u32>) -> Stri
         }
         6 => {
             let e = r.w();
-            format!("{}(A{},{})", shex(e as u8 as i8 as i32), reg, idx(e))
+            if r.adv && e & 0x100 != 0 {
+                return full(r, e, &format!("A{}", reg), None);
+            }
+            format!("{}(A{},{})", shex(e as u8 as i8 as i32), reg, idx(r, e))
         }
         _ => match reg {
             0 => {
@@ -77,8 +82,11 @@ fn ea(r: &mut R, mode: u32, reg: u32, sz: u32, target: &mut Option<u32>) -> Stri
             3 => {
                 let base = r.pc;
                 let e = r.w();
+                if r.adv && e & 0x100 != 0 {
+                    return full(r, e, "PC", Some(base));
+                }
                 let a = base.wrapping_add(e as u8 as i8 as i32 as u32) & 0xFF_FFFF;
-                format!("${:X}(PC,{})", a, idx(e))
+                format!("${:X}(PC,{})", a, idx(r, e))
             }
             4 => {
                 let v = match sz {
@@ -93,8 +101,284 @@ fn ea(r: &mut R, mode: u32, reg: u32, sz: u32, target: &mut Option<u32>) -> Stri
     }
 }
 
-fn idx(e: u32) -> String {
-    format!("{}{}{}", if e & 0x8000 != 0 { "A" } else { "D" }, (e >> 12) & 7, if e & 0x800 != 0 { ".L" } else { ".W" })
+fn idx(r: &R, e: u32) -> String {
+    let scale = if r.adv { ["", "*2", "*4", "*8"][((e >> 9) & 3) as usize] } else { "" };
+    format!("{}{}{}", reg_name(e >> 12), if e & 0x800 != 0 { ".L" } else { ".W" }, scale)
+}
+
+/// D0-D7, A0-A7 from four bits.
+fn reg_name(n: u32) -> String {
+    format!("{}{}", if n & 8 != 0 { "A" } else { "D" }, n & 7)
+}
+
+/// A full extension word: (bd,An,Xn), ([bd,An],Xn,od), ([bd,An,Xn],od).
+fn full(r: &mut R, e: u32, base: &str, pc: Option<u32>) -> String {
+    let disp = |r: &mut R, size: u32| match size {
+        2 => Some(r.w() as u16 as i16 as i32),
+        3 => Some(r.l() as i32),
+        _ => None,
+    };
+    let bd = disp(r, (e >> 4) & 3);
+    let od = disp(r, e & 3);
+    let mut inner = vec![];
+    match (pc, bd) {
+        (Some(pc), _) if e & 0x80 == 0 => inner.push(format!("${:X}", pc.wrapping_add(bd.unwrap_or(0) as u32) & 0xFF_FFFF)),
+        (_, Some(d)) => inner.push(shex(d)),
+        _ => {}
+    }
+    if e & 0x80 == 0 {
+        inner.push(base.to_string());
+    }
+    let x = if e & 0x40 == 0 { Some(idx(r, e)) } else { None };
+    let mut outer = vec![];
+    if e & 3 == 0 {
+        outer = inner;
+        outer.extend(x);
+    } else {
+        if e & 4 == 0 {
+            inner.extend(x);
+            outer.push(format!("[{}]", inner.join(",")));
+        } else {
+            outer.push(format!("[{}]", inner.join(",")));
+            outer.extend(x);
+        }
+        outer.extend(od.map(shex));
+    }
+    format!("({})", outer.join(","))
+}
+
+/// The instructions the 68020 and 68030 add; None: as on the 68000.
+fn advanced(r: &mut R, op: u32, kind: &mut InsnKind, target: &mut Option<u32>) -> Option<String> {
+    let (mode, reg, rx, size) = ((op >> 3) & 7, op & 7, (op >> 9) & 7, (op >> 6) & 3);
+    let t = &mut None;
+    let pair = |a: u32, b: u32, join: bool| if join { format!("D{}:D{}", a, b) } else { format!("D{}", b) };
+    Some(match op >> 12 {
+        0x0 if op & 0x100 == 0 && size == 3 && rx < 3 => {
+            let e = r.w();
+            let n = if e & 0x800 != 0 { "CHK2" } else { "CMP2" };
+            format!("{}{} {},{}", n, sz_suffix(rx), ea(r, mode, reg, rx, t), reg_name(e >> 12))
+        }
+        0x0 if op == 0x0CFC || op == 0x0EFC => {
+            let (a, b) = (r.w(), r.w());
+            let s = if op == 0x0CFC { ".W" } else { ".L" };
+            format!("CAS2{} D{}:D{},D{}:D{},({}):({})", s, a & 7, b & 7, (a >> 6) & 7, (b >> 6) & 7, reg_name(a >> 12), reg_name(b >> 12))
+        }
+        0x0 if op & 0x100 == 0 && size == 3 && rx > 4 => {
+            let e = r.w();
+            format!("CAS{} D{},D{},{}", sz_suffix(rx - 5), e & 7, (e >> 6) & 7, ea(r, mode, reg, rx - 5, t))
+        }
+        0x0 if op & 0xF00 == 0xE00 => {
+            let e = r.w();
+            let m = ea(r, mode, reg, size, t);
+            let g = reg_name(e >> 12);
+            if e & 0x800 != 0 { format!("MOVES{} {},{}", sz_suffix(size), g, m) } else { format!("MOVES{} {},{}", sz_suffix(size), m, g) }
+        }
+        0x4 if op & 0xFF8 == 0x9C0 => format!("EXTB.L D{}", reg),
+        0x4 if op & 0x1C0 == 0x100 => format!("CHK.L {},D{}", ea(r, mode, reg, 2, t), rx),
+        0x4 if op & 0xFC0 == 0x2C0 => format!("MOVE CCR,{}", ea(r, mode, reg, 1, t)),
+        0x4 if op & 0xFF8 == 0x808 => format!("LINK.L A{},#{}", reg, shex(r.l() as i32)),
+        0x4 if op & 0xFF8 == 0x848 => format!("BKPT #{}", reg),
+        0x4 if op & 0xF80 == 0xC00 => {
+            let e = r.w();
+            let m = ea(r, mode, reg, 2, t);
+            let (lo, hi, wide) = ((e >> 12) & 7, e & 7, e & 0x400 != 0);
+            let s = if e & 0x800 != 0 { "S" } else { "U" };
+            if size == 0 {
+                format!("MUL{}.L {},{}", s, m, pair(hi, lo, wide))
+            } else {
+                format!("DIV{}{}.L {},{}", s, if !wide && lo != hi { "L" } else { "" }, m, pair(hi, lo, wide || lo != hi))
+            }
+        }
+        0x4 if op == 0x4E74 => {
+            *kind = InsnKind::Ret;
+            format!("RTD #{}", shex(r.w() as u16 as i16 as i32))
+        }
+        0x4 if op & 0xFFFE == 0x4E7A => {
+            let e = r.w();
+            let c = match e & 0xFFF {
+                0 => "SFC".into(),
+                1 => "DFC".into(),
+                2 => "CACR".into(),
+                0x800 => "USP".into(),
+                0x801 => "VBR".into(),
+                0x802 => "CAAR".into(),
+                0x803 => "MSP".into(),
+                0x804 => "ISP".into(),
+                n => format!("${:X}", n),
+            };
+            let g = reg_name(e >> 12);
+            if op & 1 != 0 { format!("MOVEC {},{}", g, c) } else { format!("MOVEC {},{}", c, g) }
+        }
+        0x5 if size == 3 && mode == 7 && (2..=4).contains(&reg) => {
+            let cc = CC[((op >> 8) & 15) as usize];
+            match reg {
+                2 => format!("TRAP{}.W #{}", cc, hex(r.w())),
+                3 => format!("TRAP{}.L #{}", cc, hex(r.l())),
+                _ => format!("TRAP{}", cc),
+            }
+        }
+        0x6 if op & 0xFF == 0xFF => {
+            let base = r.pc;
+            let a = base.wrapping_add(r.l()) & 0xFF_FFFF;
+            *target = Some(a);
+            let (k, n) = match (op >> 8) & 15 {
+                0 => (InsnKind::Jump, "RA"),
+                1 => (InsnKind::Call, "SR"),
+                c => (InsnKind::CondJump, CC[c as usize]),
+            };
+            *kind = k;
+            format!("B{}.L ${:X}", n, a)
+        }
+        0x8 if op & 0x1F0 == 0x140 || op & 0x1F0 == 0x180 => {
+            let adj = hex(r.w());
+            let n = if op & 0x40 != 0 { "PACK" } else { "UNPK" };
+            if mode == 0 { format!("{} D{},D{},#{}", n, reg, rx, adj) } else { format!("{} -(A{}),-(A{}),#{}", n, reg, rx, adj) }
+        }
+        0xE if op & 0x8C0 == 0x8C0 => {
+            let e = r.w();
+            let n = ["BFTST", "BFEXTU", "BFCHG", "BFEXTS", "BFCLR", "BFFFO", "BFSET", "BFINS"][((op >> 8) & 7) as usize];
+            let m = ea(r, mode, reg, 2, t);
+            let o = if e & 0x800 != 0 { format!("D{}", (e >> 6) & 7) } else { format!("{}", (e >> 6) & 31) };
+            let w = if e & 0x20 != 0 { format!("D{}", e & 7) } else { format!("{}", ((e + 31) & 31) + 1) };
+            let f = format!("{}{{{}:{}}}", m, o, w);
+            let d = (e >> 12) & 7;
+            match n {
+                "BFINS" => format!("{} D{},{}", n, d, f),
+                "BFEXTU" | "BFEXTS" | "BFFFO" => format!("{} {},D{}", n, f, d),
+                _ => format!("{} {}", n, f),
+            }
+        }
+        0xF if op & 0xFC0 == 0 => {
+            let e = r.w();
+            let name = match (e >> 13, (e >> 10) & 7) {
+                (0, 2) => "TT0",
+                (0, 3) => "TT1",
+                (2, 0) => "TC",
+                (2, 2) => "SRP",
+                (2, 3) => "CRP",
+                (3, 0) => "MMUSR",
+                (1, 1) => return Some("PFLUSHA".into()),
+                (1, 0) => return Some(format!("PLOAD {}", ea(r, mode, reg, 2, t))),
+                (1, _) => return Some(if (e >> 10) & 7 == 6 { format!("PFLUSH {}", ea(r, mode, reg, 2, t)) } else { "PFLUSH".into() }),
+                (4, _) => return Some(format!("PTEST {}", ea(r, mode, reg, 2, t))),
+                _ => "?",
+            };
+            let m = ea(r, mode, reg, 2, t);
+            if e & 0x200 != 0 { format!("PMOVE {},{}", name, m) } else { format!("PMOVE {},{}", m, name) }
+        }
+        0xF if op & 0xE00 == 0x200 => return fpu(r, op, kind, t),
+        _ => return None,
+    })
+}
+
+const FCOND: [&str; 32] = [
+    "F", "EQ", "OGT", "OGE", "OLT", "OLE", "OGL", "OR", "UN", "UEQ", "UGT", "UGE", "ULT", "ULE", "NE", "T", //
+    "SF", "SEQ", "GT", "GE", "LT", "LE", "GL", "GLE", "NGLE", "NGL", "NLE", "NLT", "NGE", "NGT", "SNE", "ST",
+];
+
+/// The names of the MC68882's operations; None: no instruction.
+fn fpu_name(n: u32) -> Option<&'static str> {
+    const NAMES: [&str; 0x3B] = [
+        "FMOVE", "FINT", "FSINH", "FINTRZ", "FSQRT", "", "FLOGNP1", "", "FETOXM1", "FTANH", "FATAN", "", "FASIN", "FATANH", "FSIN", "FTAN", //
+        "FETOX", "FTWOTOX", "FTENTOX", "", "FLOGN", "FLOG10", "FLOG2", "", "FABS", "FCOSH", "FNEG", "", "FACOS", "FCOS", "FGETEXP", "FGETMAN", //
+        "FDIV", "FMOD", "FADD", "FMUL", "FSGLDIV", "FREM", "FSCALE", "FSGLMUL", "FSUB", "", "", "", "", "", "", "", //
+        "FSINCOS", "FSINCOS", "FSINCOS", "FSINCOS", "FSINCOS", "FSINCOS", "FSINCOS", "FSINCOS", "FCMP", "", "FTST",
+    ];
+    NAMES.get(n as usize).copied().filter(|s| !s.is_empty())
+}
+
+/// Coprocessor 1: the MC68882.
+fn fpu(r: &mut R, op: u32, kind: &mut InsnKind, t: &mut Option<u32>) -> Option<String> {
+    let (mode, reg) = ((op >> 3) & 7, op & 7);
+    // an operand of long words (`n` of them when it is in the instruction)
+    let long = |r: &mut R, n: u32, t: &mut Option<u32>| {
+        if (mode, reg) == (7, 4) { format!("#${}", (0..n).map(|_| format!("{:08X}", r.l())).collect::<String>()) } else { ea(r, mode, reg, 2, t) }
+    };
+    // the list from FP0 at bit 7
+    let regs = |m: u32| (0..8).filter(|i| m & (0x80 >> i) != 0).map(|i| format!("FP{}", i)).collect::<Vec<_>>().join("/");
+    let base = r.pc;
+    Some(match (op >> 6) & 7 {
+        0 => {
+            let e = r.w();
+            let (x, y) = ((e >> 10) & 7, (e >> 7) & 7);
+            let size = ["L", "S", "X", "P", "W", "D", "B", "P"][x as usize];
+            match e >> 13 {
+                0 | 2 => {
+                    if e >> 13 == 2 && x == 7 {
+                        return Some(format!("FMOVECR #{},FP{}", hex(e & 0x7F), y));
+                    }
+                    let name = fpu_name(e & 0x7F)?;
+                    let src = match (e >> 13, x) {
+                        (0, _) => format!("FP{}", x),
+                        (_, 0 | 1) => long(r, 1, t),
+                        (_, 2 | 3) => long(r, 3, t),
+                        (_, 5) => long(r, 2, t),
+                        _ => ea(r, mode, reg, (x == 4) as u32, t),
+                    };
+                    let size = if e >> 13 == 0 { "X" } else { size };
+                    match e & 0x7F {
+                        0x30..=0x37 => format!("{}.{} {},FP{}:FP{}", name, size, src, e & 7, y),
+                        0x3A => format!("{}.{} {}", name, size, src),
+                        _ => format!("{}.{} {},FP{}", name, size, src, y),
+                    }
+                }
+                3 => {
+                    let k = match x {
+                        3 => format!("{{#{}}}", ((e << 25) as i32) >> 25),
+                        7 => format!("{{D{}}}", (e >> 4) & 7),
+                        _ => String::new(),
+                    };
+                    format!("FMOVE.{} FP{},{}{}", size, y, ea(r, mode, reg, 2, t), k)
+                }
+                4 | 5 => {
+                    let list = [(4, "FPCR"), (2, "FPSR"), (1, "FPIAR")].iter().filter(|c| x & c.0 != 0).map(|c| c.1).collect::<Vec<_>>().join("/");
+                    let name = if x.count_ones() > 1 { "FMOVEM.L" } else { "FMOVE.L" };
+                    let m = long(r, x.count_ones(), t);
+                    if e & 0x2000 != 0 { format!("{} {},{}", name, list, m) } else { format!("{} {},{}", name, m, list) }
+                }
+                6 | 7 => {
+                    let list = match e & 0x1800 {
+                        0x0800 | 0x1800 => format!("D{}", (e >> 4) & 7),
+                        0 => regs((e as u8).reverse_bits() as u32),
+                        _ => regs(e & 0xFF),
+                    };
+                    let m = ea(r, mode, reg, 2, t);
+                    if e & 0x2000 != 0 { format!("FMOVEM.X {},{}", list, m) } else { format!("FMOVEM.X {},{}", m, list) }
+                }
+                _ => return None,
+            }
+        }
+        1 => {
+            let c = *FCOND.get(r.w() as usize & 0x3F)?;
+            let base = r.pc;
+            match (mode, reg) {
+                (1, _) => {
+                    let a = base.wrapping_add(r.w() as u16 as i16 as u32) & 0xFF_FFFF;
+                    *kind = InsnKind::CondJump;
+                    *t = Some(a);
+                    format!("FDB{} D{},${:X}", c, reg, a)
+                }
+                (7, 2) => format!("FTRAP{}.W #{}", c, hex(r.w())),
+                (7, 3) => format!("FTRAP{}.L #{}", c, hex(r.l())),
+                (7, 4) => format!("FTRAP{}", c),
+                _ => format!("FS{} {}", c, ea(r, mode, reg, 0, t)),
+            }
+        }
+        n @ (2 | 3) => {
+            let c = *FCOND.get(op as usize & 0x3F)?;
+            let d = if n == 3 { r.l() } else { r.w() as u16 as i16 as u32 };
+            if op == 0xF280 && d == 0 {
+                return Some("FNOP".into());
+            }
+            let a = base.wrapping_add(d) & 0xFF_FFFF;
+            *kind = InsnKind::CondJump;
+            *t = Some(a);
+            format!("FB{}.{} ${:X}", c, if n == 3 { "L" } else { "W" }, a)
+        }
+        4 => format!("FSAVE {}", ea(r, mode, reg, 2, t)),
+        5 => format!("FRESTORE {}", ea(r, mode, reg, 2, t)),
+        _ => return None,
+    })
 }
 
 fn reglist(mask: u32, predec: bool) -> String {
@@ -116,10 +400,23 @@ fn reglist(mask: u32, predec: bool) -> String {
 }
 
 pub fn disasm(addr: u32, rd: &mut dyn FnMut(u32) -> u8) -> Insn {
-    let mut r = R { rd, pc: addr, bytes: vec![] };
+    disasm_for(false, addr, rd)
+}
+
+pub fn disasm_030(addr: u32, rd: &mut dyn FnMut(u32) -> u8) -> Insn {
+    disasm_for(true, addr, rd)
+}
+
+fn disasm_for(adv: bool, addr: u32, rd: &mut dyn FnMut(u32) -> u8) -> Insn {
+    let mut r = R { rd, pc: addr, bytes: vec![], adv };
     let mut kind = InsnKind::Normal;
     let mut target = None;
     let op = r.w();
+    if adv {
+        if let Some(text) = advanced(&mut r, op, &mut kind, &mut target) {
+            return Insn { addr, len: r.bytes.len() as u32, text, bytes: r.bytes, kind, target };
+        }
+    }
     let mode = (op >> 3) & 7;
     let reg = op & 7;
     let rx = (op >> 9) & 7;
@@ -406,6 +703,43 @@ mod tests {
         assert_eq!(dis(&[0x4E4F]), "TRAP #15");
         assert_eq!(dis(&[0x6100, 0x0008]), "BSR.W $100A");
         assert_eq!(dis(&[0xE358]), "ROL.W #1,D0");
+        assert_eq!(dis(&[0x4E75]), "RTS");
+    }
+
+    #[test]
+    fn the_68030s_own() {
+        let dis = |words: &[u16]| {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+            let i = disasm_030(0x1000, &mut |a| bytes.get((a - 0x1000) as usize).copied().unwrap_or(0));
+            assert_eq!(i.len as usize, bytes.len(), "{}", i.text);
+            i.text
+        };
+        assert_eq!(dis(&[0x2030, 0x1C04]), "MOVE.L 4(A0,D1.L*4),D0");
+        assert_eq!(dis(&[0x2030, 0x1526, 0x0100, 0x0004]), "MOVE.L ([$100,A0],D1.W*4,4),D0");
+        assert_eq!(dis(&[0x2030, 0x1522, 0x0100, 0x0004]), "MOVE.L ([$100,A0,D1.W*4],4),D0");
+        assert_eq!(dis(&[0x203B, 0x0171, 0x0000, 0x0100]), "MOVE.L ([$1102,PC]),D0");
+        assert_eq!(dis(&[0xE9C0, 0x1108]), "BFEXTU D0{4:8},D1");
+        assert_eq!(dis(&[0xEFD0, 0x19C0]), "BFINS D1,(A0){D7:32}");
+        assert_eq!(dis(&[0x4C01, 0x0C02]), "MULS.L D1,D2:D0");
+        assert_eq!(dis(&[0x4C41, 0x0002]), "DIVUL.L D1,D2:D0");
+        assert_eq!(dis(&[0x4C41, 0x0000]), "DIVU.L D1,D0");
+        assert_eq!(dis(&[0x4E7B, 0x0801]), "MOVEC D0,VBR");
+        assert_eq!(dis(&[0x61FF, 0x0000, 0x0100]), "BSR.L $1102");
+        assert_eq!(dis(&[0x8340, 0x0000]), "PACK D0,D1,#0");
+        assert_eq!(dis(&[0x0ED0, 0x0040]), "CAS.L D0,D1,(A0)");
+        assert_eq!(dis(&[0xF010, 0x0800]), "PMOVE (A0),TT0");
+        assert_eq!(dis(&[0xFF09]), "LINEF $FF09");
+        assert_eq!(dis(&[0xF200, 0x0422]), "FADD.X FP1,FP0");
+        assert_eq!(dis(&[0xF23C, 0x5420, 0x3FF0, 0, 0, 0]), "FDIV.D #$3FF0000000000000,FP0");
+        assert_eq!(dis(&[0xF210, 0x4131]), "FSINCOS.L (A0),FP1:FP2");
+        assert_eq!(dis(&[0xF229, 0x6E05, 0x0020]), "FMOVE.P FP4,$20(A1){#5}");
+        assert_eq!(dis(&[0xF227, 0xE08A]), "FMOVEM.X FP1/FP3/FP7,-(A7)");
+        assert_eq!(dis(&[0xF200, 0x5C32]), "FMOVECR #$32,FP0");
+        assert_eq!(dis(&[0xF23C, 0x9000, 0, 0x10]), "FMOVE.L #$00000010,FPCR");
+        assert_eq!(dis(&[0xF292, 0x0010]), "FBGT.W $1012");
+        assert_eq!(dis(&[0xF24C, 0x000E, 0xFFFC]), "FDBNE D4,$1000");
+        assert_eq!(dis(&[0xF327]), "FSAVE -(A7)");
+        assert_eq!(dis(&[0xF280, 0]), "FNOP");
         assert_eq!(dis(&[0x4E75]), "RTS");
     }
 }

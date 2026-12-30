@@ -15,6 +15,9 @@
 //! hardware by catching bus errors (as the X68000's IPL does) sees the exception
 //! with the faulting address.
 
+use crate::alu::{self, sext, Sz};
+pub use crate::alu::{SR_C, SR_N, SR_S, SR_T, SR_V, SR_X, SR_Z};
+
 pub trait M68kBus {
     fn read8(&mut self, addr: u32) -> u8;
     fn write8(&mut self, addr: u32, v: u8);
@@ -25,6 +28,14 @@ pub trait M68kBus {
     fn write16(&mut self, addr: u32, v: u16) {
         self.write8(addr, (v >> 8) as u8);
         self.write8(addr | 1, v as u8);
+    }
+    /// A 32-bit access at an even address (the MC68030's; its timing is the core's).
+    fn read32(&mut self, addr: u32) -> u32 {
+        ((self.read16(addr) as u32) << 16) | self.read16(addr.wrapping_add(2)) as u32
+    }
+    fn write32(&mut self, addr: u32, v: u32) {
+        self.write16(addr, (v >> 16) as u16);
+        self.write16(addr.wrapping_add(2), v as u16);
     }
     /// The last access hit nothing on the bus (no DTACK): a bus error. Cleared by reading.
     fn take_bus_error(&mut self) -> bool {
@@ -48,13 +59,6 @@ pub trait M68kBus {
     fn sync(&mut self, _cycles: u64) {}
 }
 
-pub const SR_C: u16 = 0x0001;
-pub const SR_V: u16 = 0x0002;
-pub const SR_Z: u16 = 0x0004;
-pub const SR_N: u16 = 0x0008;
-pub const SR_X: u16 = 0x0010;
-pub const SR_S: u16 = 0x2000;
-pub const SR_T: u16 = 0x8000;
 const SR_MASK: u16 = 0xA71F;
 
 /// Exception vectors.
@@ -70,58 +74,6 @@ pub const V_LINE_A: u32 = 10;
 pub const V_LINE_F: u32 = 11;
 pub const V_SPURIOUS: u32 = 24;
 pub const V_TRAP0: u32 = 32;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Sz {
-    B,
-    W,
-    L,
-}
-
-impl Sz {
-    #[inline]
-    fn bytes(self) -> u32 {
-        match self {
-            Sz::B => 1,
-            Sz::W => 2,
-            Sz::L => 4,
-        }
-    }
-    #[inline]
-    fn mask(self) -> u32 {
-        match self {
-            Sz::B => 0xFF,
-            Sz::W => 0xFFFF,
-            Sz::L => 0xFFFF_FFFF,
-        }
-    }
-    #[inline]
-    fn msb(self) -> u32 {
-        match self {
-            Sz::B => 0x80,
-            Sz::W => 0x8000,
-            Sz::L => 0x8000_0000,
-        }
-    }
-    /// Bits 7-6 of most instructions: 00 byte, 01 word, 10 long.
-    fn from_bits(b: u16) -> Option<Sz> {
-        match b & 3 {
-            0 => Some(Sz::B),
-            1 => Some(Sz::W),
-            2 => Some(Sz::L),
-            _ => None,
-        }
-    }
-}
-
-#[inline]
-fn sext(v: u32, sz: Sz) -> u32 {
-    match sz {
-        Sz::B => v as u8 as i8 as i32 as u32,
-        Sz::W => v as u16 as i16 as i32 as u32,
-        Sz::L => v,
-    }
-}
 
 /// A decoded effective address.
 #[derive(Clone, Copy, Debug)]
@@ -519,85 +471,27 @@ impl M68k {
 
     // ------------------------------------------------------------- flags
 
-    fn set_nz(&mut self, v: u32, sz: Sz) {
-        let v = v & sz.mask();
-        self.setf(SR_N, v & sz.msb() != 0);
-        self.setf(SR_Z, v == 0);
-    }
     fn logic_flags(&mut self, v: u32, sz: Sz) {
-        self.set_nz(v, sz);
-        self.sr &= !(SR_V | SR_C);
+        alu::logic_flags(&mut self.sr, v, sz)
     }
-
     fn add(&mut self, s: u32, d: u32, x: bool, sz: Sz, addx: bool) -> u32 {
-        let m = sz.mask();
-        let (s, d) = (s & m, d & m);
-        let r64 = s as u64 + d as u64 + x as u64;
-        let r = (r64 as u32) & m;
-        let msb = sz.msb();
-        let c = r64 > m as u64;
-        let v = ((s ^ r) & (d ^ r) & msb) != 0;
-        self.setf(SR_C, c);
-        self.setf(SR_X, c);
-        self.setf(SR_V, v);
-        self.setf(SR_N, r & msb != 0);
-        if addx {
-            if r != 0 {
-                self.sr &= !SR_Z;
-            }
-        } else {
-            self.setf(SR_Z, r == 0);
-        }
-        r
+        alu::add(&mut self.sr, s, d, x, sz, addx)
     }
-
     /// d - s - x, with X set (except for CMP).
     fn sub(&mut self, s: u32, d: u32, x: bool, sz: Sz, setx: bool, subx: bool) -> u32 {
-        let m = sz.mask();
-        let (s, d) = (s & m, d & m);
-        let r = d.wrapping_sub(s).wrapping_sub(x as u32) & m;
-        let msb = sz.msb();
-        let c = (s as u64 + x as u64) > d as u64;
-        let v = ((s ^ d) & (r ^ d) & msb) != 0;
-        self.setf(SR_C, c);
-        if setx {
-            self.setf(SR_X, c);
-        }
-        self.setf(SR_V, v);
-        self.setf(SR_N, r & msb != 0);
-        if subx {
-            if r != 0 {
-                self.sr &= !SR_Z;
-            }
-        } else {
-            self.setf(SR_Z, r == 0);
-        }
-        r
+        alu::sub(&mut self.sr, s, d, x, sz, setx, subx)
     }
-
     fn cond(&self, cc: u16) -> bool {
-        let c = self.flag(SR_C);
-        let v = self.flag(SR_V);
-        let z = self.flag(SR_Z);
-        let n = self.flag(SR_N);
-        match cc & 15 {
-            0 => true,
-            1 => false,
-            2 => !c && !z,
-            3 => c || z,
-            4 => !c,
-            5 => c,
-            6 => !z,
-            7 => z,
-            8 => !v,
-            9 => v,
-            10 => !n,
-            11 => n,
-            12 => n == v,
-            13 => n != v,
-            14 => !z && n == v,
-            _ => z || n != v,
-        }
+        alu::cond(self.sr, cc)
+    }
+    fn bcd_add(&mut self, s: u32, d: u32, x: bool) -> u32 {
+        alu::bcd_add(&mut self.sr, s, d, x)
+    }
+    fn bcd_sub(&mut self, s: u32, d: u32, x: bool) -> u32 {
+        alu::bcd_sub(&mut self.sr, s, d, x)
+    }
+    fn shift(&mut self, kind: u16, left: bool, v: u32, count: u32, sz: Sz) -> u32 {
+        alu::shift(&mut self.sr, kind, left, v, count, sz)
     }
 
     // ------------------------------------------------------------- exceptions
@@ -954,6 +848,10 @@ impl M68k {
         let mode = (op >> 3) & 7;
         let reg = op & 7;
         if op & 0x100 != 0 {
+            if op & 0x80 == 0 {
+                // (CHK.L came with the 68020)
+                return self.illegal(b);
+            }
             if op & 0x40 != 0 {
                 // LEA
                 if !matches!(mode, 2 | 5 | 6 | 7) || (mode == 7 && reg > 3) {
@@ -1553,49 +1451,6 @@ impl M68k {
         }
     }
 
-    fn bcd_add(&mut self, s: u32, d: u32, x: bool) -> u32 {
-        let mut lo = (s & 0xF) + (d & 0xF) + x as u32;
-        let mut r = (s & 0xF0) + (d & 0xF0);
-        if lo > 9 {
-            lo += 6;
-        }
-        r += lo;
-        let c = r > 0x99;
-        if c {
-            r += 0x60;
-        }
-        let r = r & 0xFF;
-        self.setf(SR_C, c);
-        self.setf(SR_X, c);
-        if r != 0 {
-            self.sr &= !SR_Z;
-        }
-        self.setf(SR_N, r & 0x80 != 0);
-        r
-    }
-
-    /// d - s - x in BCD.
-    fn bcd_sub(&mut self, s: u32, d: u32, x: bool) -> u32 {
-        let mut lo = (d & 0xF) as i32 - (s & 0xF) as i32 - x as i32;
-        let mut hi = (d >> 4) as i32 - (s >> 4) as i32;
-        if lo < 0 {
-            lo += 10;
-            hi -= 1;
-        }
-        let c = hi < 0;
-        if c {
-            hi += 10;
-        }
-        let r = (((hi as u32) << 4) | (lo as u32 & 0xF)) & 0xFF;
-        self.setf(SR_C, c);
-        self.setf(SR_X, c);
-        if r != 0 {
-            self.sr &= !SR_Z;
-        }
-        self.setf(SR_N, r & 0x80 != 0);
-        r
-    }
-
     /// ABCD (line C) / SBCD (line 8).
     fn bcd_op<B: M68kBus>(&mut self, b: &mut B, op: u16, add: bool) {
         let rx = ((op >> 9) & 7) as usize;
@@ -1777,75 +1632,6 @@ impl M68k {
         self.cyc += if sz == Sz::L { 8 } else { 6 } + 2 * count;
     }
 
-    /// kind: 0 arithmetic, 1 logical, 2 rotate with X, 3 rotate.
-    fn shift(&mut self, kind: u16, left: bool, v: u32, count: u32, sz: Sz) -> u32 {
-        let bits = sz.bytes() * 8;
-        let m = sz.mask();
-        let msb = sz.msb();
-        let mut v = v & m;
-        let mut c = false;
-        let mut x = self.flag(SR_X);
-        let mut ovf = false;
-        if count == 0 {
-            self.sr &= !(SR_V | SR_C);
-            if kind == 2 {
-                self.setf(SR_C, x);
-            }
-            self.set_nz(v, sz);
-            return v;
-        }
-        match kind {
-            0 | 1 => {
-                for _ in 0..count {
-                    if left {
-                        c = v & msb != 0;
-                        let nv = (v << 1) & m;
-                        if (nv ^ v) & msb != 0 {
-                            ovf = true;
-                        }
-                        v = nv;
-                    } else {
-                        c = v & 1 != 0;
-                        v = if kind == 0 { (v >> 1) | (v & msb) } else { v >> 1 };
-                    }
-                }
-                x = c;
-                self.setf(SR_X, x);
-                self.setf(SR_V, kind == 0 && left && ovf);
-            }
-            2 => {
-                for _ in 0..count {
-                    if left {
-                        c = v & msb != 0;
-                        v = ((v << 1) | x as u32) & m;
-                    } else {
-                        c = v & 1 != 0;
-                        v = (v >> 1) | if x { msb } else { 0 };
-                    }
-                    x = c;
-                }
-                self.setf(SR_X, x);
-                self.sr &= !SR_V;
-            }
-            _ => {
-                let n = count % bits;
-                if left {
-                    v = ((v << n) | (v >> ((bits - n) % bits))) & m;
-                    if n == 0 {
-                        v &= m;
-                    }
-                    c = v & 1 != 0;
-                } else {
-                    v = ((v >> n) | (v << ((bits - n) % bits))) & m;
-                    c = v & msb != 0;
-                }
-                self.sr &= !SR_V;
-            }
-        }
-        self.setf(SR_C, c);
-        self.set_nz(v, sz);
-        v
-    }
 }
 
 /// <ea>,Dn time of ADD / SUB / AND / OR: 4 + ea (byte / word), 6 + ea (long; 8

@@ -36,7 +36,7 @@
 # the printer, the expansion slots. A battery keeps the SRAM between
 # sessions (it starts empty and the IPL fills it in).
 
-include = ["parts/x68000_hw.toml"]
+include = ["parts/x68000_hw.toml", "parts/x68000_cpu.toml"]
 
 [machine]
 name = "X68000"

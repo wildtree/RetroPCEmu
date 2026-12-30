@@ -1,4 +1,5 @@
-//! X68000 through machines/x68000.toml (and the XVI through x68000xvi.toml).
+//! X68000 through machines/x68000.toml (the XVI through x68000xvi.toml, the X68030
+//! through x68030.toml).
 //!
 //! With a stand-in IPL ROM of the test's own (a few 68000 instructions at
 //! FF0000h's reset vectors): the memory map (RAM sizes, bus errors, SRAM write
@@ -7,7 +8,8 @@
 //! graphic screens and the keyboard, the SASI port and the XVI's SCSI controller
 //! (a block read and written, as the IOCS drives them).
 //!
-//! With SHARP's IPL ROMs (ROM/X68000/IPLROM.DAT, IPLROMXV.DAT) and a Human68k
+//! With SHARP's IPL ROMs (ROM/X68000/IPLROM.DAT, IPLROMXV.DAT,
+//! IPLROM30.DAT) and a Human68k
 //! system disk (X68K_SYSTEM_DISK, or ROM/X68000/HUMAN302.XDF): the disk boots to
 //! the command prompt; FORMAT.X makes a new SASI disk (and, on the XVI, a SCSI
 //! disk, with the SCSI ROM made as tools/make_x68k_scsirom.py makes it) that the
@@ -595,6 +597,70 @@ fn xvi_boots_human68k_to_the_prompt() {
     let _ = boots_to_the_prompt("x68000xvi.toml", "IPLROMXV.DAT");
 }
 
+/// And on the X68030 with no SCSI ROM (our empty one in its place).
+#[test]
+fn the_x68030_boots_human68k_to_the_prompt() {
+    let Some(mut m) = boots_to_the_prompt("x68030.toml", "IPLROM30.DAT") else { return };
+    // CACHE.X switches the processor's caches on (the IOCS turns the data cache off
+    // for some of its work)
+    assert_eq!(reg(&m, "CACR") & 0x101, 0);
+    run_script(&mut m, "t:cache;k:Space;t:on;k:Enter;wait:5");
+    let on = (0..50).any(|_| {
+        m.run_for(MS);
+        reg(&m, "CACR") & 0x101 == 0x101
+    });
+    assert!(on, "CACR {:X}", reg(&m, "CACR"));
+}
+
+/// The X68030's processor in the machine: a scaled index, the MPU's id at E8E00Bh,
+/// and a bus error taken with the 68030's frame; the empty SCSI ROM.
+#[test]
+fn the_x68030_has_a_68030() {
+    // MOVEQ #2,D1; MOVE.B (E8E003h,D1.L*4),D0; LEA handler,A0; MOVE.L A0,8.W; TST.B EA0000h
+    // handler: MOVE.W (6,A7),D2; STOP
+    let prog = [
+        0x7202, 0x1030, 0x1DB0, 0x00E8, 0xE003, 0x41FA, 0x000C, 0x21C8, 0x0008, 0x4A39, 0x00EA, 0x0000, 0x342F, 0x0006, 0x4E72, 0x2700,
+    ];
+    let mut m = build_file("x68030.toml", HashMap::from([("IPLROM30.DAT".to_string(), ipl(&prog))]), false);
+    m.reset();
+    m.run_for(MS);
+    assert_eq!(reg(&m, "D0") & 0xFF, 0xDC);
+    assert_eq!(reg(&m, "D2") & 0xFFFF, 0xB008);
+    assert_eq!(m.switch_value("ram_mb"), Some(4));
+    assert_eq!((rd16(&mut m, 0xFC0020), rd16(&mut m, 0xFC0022), rd16(&mut m, 0xFC0084)), (0x00FC, 0x0084, 0x4E75));
+}
+
+/// The FPU is a switch: without it its instructions are the line F exception.
+#[test]
+fn the_x68030_takes_an_mc68882() {
+    // MOVEQ #1,D7; LEA handler,A0; MOVE.L A0,2C.W; FMOVE.L #2,FP0; FSQRT.X FP0;
+    // FMUL.L #1000,FP0; FMOVE.L FP0,D0; MOVEQ #7,D1; MOVEC D1,SFC; MOVES.W (22000h).L,D2;
+    // STOP; handler: MOVEQ #2,D7; STOP
+    let prog = [
+        0x7E01, 0x41FA, 0x0036, 0x21C8, 0x002C, 0xF23C, 0x4000, 0, 2, 0xF200, 0x0004, 0xF23C, 0x4023, 0, 1000, 0xF200, 0x6000, 0x7207, 0x4E7B, 0x1000, 0x0E79, 0x2000,
+        0x0002, 0x2000, 0x4E72, 0x2700, 0x4E71, 0x4E71, 0x4E71, 0x7E02, 0x4E72, 0x2700,
+    ];
+    let mut m = build_file("x68030.toml", HashMap::from([("IPLROM30.DAT".to_string(), ipl(&prog))]), false);
+    m.reset();
+    m.run_for(MS);
+    assert_eq!((m.switch_value("fpu"), reg(&m, "D7")), (Some(0), 2), "the socket is empty as it comes");
+    m.set_switch("fpu", 1).unwrap();
+    m.reset();
+    m.run_for(MS);
+    assert_eq!((reg(&m, "D7"), reg(&m, "D0"), reg(&m, "D2") & 0xFFFF), (1, 1414, 0x0802));
+    // a state keeps the FPU and its registers
+    let snap = m.save_state();
+    let fp = |m: &Machine| m.debug_state("cpu").unwrap();
+    let was = fp(&m);
+    assert!(was.contains("FP0=1.414213562373095e3"), "{}", was);
+    m.set_switch("fpu", 0).unwrap();
+    m.reset();
+    m.run_for(MS);
+    assert!(!fp(&m).contains("FP0"));
+    m.load_state(&snap).unwrap();
+    assert_eq!(fp(&m), was);
+}
+
 /// E8E00Bh tells the IPL the MPU and its clock: the XVI's 16MHz or 10MHz.
 #[test]
 fn the_xvi_reports_its_clock() {
@@ -984,16 +1050,16 @@ fn scsi_rom(disk: &[u8]) -> Vec<u8> {
     rom
 }
 
-#[test]
-fn a_scsi_disk_formatted_by_format_x_boots_the_xvi() {
+/// FORMAT.X on a SCSI disk at ID 0, which then boots the machine.
+fn scsi_disk_boots(file: &str, rom: &str) {
     let Some(disk) = system_disk() else {
         eprintln!("skipped: no system disk (X68K_SYSTEM_DISK)");
         return;
     };
     let roms = HashMap::from([("SCSIINROM.DAT".to_string(), scsi_rom(&disk))]);
     formatted_disk_boots(
-        "x68000xvi.toml",
-        "IPLROMXV.DAT",
+        file,
+        rom,
         "scsi0",
         // ID 0, 装置初期化, Y
         "k:Enter;wait:4;k:Enter;wait:3;k:KeyY;wait:10",
@@ -1001,6 +1067,16 @@ fn a_scsi_disk_formatted_by_format_x_boots_the_xvi() {
         "k:Enter;wait:4;k:Enter;wait:3;k:Enter;wait:2;t:19;k:Enter;wait:2;k:ArrowDown;k:ArrowDown;k:ArrowDown;k:Enter;wait:3;k:KeyY;wait:40",
         roms,
     );
+}
+
+#[test]
+fn a_scsi_disk_formatted_by_format_x_boots_the_xvi() {
+    scsi_disk_boots("x68000xvi.toml", "IPLROMXV.DAT");
+}
+
+#[test]
+fn a_scsi_disk_formatted_by_format_x_boots_the_x68030() {
+    scsi_disk_boots("x68030.toml", "IPLROM30.DAT");
 }
 
 // ------------------------------------------------------------------ RS-232C

@@ -1,4 +1,4 @@
-//! Motorola MC68000 CPU module.
+//! Motorola MC68000 and MC68030 CPU modules (the MC68030: see dev030.rs).
 //!
 //! ```toml
 //! [[device]]
@@ -19,7 +19,10 @@
 //! The debugger sees the 24-bit address of the PC; DOS calls (line F) and IOCS
 //! calls (TRAP) count as calls for stepping over them.
 
+pub mod alu;
+pub mod dev030;
 pub mod dis;
+pub mod m68030;
 pub mod m68k;
 
 use emu_core::debug::{CpuDebug, Insn, Reg};
@@ -29,21 +32,20 @@ use m68k::{M68k, M68kBus};
 
 pub fn register(reg: &mut Registry) {
     reg.add("mc68000", "Motorola MC68000 CPU", |bc| Ok(Box::new(M68kDevice::new(bc)?)));
+    reg.add("mc68030", "Motorola MC68030 / MC68EC030 CPU (no MMU; an MC68882 as an option)", |bc| Ok(Box::new(dev030::M68030Device::new(bc)?)));
 }
 
-pub struct M68kDevice {
-    pub core: M68k,
-    space: SpaceId,
+/// How a processor of the family is connected: the same for all of them.
+pub(crate) struct Wires {
+    pub space: SpaceId,
     irq: [SigId; 7],
     ack: [Option<DevId>; 8],
     bus_error: bool,
     reset_out: SigId,
 }
 
-impl M68kDevice {
-    fn new(bc: &mut BuildCtx) -> Result<M68kDevice, String> {
-        let mut core = M68k::new();
-        core.reset_base = bc.int("reset_base", 0) as u32;
+impl Wires {
+    fn new(bc: &mut BuildCtx) -> Result<Wires, String> {
         let mut ack = [None; 8];
         if let Some(t) = bc.table.get("int_ack").and_then(|v| v.as_table()).cloned() {
             for (k, v) in t {
@@ -56,14 +58,24 @@ impl M68kDevice {
             }
         }
         let irq = [1, 2, 3, 4, 5, 6, 7].map(|n| bc.input(&format!("irq{}", n), 0));
-        Ok(M68kDevice {
-            core,
-            space: bc.space("space")?,
-            irq,
-            ack,
-            bus_error: bc.bool("bus_error", false),
-            reset_out: bc.output("reset"),
-        })
+        Ok(Wires { space: bc.space("space")?, irq, ack, bus_error: bc.bool("bus_error", false), reset_out: bc.output("reset") })
+    }
+
+    fn bus<'x, 'a>(&'x self, ctx: &'x mut Ctx<'a>) -> Bus<'x, 'a> {
+        Bus { ctx, space: self.space, irq: &self.irq, ack: &self.ack, check_berr: self.bus_error, berr: false, reset_out: self.reset_out }
+    }
+}
+
+pub struct M68kDevice {
+    pub core: M68k,
+    wires: Wires,
+}
+
+impl M68kDevice {
+    fn new(bc: &mut BuildCtx) -> Result<M68kDevice, String> {
+        let mut core = M68k::new();
+        core.reset_base = bc.int("reset_base", 0) as u32;
+        Ok(M68kDevice { core, wires: Wires::new(bc)? })
     }
 }
 
@@ -129,6 +141,19 @@ impl M68kBus for Bus<'_, '_> {
         self.write8(a | 1, v as u8);
     }
     #[inline]
+    fn read32(&mut self, addr: u32) -> u32 {
+        let sp = &self.ctx.w.spaces[self.space as usize];
+        let a = addr & sp.addr_mask;
+        let (page, low) = ((a >> sp.page_bits) as usize, a & ((1 << sp.page_bits) - 1));
+        let pg = sp.rpages[page];
+        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && low + 4 <= 1 << sp.page_bits {
+            let off = (pg.base + low) as usize;
+            let d = &self.ctx.w.mem.data[off..off + 4];
+            return u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+        }
+        ((self.read16(a) as u32) << 16) | self.read16(a.wrapping_add(2)) as u32
+    }
+    #[inline]
     fn take_bus_error(&mut self) -> bool {
         std::mem::take(&mut self.berr)
     }
@@ -164,16 +189,10 @@ impl M68kBus for Bus<'_, '_> {
     }
 }
 
-impl M68kDevice {
-    fn bus<'x, 'a>(&'x self, ctx: &'x mut Ctx<'a>) -> Bus<'x, 'a> {
-        Bus { ctx, space: self.space, irq: &self.irq, ack: &self.ack, check_berr: self.bus_error, berr: false, reset_out: self.reset_out }
-    }
-}
-
 impl Device for M68kDevice {
     fn reset(&mut self, ctx: &mut Ctx) {
         let mut core = std::mem::take(&mut self.core);
-        let mut bus = self.bus(ctx);
+        let mut bus = self.wires.bus(ctx);
         core.reset(&mut bus);
         self.core = core;
     }
@@ -194,7 +213,7 @@ impl Device for M68kDevice {
         let dbg = ctx.dbg_active();
         let mut core = std::mem::take(&mut self.core);
         {
-            let mut bus = self.bus(ctx);
+            let mut bus = self.wires.bus(ctx);
             if !dbg {
                 core.run(&mut bus);
             } else {
@@ -280,7 +299,7 @@ impl CpuDebug for M68kDevice {
         24
     }
     fn space(&self) -> SpaceId {
-        self.space
+        self.wires.space
     }
     fn regs(&self) -> Vec<Reg> {
         let c = &self.core;

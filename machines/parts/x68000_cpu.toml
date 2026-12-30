@@ -1,0 +1,11 @@
+# The MC68000 of the X68000 and the X68000 XVI (the clock: [clock.cpu]).
+
+[[device]]
+name = "cpu"
+type = "mc68000"
+clock = "cpu"
+space = "main"
+reset_base = 0xFF0000
+bus_error = true
+int_ack = { "1" = "ioc", "3" = "dmac", "5" = "scc", "6" = "mfp" }
+inputs = { irq1 = "ioc_int", irq3 = "dmac_int", irq5 = "scc_int", irq6 = "mfp_int" }

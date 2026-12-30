@@ -1,0 +1,57 @@
+# The SCSI inside the X68000 XVI and the X68030, in the place of the SASI port:
+# hard disks at SCSI IDs 0-6 (slots scsi0-scsi6).
+
+[[region]]
+name = "scsirom"
+size = 0x2000
+fill = 0xFF
+optional = true
+# Without it, a ROM of our own with nothing in it: the X68030's IPL calls the ROM
+# without looking whether there is one. Its long words 0-7 are the boot routines of
+# the SCSI IDs (MOVEQ #-1,D0; RTS: no disk), the next the initialisation (RTS).
+files = [{ file = "SCSIINROM.DAT", offset = 0, alt = "roms/x68000/noscsi.rom" }]
+
+[[map]]
+space = "main"
+range = [0xFC0000, 0xFC1FFF]
+read = "scsirom"
+write = "none"
+
+# the SCSI inside: the SPC's 16 registers at E96021h, E96023h, ... (SCSI ID 7;
+# the IOCS polls it, its interrupt is not used)
+[[device]]
+name = "spc"
+type = "mb89352"
+slot_prefix = "scsi"
+ids = 7
+io = { space = "io", base = 0x16021, stride = 2 }
+outputs = { int = "spc_int", drq = "spc_drq" }
+
+# no SASI port: E96001h-E96007h read 0 (never busy)
+[[io]]
+space = "io"
+port = 0x16001
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16003
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16005
+read = "0"
+
+[[io]]
+space = "io"
+port = 0x16007
+read = "0"
+
+[[signal]]
+name = "hdd_int"
+expr = "0"
+
+[[signal]]
+name = "hdd_drq"
+expr = "0"

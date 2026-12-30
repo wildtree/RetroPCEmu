@@ -445,7 +445,7 @@ const X68K: Uart = Uart { space: "io", data: 0x18007, status: 0x18005, rx: 0x01,
 
 #[test]
 fn the_x68000s_have_it_on_the_scc() {
-    for file in ["x68000", "x68000xvi"] {
+    for file in ["x68000", "x68000xvi", "x68030"] {
         let mut m = no_roms(file);
         // as the IOCS sets it: 1 stop bit / 16, the generator as the clock, 9600 baud (14)
         X68K.write(&mut m, &[0x09, 0x80, 0x04, 0x44, 0x03, 0xC1, 0x05, 0xEA, 0x0B, 0x56, 0x0C, 14, 0x0D, 0, 0x0E, 0x03]);
