@@ -268,7 +268,16 @@ pub fn disasm(addr: u32, rd: &mut dyn FnMut(u32) -> u8) -> Insn {
         0xD5 => format!("AAD {:02X}h", r.u8()),
         0xD6 => "SALC".into(),
         0xD7 => "XLAT".into(),
-        0xD8..=0xDF => format!("ESC {:02X}h,{}", op & 7, modrm(&mut r, true, seg).1),
+        0xD8..=0xDF => {
+            let (k, rm) = modrm(&mut r, true, seg);
+            // (with a register it is the last byte)
+            let m = r.bytes[r.bytes.len() - 1];
+            let name = match rm.strip_prefix("WORD PTR ") {
+                Some(rm) => crate::fpu::dis::memory(op, k).map(|(name, size)| format!("{} {}{}", name, size, rm)),
+                None => crate::fpu::dis::register(op, m),
+            };
+            name.unwrap_or_else(|| format!("ESC {:02X}h,{}", op & 7, rm))
+        }
         0xE0..=0xE3 => {
             let d = r.u8() as i8 as i32;
             let t = rel(&r, d);

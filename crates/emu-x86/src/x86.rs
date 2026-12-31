@@ -12,8 +12,10 @@
 //!
 //! A REP-prefixed string instruction runs one element per step and steps back to
 //! its first prefix while CX is not 0, so interrupts and the scheduler can come in
-//! between elements as on the chip. The x87 escapes (D8h-DFh) only decode their
-//! operand. Cycle counts are the V30's, rounded (memory operands as one figure).
+//! between elements as on the chip. The x87 escapes (D8h-DFh) go to an 8087 when there
+//! is one ([`X86::ndp`]), else they only decode their operand. Cycle counts are the V30's, rounded (memory operands as one figure).
+
+use crate::fpu::i8087::I8087;
 
 pub trait X86Bus {
     /// 20-bit physical address.
@@ -36,6 +38,8 @@ pub trait X86Bus {
     /// The cycle counter at the start of an instruction.
     #[inline]
     fn sync(&mut self, _cycles: u64) {}
+    /// The 8087's INT line has changed.
+    fn fpu_int(&mut self, _on: bool) {}
 }
 
 pub const CF: u16 = 0x0001;
@@ -88,6 +92,8 @@ pub struct X86 {
     pub cycles: u64,
     pub halted: bool,
     pub model: Model,
+    /// The 8087, if there is one.
+    pub ndp: Option<Box<I8087>>,
     nmi_prev: bool,
     nmi_pending: bool,
     /// The previous instruction holds off interrupts for one instruction (MOV SS,
@@ -130,6 +136,15 @@ impl X86 {
         s.f(&mut self.nmi_prev);
         s.f(&mut self.nmi_pending);
         s.f(&mut self.inhibit);
+        let mut ndp = self.ndp.is_some();
+        s.f(&mut ndp);
+        if ndp != self.ndp.is_some() {
+            // (a state of a machine with the other setting)
+            self.ndp = ndp.then(Box::default);
+        }
+        if let Some(n) = &mut self.ndp {
+            n.state(s);
+        }
     }
 
     /// Physical address of CS:IP.
@@ -836,7 +851,14 @@ impl X86 {
                 self.ip = ip;
                 29
             }
-            0x9B => 2,
+            0x9B => {
+                if let Some(n) = self.ndp.as_ref().and_then(|n| n.busy(self.cycles)) {
+                    // (an interrupt can come in between)
+                    self.ip = self.start_ip;
+                    return n.min(b.limit().saturating_sub(self.cycles)).max(1) as u32;
+                }
+                2
+            }
             0x9C => {
                 let f = self.flags_word();
                 self.push(b, f);
@@ -1036,8 +1058,12 @@ impl X86 {
                 9
             }
             0xD8..=0xDF => {
+                let at = linear(self.s[CS], self.ip.wrapping_sub(1));
                 self.decode_modrm(b);
-                2
+                let Some(n) = &mut self.ndp else { return 2 };
+                let ea = linear(self.s[self.ea_seg], self.ea_off);
+                let wait = n.esc(b, op, self.modrm, at, ea, self.cycles);
+                wait + self.rmc(2, 11)
             }
             0xE0..=0xE2 => {
                 self.r[CX] = self.r[CX].wrapping_sub(1);

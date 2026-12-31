@@ -77,6 +77,11 @@ pub struct Cx {
     pub up: bool,
     /// an operand was denormal in memory (it is none any more in 80 bits)
     pub small: bool,
+    /// the 8087's ways: every NaN in a calculation is invalid, an overflow gives
+    /// infinity in every rounding mode, the constants are always the nearest
+    pub old: bool,
+    /// its projective infinity (one, without a sign), which it starts with
+    pub projective: bool,
 }
 
 /// A finite number that is not 0: mantissa with bit 63 set, exponent as far as it goes.
@@ -93,6 +98,13 @@ impl F80 {
     /// what an invalid operation gives
     pub const DEFAULT_NAN: F80 = F80 { se: 0xFFFF, m: 3 << 62 };
 
+    /// As its 10 bytes in memory.
+    pub fn bits(self) -> u128 {
+        self.m as u128 | (self.se as u128) << 64
+    }
+    pub fn from_bits(v: u128) -> F80 {
+        F80 { se: (v >> 64) as u16, m: v as u64 }
+    }
     pub fn sign(self) -> bool {
         self.se & 0x8000 != 0
     }
@@ -265,7 +277,7 @@ impl Cx {
             self.ex |= OE;
             if self.masked(OE) {
                 self.ex |= PE;
-                let to_inf = self.rc == 0 || self.rc == if s { 1 } else { 2 };
+                let to_inf = self.old || self.rc == 0 || self.rc == if s { 1 } else { 2 };
                 self.up = to_inf;
                 return if to_inf { F80::inf(s) } else { F80::pack(s, 0x7FFE, !0 << (64 - prec)) };
             }
@@ -299,7 +311,7 @@ impl Cx {
             return None;
         }
         let (sa, sb) = (a.is_snan(), b.is_snan());
-        if sa || sb {
+        if sa || sb || self.old {
             self.ex |= IE;
         }
         // a quiet one goes before a signalling one, else the larger mantissa
@@ -319,7 +331,7 @@ impl Cx {
         match a.class() {
             Class::Unsupported => Some(self.invalid()),
             Class::Nan => {
-                if a.is_snan() {
+                if a.is_snan() || self.old {
                     self.ex |= IE;
                 }
                 Some(a.quiet())
@@ -396,7 +408,7 @@ impl Cx {
             _ => {
                 let b = if op == Op::Sub { b.neg() } else { b };
                 let s = a.sign() != b.sign();
-                if ia && ib && s {
+                if ia && ib && (s || self.projective) {
                     return self.invalid();
                 }
                 if self.denormal(&[a, b]) {
@@ -439,7 +451,7 @@ impl Cx {
         if a.class() == Class::Zero {
             return a;
         }
-        if a.sign() {
+        if a.sign() || (self.projective && a.class() == Class::Infinity) {
             return self.invalid();
         }
         if a.class() == Class::Infinity || self.denormal(&[a]) {
@@ -466,6 +478,14 @@ impl Cx {
             if !quiet || a.is_snan() || b.is_snan() {
                 self.ex |= IE;
             }
+            return Order::Unordered;
+        }
+        if self.projective && (ca == Class::Infinity || cb == Class::Infinity) {
+            if ca == cb {
+                return Order::Equal;
+            }
+            // (nothing is above or below it)
+            self.ex |= IE;
             return Order::Unordered;
         }
         self.denormal(&[a, b]);
@@ -593,7 +613,8 @@ impl Cx {
             Class::Zero => return s,
             Class::Infinity => return s | top << mbits,
             Class::Nan | Class::Unsupported => {
-                let n = self.nan1(a).unwrap_or(a);
+                // (the 8087 stores one as it is)
+                let n = if self.old { a } else { self.nan1(a).unwrap_or(a) };
                 return ((n.sign() as u64) << (ebits + mbits)) | top << mbits | (n.m & !TOP) >> (63 - mbits);
             }
             _ => {}
@@ -625,7 +646,7 @@ impl Cx {
                 return 0;
             }
             self.ex |= PE;
-            let to_inf = self.rc == 0 || self.rc == if n.s { 1 } else { 2 };
+            let to_inf = self.old || self.rc == 0 || self.rc == if n.s { 1 } else { 2 };
             self.up = to_inf;
             return s | if to_inf { top << mbits } else { (top << mbits) - 1 };
         }
@@ -643,7 +664,7 @@ impl Cx {
 
     /// A real number out of memory on its way into a register.
     pub fn widened(&mut self, v: F80) -> F80 {
-        if v.is_snan() {
+        if v.is_snan() && !self.old {
             self.ex |= IE;
             return v.quiet();
         }
@@ -746,7 +767,12 @@ impl Cx {
             return (n, n);
         }
         match a.class() {
+            Class::Infinity if self.old => {
+                let n = self.invalid();
+                return (n, n);
+            }
             Class::Infinity => return (F80::inf(false), a),
+            Class::Zero if self.old => return (F80::ZERO, a),
             Class::Zero => {
                 self.ex |= ZE;
                 return (F80::inf(true), a);
@@ -763,6 +789,9 @@ impl Cx {
     /// One of the constants: rounded by the mode, no exception.
     pub fn constant(&mut self, x: Big) -> F80 {
         let ex = self.ex;
+        if self.old {
+            self.rc = 0;
+        }
         let v = self.round(x.s, x.e, x.m, 64);
         self.ex = ex;
         self.up = false;

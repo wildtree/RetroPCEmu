@@ -34,6 +34,20 @@ choices = [
   { label = "On", label_ja = "あり", value = 1 },
 ]
 
+# The 8087-1 (10MHz) in the socket next to the V30, on its clock. Its presence is not to
+# be seen on any port: software asks the 8087 itself, or the memory switch 3 (bit 4: one
+# next to a V30, bit 3: next to another CPU), which MS-DOS's SWITCH command sets.
+[[switch]]
+name = "fpu"
+label = "Coprocessor (8087)"
+label_ja = "数値データプロセッサ (8087)"
+default = 0
+reset = true
+choices = [
+  { label = "None", label_ja = "なし", value = 0 },
+  { label = "8087-1 (up to 10MHz)", label_ja = "8087-1 (10MHzまで)", value = 1 },
+]
+
 # ======================================================================= memory
 
 [[region]]
@@ -66,4 +80,5 @@ clock = "cpu"
 space = "main"
 iospace = "io"
 int_ack = "pic"
-inputs = { intr = "pic_int" }
+inputs = { intr = "pic_int", fpu = "fpu" }
+outputs = { fpu_int = "fpu_int" }

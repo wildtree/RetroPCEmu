@@ -8,6 +8,13 @@
 
 include = ["parts/pc9801vm2_cpu.toml", "parts/pc98_common.toml"]
 
+# The 8087's interrupt: IR14 (INT 16h) next to an 8086 or V30. (Next to an 80286 or later
+# the FPU has IR8, which is the printer's here.)
+[[device]]
+name = "pic2"
+extend = true
+inputs = { ir6 = "fpu_int" }
+
 # ======================================================================= system ports
 
 # DIP switch 2 (read on 31h; bit n = switch 2-(n+1), 1 = off)

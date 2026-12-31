@@ -1,4 +1,5 @@
-//! The FPU of the 486DX: the registers, and the x87 instructions.
+//! The FPU of the 486DX: the registers, and the x87 instructions. ([`i8087`] is the 8087
+//! next to an 8086 or V30, with the same registers and arithmetic.)
 //!
 //! The arithmetic is in [`float`]. As on the chip, an exception that is not masked
 //! only sets the error summary; the next FPU instruction that waits (or FWAIT) meets it
@@ -7,6 +8,7 @@
 
 pub mod dis;
 pub mod float;
+pub mod i8087;
 #[cfg(test)]
 mod tests;
 
@@ -42,11 +44,13 @@ pub struct Fpu {
     op: u16,
     dp: u32,
     ds: u16,
+    /// an 8087
+    old: bool,
 }
 
 impl Default for Fpu {
     fn default() -> Self {
-        Fpu { r: [F80::ZERO; 8], empty: 0xFF, top: 0, sw: 0, cw: 0x37F, ip: 0, cs: 0, op: 0, dp: 0, ds: 0 }
+        Fpu { r: [F80::ZERO; 8], empty: 0xFF, top: 0, sw: 0, cw: 0x37F, ip: 0, cs: 0, op: 0, dp: 0, ds: 0, old: false }
     }
 }
 
@@ -76,10 +80,14 @@ impl Fpu {
         self.top &= 7;
     }
 
-    /// FNINIT (the registers' contents stay)
+    /// FNINIT (the registers' contents stay; the 8087's condition codes too)
     fn init(&mut self) {
         let r = self.r;
-        *self = Fpu { r, ..Fpu::default() };
+        *self = if self.old {
+            Fpu { r, old: true, cw: i8087::INIT_CW, sw: self.sw & (C0 | C1 | C2 | C3), ..Fpu::default() }
+        } else {
+            Fpu { r, ..Fpu::default() }
+        };
     }
 
     pub fn status(&self) -> u16 {
@@ -154,7 +162,7 @@ impl Fpu {
             2 => 53,
             _ => 64,
         };
-        Cx { rc: (self.cw >> 10) as u8 & 3, prec, mask: self.cw as u8 & 0x3F, ex: 0, up: false, small: false }
+        Cx { rc: (self.cw >> 10) as u8 & 3, prec, mask: self.cw as u8 & 0x3F, ex: 0, up: false, small: false, old: self.old, projective: self.old && self.cw & 0x1000 == 0 }
     }
     fn set_cc(&mut self, cc: u16) {
         self.sw = self.sw & !(C0 | C1 | C2 | C3) | cc;
@@ -170,7 +178,12 @@ impl Fpu {
     /// A register to read is empty (or one to fill is not: `over`). True: masked, go on
     /// with the default NaN.
     fn stack_fault(&mut self, over: bool) -> bool {
-        self.sw = self.sw & !C1 | SF | IE as u16 | if over { C1 } else { 0 };
+        self.sw = if self.old {
+            // (it does not tell the stack from other invalid operations)
+            self.sw | IE as u16
+        } else {
+            self.sw & !C1 | SF | IE as u16 | if over { C1 } else { 0 }
+        };
         self.summary();
         self.cw & 1 != 0
     }
@@ -323,6 +336,11 @@ impl Fpu {
             if self.note(&c) {
                 self.set_st(0, v);
                 if v.class() == Class::Nan {
+                    return;
+                }
+                if self.old && q.is_none() {
+                    // (the others are left as they are)
+                    self.sw |= C2;
                     return;
                 }
                 let q = q.map_or(C2, |q| if q & 4 != 0 { C0 } else { 0 } | if q & 2 != 0 { C3 } else { 0 } | if q & 1 != 0 { C1 } else { 0 });
@@ -563,6 +581,137 @@ impl Fpu {
     }
 }
 
+/// What an instruction with a memory operand reads there, in bytes; 0: it stores. (Without
+/// the control words and the images of FSAVE and FSTENV.)
+fn mem_reads(op: u8, k: u8) -> u32 {
+    match (op, k) {
+        (0xDB, 5) | (0xDF, 4) => 10,
+        (0xDF, 5) => 8,
+        _ if op & 1 == 0 || k == 0 => [4, 4, 8, 2][(op >> 1 & 3) as usize],
+        _ => 0,
+    }
+}
+
+/// The 486's cycles for one.
+fn mem_cycles(op: u8, k: u8) -> u32 {
+    let int = op & 2 != 0;
+    match (op, k) {
+        _ if op & 1 == 0 => (if int { 13 } else { 1 }) + if k & 6 == 2 { 4 } else { arith_op(k).1 },
+        (_, 0) => if int { 13 } else { 3 },
+        (0xDB, 5 | 7) => 6,
+        (0xDF, 4) => 75,
+        (0xDF, 5) => 14,
+        (0xDF, 6) => 175,
+        (0xD9 | 0xDD, _) => 7,
+        _ => 30,
+    }
+}
+
+/// What a store writes, and what it does then.
+struct Stored {
+    v: u128,
+    n: u32,
+    /// it is written (not with some of the exceptions not masked)
+    store: bool,
+    /// there was nothing in ST(0)
+    empty: bool,
+    pop: Pop,
+    c: Cx,
+}
+
+impl Fpu {
+    /// A number in memory: 32 bit real, 32 bit integer, 64 bit real, 16 bit integer (and
+    /// whether it was denormal).
+    fn number(kind: u8, v: u128) -> (F80, bool) {
+        match kind & 3 {
+            0 => F80::from_f32(v as u32),
+            1 => (F80::from_i64(v as i32 as i64), false),
+            2 => F80::from_f64(v as u64),
+            _ => (F80::from_i64(v as i16 as i64), false),
+        }
+    }
+
+    /// An instruction with the operand `v` out of memory.
+    fn mem_in(&mut self, op: u8, k: u8, v: u128) {
+        let kind = (op >> 1) & 3;
+        if op & 1 == 0 {
+            let (v, small) = Fpu::number(kind, v);
+            match k {
+                2 | 3 => self.compare(Some(v), small, false, if k == 2 { Pop::No } else { Pop::One }),
+                _ => self.arith_mem(arith_op(k).0, v, small),
+            }
+            return;
+        }
+        let mut c = self.cx();
+        match (op, k) {
+            (0xDB, 5) => self.load(F80::from_bits(v), &c),
+            (0xDF, 4) => self.load(Cx::from_bcd(v.to_le_bytes()[..10].try_into().unwrap()), &c),
+            (0xDF, 5) => self.load(F80::from_i64(v as i64), &c),
+            _ => {
+                let (v, small) = Fpu::number(kind, v);
+                // a real number is made fit for 80 bits: a signalling NaN is not taken, a
+                // denormal one always is
+                let v = c.widened(v);
+                let room = self.is_empty(7);
+                self.load(v, &c);
+                if small && room {
+                    self.sw |= float::DE as u16;
+                    self.summary();
+                }
+            }
+        }
+    }
+
+    /// One that stores: what goes to memory. [`Fpu::mem_stored`] ends it.
+    fn mem_out(&self, op: u8, k: u8) -> Stored {
+        let kind = (op >> 1) & 3;
+        let (n, pop) = match (op, k) {
+            (0xDB, 7) | (0xDF, 6) => (10, Pop::One),
+            (0xDF, 7) => (8, Pop::One),
+            _ => ([4, 4, 8, 2][kind as usize], if k == 3 { Pop::One } else { Pop::No }),
+        };
+        let empty = self.is_empty(0);
+        let a = if empty { F80::DEFAULT_NAN } else { self.st(0) };
+        let mut c = self.cx();
+        let v: u128 = match (op, k) {
+            (0xDB, 7) => a.bits(),
+            (0xDF, 6) => {
+                let mut w = [0; 16];
+                w[..10].copy_from_slice(&c.to_bcd(a));
+                u128::from_le_bytes(w)
+            }
+            (0xD9, _) => c.to_f32(a) as u128,
+            (0xDD, _) => c.to_f64(a) as u128,
+            _ => c.to_int(a, n * 8) as u128,
+        };
+        // nothing is stored with these not masked
+        let store = if empty { self.cw & 1 != 0 } else { c.ex & !c.mask & (IE | OE | UE) == 0 };
+        Stored { v, n, store, empty, pop, c }
+    }
+    fn mem_stored(&mut self, o: &Stored) {
+        if o.empty {
+            if self.stack_fault(false) {
+                self.pop(o.pop);
+            }
+            return;
+        }
+        self.note(&o.c);
+        if o.store {
+            self.pop(o.pop);
+        }
+    }
+
+    /// The registers, for the debugger.
+    pub fn shown(&self) -> String {
+        let mut s = format!("CW={:04X} SW={:04X}", self.cw, self.status());
+        for i in (0..8).filter(|i| !self.is_empty(*i)) {
+            let v = self.st(i);
+            s.push_str(&format!(" ST{}={:?} ({:e})", i, v, v.to_f64_lossy()));
+        }
+        s
+    }
+}
+
 fn arith_op(k: u8) -> (Op, u32) {
     match k {
         0 => (Op::Add, 10),
@@ -628,17 +777,6 @@ impl I486 {
             self.put_mem(b, off + at, (v >> (at * 8)) as u32 & mask(k), k)?;
         }
         Ok(())
-    }
-
-    /// The operand of D8, DA, DC and DE, and of the loads: 32 bit real, 32 bit integer,
-    /// 64 bit real, 16 bit integer.
-    fn mem_operand<B: Bus486>(&mut self, b: &mut B, kind: u8) -> R<(F80, bool)> {
-        Ok(match kind & 3 {
-            0 => F80::from_f32(self.mem_at(b, 0, 4)?),
-            1 => (F80::from_i64(self.mem_at(b, 0, 4)? as i32 as i64), false),
-            2 => F80::from_f64(self.mem64(b)?),
-            _ => (F80::from_i64(self.mem_at(b, 0, 2)? as i16 as i64), false),
-        })
     }
 
     /// D8h-DFh with the FPU there.
@@ -710,7 +848,7 @@ impl I486 {
                 let at = if self.o32 { 28 } else { 14 };
                 for i in 0..8 {
                     let r = self.fpu.st(i);
-                    self.put_wide(b, at + i as u32 * 10, r.m as u128 | (r.se as u128) << 64, 10)?;
+                    self.put_wide(b, at + i as u32 * 10, r.bits(), 10)?;
                 }
                 self.store_env(b)?;
                 self.fpu.init();
@@ -721,7 +859,7 @@ impl I486 {
                 self.put_mem(b, 0, v, 2)?;
                 self.cyc += 3;
             }
-            (0xD9 | 0xDD | 0xDF, 1) | (0xDB, 4 | 6) | (0xDD, 5) => return Err(UD),
+            (0xD9 | 0xDB | 0xDD | 0xDF, 1) | (0xDB, 4 | 6) | (0xDD, 5) => return Err(UD),
             _ => {
                 self.fpu_wait()?;
                 self.fpu_mem(b, op, k)?;
@@ -741,106 +879,22 @@ impl I486 {
     }
 
     fn fpu_mem<B: Bus486>(&mut self, b: &mut B, op: u8, k: u8) -> R<()> {
-        let kind = (op >> 1) & 3;
-        if op & 1 == 0 {
-            let (v, small) = self.mem_operand(b, kind)?;
-            self.cyc += if kind & 1 != 0 { 13 } else { 1 };
-            match k {
-                2 | 3 => {
-                    self.fpu.compare(Some(v), small, false, if k == 2 { Pop::No } else { Pop::One });
-                    self.cyc += 4;
-                }
-                _ => {
-                    let (o, n) = arith_op(k);
-                    self.fpu.arith_mem(o, v, small);
-                    self.cyc += n;
-                }
-            }
+        self.cyc += mem_cycles(op, k);
+        let n = mem_reads(op, k);
+        if n != 0 {
+            let v = match n {
+                8 => self.mem64(b)? as u128,
+                10 => self.mem80(b, 0)?.bits(),
+                _ => self.mem_at(b, 0, n)? as u128,
+            };
+            self.fpu.mem_in(op, k, v);
             return Ok(());
         }
-        match (op, k) {
-            (_, 0) => {
-                let (v, small) = self.mem_operand(b, kind)?;
-                let mut c = self.fpu.cx();
-                // a real number is made fit for 80 bits: a signalling NaN is not taken, a
-                // denormal one always is
-                let v = c.widened(v);
-                let room = self.fpu.is_empty(7);
-                self.fpu.load(v, &c);
-                if small && room {
-                    self.fpu.sw |= float::DE as u16;
-                    self.fpu.summary();
-                }
-                self.cyc += if kind & 1 != 0 { 13 } else { 3 };
-            }
-            (0xDB, 5) => {
-                let v = self.mem80(b, 0)?;
-                let c = self.fpu.cx();
-                self.fpu.load(v, &c);
-                self.cyc += 6;
-            }
-            (0xDF, 4) => {
-                let v = self.mem80(b, 0)?;
-                let mut d = [0; 10];
-                d[..8].copy_from_slice(&v.m.to_le_bytes());
-                d[8..].copy_from_slice(&v.se.to_le_bytes());
-                let c = self.fpu.cx();
-                self.fpu.load(Cx::from_bcd(&d), &c);
-                self.cyc += 75;
-            }
-            (0xDF, 5) => {
-                let v = self.mem64(b)? as i64;
-                let c = self.fpu.cx();
-                self.fpu.load(F80::from_i64(v), &c);
-                self.cyc += 14;
-            }
-            _ => {
-                // the stores
-                let (n, pop) = match (op, k) {
-                    (0xDB, 7) | (0xDF, 6) => (10, Pop::One),
-                    (0xDF, 7) => (8, Pop::One),
-                    _ => ([4, 4, 8, 2][kind as usize], if k == 3 { Pop::One } else { Pop::No }),
-                };
-                let empty = self.fpu.is_empty(0);
-                let a = if empty { F80::DEFAULT_NAN } else { self.fpu.st(0) };
-                let mut c = self.fpu.cx();
-                let v: u128 = match (op, k) {
-                    (0xDB, 7) => a.m as u128 | (a.se as u128) << 64,
-                    (0xDF, 6) => {
-                        let mut w = [0; 16];
-                        w[..10].copy_from_slice(&c.to_bcd(a));
-                        u128::from_le_bytes(w)
-                    }
-                    (0xD9, _) => c.to_f32(a) as u128,
-                    (0xDD, _) => c.to_f64(a) as u128,
-                    _ => c.to_int(a, n * 8) as u128,
-                };
-                self.cyc += match (op, k) {
-                    (0xDF, 6) => 175,
-                    (0xD9 | 0xDD, _) => 7,
-                    (0xDB, 7) => 6,
-                    _ => 30,
-                };
-                if empty {
-                    if self.fpu.cw & 1 != 0 {
-                        self.put_wide(b, 0, v, n)?;
-                    }
-                    if self.fpu.stack_fault(false) {
-                        self.fpu.pop(pop);
-                    }
-                    return Ok(());
-                }
-                // nothing is stored with these not masked
-                let store = c.ex & !c.mask & (IE | OE | UE) == 0;
-                if store {
-                    self.put_wide(b, 0, v, n)?;
-                }
-                self.fpu.note(&c);
-                if store {
-                    self.fpu.pop(pop);
-                }
-            }
+        let o = self.fpu.mem_out(op, k);
+        if o.store {
+            self.put_wide(b, 0, o.v, o.n)?;
         }
+        self.fpu.mem_stored(&o);
         Ok(())
     }
 

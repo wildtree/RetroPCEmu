@@ -1468,3 +1468,65 @@ fn the_scsi_board_can_be_taken_out() {
     let mut m = idle(&[("scsi_board", 0)]);
     assert_eq!((inp(&mut m, 0xCC0), inp(&mut m, 0xCC4), rd(&m, 0xDC000)), (0xFF, 0xFF, 0xFF));
 }
+
+// ---------------------------------------------------------------- the 8087
+
+/// 1 / 0 with the zero divide not masked: IR14, taken as INT 16h, whose handler reads the
+/// status and clears the exceptions, until which the WAIT stands still. Then 1.5 * 3 as an
+/// integer. (500h: the control word FNINIT leaves, 502h: the status, 504h: the product.)
+fn ndp_program() -> Vec<u8> {
+    let mut a = start();
+    a.vector(0x16, 0x100).movw(0x500, 0x5A5A).movw(0x502, 0x5A5A).movw(0x504, 0x5A5A).movw(0x506, 0x037B).movw(0x508, 3);
+    a.out(0x00, 0x11).out(0x02, 0x08).out(0x02, 0x80).out(0x02, 0x1D);
+    a.out(0x08, 0x11).out(0x0A, 0x10).out(0x0A, 0x07).out(0x0A, 0x09);
+    // unmask the slave and its IR6 (IR14); STI
+    a.out(0x02, 0x7F).out(0x0A, 0xBF).raw(&[0xFB]);
+    // FNINIT / FNSTCW [500h] / WAIT / FLDCW [506h]
+    a.raw(&[0xDB, 0xE3, 0xD9, 0x3E, 0x00, 0x05, 0x9B, 0xD9, 0x2E, 0x06, 0x05]);
+    // WAIT / FLD1 / WAIT / FLDZ / WAIT / FDIVP / WAIT
+    a.raw(&[0x9B, 0xD9, 0xE8, 0x9B, 0xD9, 0xEE, 0x9B, 0xDE, 0xF9, 0x9B]);
+    // FLD1 / FLD1 / FADD ST,ST / FDIVP (0.5) / FLD1 / FADDP (1.5) / FIMUL [508h] / FISTP [504h]
+    for i in [[0xD9, 0xE8], [0xD9, 0xE8], [0xD8, 0xC0], [0xDE, 0xF9], [0xD9, 0xE8], [0xDE, 0xC1]] {
+        a.raw(&i).raw(&[0x9B]);
+    }
+    a.raw(&[0xDE, 0x0E, 0x08, 0x05, 0x9B, 0xDF, 0x1E, 0x04, 0x05, 0x9B, 0xFA, 0xF4]);
+    // the handler: FNSTSW [502h] / FNCLEX / EOI to both
+    a.at(0x100).raw(&[0x50, 0xDD, 0x3E, 0x02, 0x05, 0xDB, 0xE2]).out(0x08, 0x20).out(0x00, 0x20).raw(&[0x58, 0xCF]);
+    a.b
+}
+
+#[test]
+fn the_8087_and_its_interrupt() {
+    // none, as it comes: the escapes do nothing
+    let mut m = machine(&ndp_program(), &[]);
+    m.run_for(10 * MS);
+    assert_eq!([0x500, 0x502, 0x504].map(|a| word(&m, a)), [0x5A5A; 3]);
+    assert!(m.debug_state("cpu").unwrap().contains("HLT"));
+
+    for clock10 in [0, 1] {
+        let mut m = machine(&ndp_program(), &[("fpu", 1), ("clock10", clock10)]);
+        m.run_for(10 * MS);
+        assert_eq!(word(&m, 0x500), 0x03FF);
+        assert_eq!(word(&m, 0x502) & 0x84, 0x84);
+        assert_eq!(word(&m, 0x504), 4, "4.5 to the nearest even one");
+        assert_eq!(m.signal_value("fpu_int"), Some(0));
+        assert!(m.debug_state("cpu").unwrap().contains("HLT"));
+    }
+}
+
+#[test]
+fn the_8087_is_part_of_a_saved_state() {
+    // FNINIT / FLDPI / HLT
+    let prog = [0xFA, 0xDB, 0xE3, 0x9B, 0xD9, 0xEB, 0xF4];
+    let mut m = machine(&prog, &[("fpu", 1)]);
+    m.run_for(MS);
+    let s = m.save_state();
+    let shown = m.debug_state("cpu").unwrap();
+    assert!(shown.contains("8087 CW=03FF") && shown.contains("ST0=4000:C90FDAA22168C235"), "{}", shown);
+    // also into a machine that has none
+    for sw in [1, 0] {
+        let mut n = machine(&[0xFA, 0xF4], &[("fpu", sw)]);
+        assert!(n.load_state(&s).unwrap().is_empty());
+        assert_eq!(n.debug_state("cpu").unwrap(), shown);
+    }
+}

@@ -382,11 +382,8 @@ impl Device for I486Device {
             if c.shutdown { " SHUTDOWN" } else { "" }
         );
         if c.has_fpu {
-            s.push_str(&format!("\nFPU CW={:04X} SW={:04X}", c.fpu.cw, c.fpu.status()));
-            for i in (0..8).filter(|i| !c.fpu.is_empty(*i)) {
-                let v = c.fpu.st(i);
-                s.push_str(&format!(" ST{}={:?} ({:e})", i, v, v.to_f64_lossy()));
-            }
+            s.push_str("\nFPU ");
+            s.push_str(&c.fpu.shown());
         }
         if !self.trace.is_empty() {
             s.push_str("\nrecent PCs:");

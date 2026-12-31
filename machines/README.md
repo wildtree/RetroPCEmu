@@ -38,7 +38,7 @@ Rust のビルドが必要なのは、**新しい種類のチップ**を追加�
 | `parts/sound_board2.toml` | PC-8801-23 サウンドボード II (YM2608 OPNA、A8h〜ABh、ADPCM RAM 256KB。サブアセンブリ。PC-8801FH で使用) |
 | `parts/pc9801vm2_hw.toml` | PC-9801VM2 のハードウェア一式 (BIOS と FONT の領域とハードディスクインターフェイスは読み込む側が決める: `pc9801vm2.toml` は SCSI、`pc9801vm2_compat.toml` は SASI `pc98_sasi` (スイッチ `hdd_board` で外せる)。`pc9801vm2.toml`・`pc9801vm2_compat.toml` が使う) |
 | `parts/pc98_common.toml` | PC-98 に共通のハードウェア (割り込み、DMA、タイマ、キーボード、画面、フロッピー、RS-232C、マウス、26K ほか)。CPU・メモリマップ・タイマのクロックは読み込む側が決める |
-| `parts/pc9801vm2_cpu.toml` | PC-9801VM2 の V30 とクロック、メモリ (`parts/pc9801vm2_hw.toml` が使う) |
+| `parts/pc9801vm2_cpu.toml` | PC-9801VM2 の V30 とクロック、メモリ、8087 (スイッチ `fpu`) (`parts/pc9801vm2_hw.toml` が使う) |
 | `parts/pc98_486_hw.toml` | 486 の PC-98 のハードウェア一式 (`pc98_common.toml` に、1MB より上のメモリと窓、バンク、A20、EGC、IDE、ソフトウェア DIP スイッチほかを足したもの。CPU のクロックと ROM の領域は読み込む側が決める) |
 | `parts/pc9821_hw.toml` | PC-9821A シリーズのハードウェア一式 (`pc98_486_hw.toml` に、PEGC と、4GB の終わりの 1MB を足し、PC-9801-26K を `pc9801_86.toml` に替えたもの) |
 | `parts/pc9801_26k.toml` | PC-9801-26K サウンドボード (YM2203、188h / 18Ah、任意の SOUND.ROM を CC000h に。サブアセンブリ) |
@@ -415,6 +415,7 @@ layers = [                      # 奥から手前へ
 | `z80` | Z80 CPU | `space`, `iospace`, `int_ack`, `int_vector`, `m1_wait`, 調査用 `trace`/`trace_len`/`trace_freeze_pc`/`trace_freeze_after`; in: `int`, `nmi`, `m1_wait` (式で M1 ウェイト。指定すると `m1_wait` 値より優先), `busreq` (0 以外の間は命令の切れ目で止まり、状態はそのまま。FM-7 の Z80 カード) |
 | `mc68000` | MC68000 CPU (24 ビットアドレス。アドレスエラー、バスエラー (`bus_error`: マップの無いアドレス)、トレース、STOP、RESET 命令) | `space`, `reset_base` (リセットベクタを読むアドレス), `bus_error`, `int_ack` (レベル → ベクタを返す部品。他のレベルはオートベクタ); in: `irq1`〜`irq7` (7 は立ち上がりで受け付ける); out: `reset` |
 | `mc68030` | MC68030 / MC68EC030 CPU (68020・68030 の追加命令とアドレッシング、VBR・CACR、割り込みとマスターの 2 つのスタック、例外フレームの形式 0・1・2・A・B。バスエラーは命令を取り消し、RTE でやり直す。MMU のレジスタは読み書きできるだけで変換はしない。入力 `fpu` が 1 なら MC68882 が付く: 全命令、10 進形式、`FSAVE`、例外。無ければその命令はライン F 例外。時間はキャッシュとバスの待ちを入れた近似) | `mc68000` と同じもの、`areas` (64KB 単位の範囲ごとのバス: `{ range, width = 8 / 16 / 32, cycles, cache }`。速さだけに効く); in: `fpu` (リセットのときに見る) |
+| `v30` / `i8086` | V30 (80186 の追加命令と V30 の拡張命令込み) / 8086 CPU。入力 `fpu` が 1 なら 8087 が付く (リセットのときに見る) | `space`, `iospace`, `int_ack`; in: `intr`, `nmi`, `fpu`; out: `fpu_int` (8087 の割り込み) |
 | `i486sx` | i486SX CPU (リアル・プロテクト・仮想 86 モード、ページング。FPU なし)。リセットは FFFFFFF0h から | `space`, `iospace`, `int_ack`, `int_vector`, `reset_port` (書くと CPU だけリセット), `top_rom` (4GB の終わりに見える、1MB の終わりのバイト数。既定 128KB), `top_map` (代わりに、4GB の最後の 1MB を置く空間の番地), `chip_id` (リセット後の DX), `fill_port` (読むと bit 2 が、データの読み込みで内蔵キャッシュの行が埋まったかを示す。PC-98 は 43Dh), 調査用 `trace`/`trace_len`; in: `intr` (レベル), `nmi` (立ち上がり), `a20` (既定 1), `reset` (立ち上がりで CPU だけリセット) |
 | `i486dx` | FPU のある i486DX。ほかは `i486sx` と同じ。x87 の全命令を 80 ビットで計算する | `i486sx` のものと `fpu_port` (書くと、エラーで止めていた FPU が先へ進む。PC-98 は F8h); out: `ferr` (CR0.NE = 0 のときの FPU のエラー) |
 | `m6809` | MC6809 CPU (I/O 空間は無く、周辺はメモリマップに置く) | `space`, 調査用 `trace`/`trace_len`; in: `irq`, `firq` (レベル), `nmi` (立ち上がりで受け付ける。プログラムが S を設定するまでは無視), `halt` (0 でない間、命令の切れ目で止まる) |

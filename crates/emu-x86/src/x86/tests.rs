@@ -8,6 +8,8 @@ struct TestBus {
     vector: u8,
     acks: u32,
     limit: u64,
+    /// the 8087's INT
+    ndp: bool,
 }
 
 impl X86Bus for TestBus {
@@ -37,11 +39,14 @@ impl X86Bus for TestBus {
     fn limit(&self) -> u64 {
         self.limit
     }
+    fn fpu_int(&mut self, on: bool) {
+        self.ndp = on;
+    }
 }
 
 /// `prog` at 0100:0000 (CS = 100h), DS = ES = 200h, SS = 300h, SP = 1000h.
 fn setup(prog: &[u8]) -> (X86, TestBus) {
-    let mut bus = TestBus { mem: vec![0; 0x10_0000], io: vec![], io_in: 0, intr: false, vector: 0, acks: 0, limit: u64::MAX };
+    let mut bus = TestBus { mem: vec![0; 0x10_0000], io: vec![], io_in: 0, intr: false, vector: 0, acks: 0, limit: u64::MAX, ndp: false };
     bus.mem[0x1000..0x1000 + prog.len()].copy_from_slice(prog);
     let mut c = X86::new(Model::V30);
     c.s = [0x200, 0x100, 0x300, 0x200];
@@ -394,4 +399,157 @@ fn disassembles() {
     let i = crate::dis::disasm(0x1009, &mut rd);
     assert_eq!(i.text, "JMP FD00:0000");
     assert_eq!(i.target, Some(0xFD000));
+}
+
+// ------------------------------------------------------------------ the 8087
+
+/// As [`setup`], with an 8087.
+fn setup87(prog: &[u8]) -> (X86, TestBus) {
+    let (mut c, b) = setup(prog);
+    c.ndp = Some(Box::default());
+    (c, b)
+}
+fn word(b: &TestBus, at: usize) -> u16 {
+    u16::from_le_bytes([b.mem[at], b.mem[at + 1]])
+}
+/// The operands: 0200:0000.
+const D: usize = 0x2000;
+
+#[test]
+fn ndp_is_told_from_none_and_from_later_ones() {
+    // FNINIT / FNSTCW [0] / FNSTSW [2]
+    let prog = [0xDB, 0xE3, 0xD9, 0x3E, 0, 0, 0xDD, 0x3E, 2, 0];
+    let (mut c, mut b) = setup(&prog);
+    b.mem[D..D + 4].fill(0x5A);
+    run_to(&mut c, &mut b, 10);
+    assert_eq!((word(&b, D), word(&b, D + 2)), (0x5A5A, 0x5A5A));
+    let (mut c, mut b) = setup87(&prog);
+    b.mem[D..D + 4].fill(0x5A);
+    run_to(&mut c, &mut b, 10);
+    assert_eq!((word(&b, D), word(&b, D + 2) & 0xFF & !0x80), (0x03FF, 0));
+    // FNENI / FNSTCW / FNDISI / FNSTCW: the interrupt enable mask is there
+    let (mut c, mut b) = setup87(&[0xDB, 0xE0, 0xD9, 0x3E, 0, 0, 0xDB, 0xE1, 0xD9, 0x3E, 2, 0]);
+    run_to(&mut c, &mut b, 12);
+    assert_eq!((word(&b, D), word(&b, D + 2)), (0x037F, 0x03FF));
+    // 1/0 and -1/0 are the same infinity: FLD1 FLDZ FDIV / FLD ST / FCHS / FCOMPP / FSTSW
+    let prog = [0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9, 0xD9, 0xC0, 0xD9, 0xE0, 0xDE, 0xD9, 0x9B, 0xDD, 0x3E, 0, 0];
+    let (mut c, mut b) = setup87(&prog);
+    run_to(&mut c, &mut b, 17);
+    assert_eq!(word(&b, D) & 0x4500, 0x4000);
+    // what only the 387 has does nothing: FSIN, FNSTSW AX
+    let (mut c, mut b) = setup87(&[0xD9, 0xE8, 0xD9, 0xFE, 0xDF, 0xE0]);
+    run_to(&mut c, &mut b, 6);
+    assert_eq!((c.ndp.as_ref().unwrap().fpu.st(0), c.r[AX]), (crate::fpu::float::F80::ONE, 0));
+}
+
+#[test]
+fn ndp_calculates_beside_the_cpu() {
+    // FLD QWORD [0] / WAIT / FMUL QWORD [8] / WAIT / FSTP QWORD [10h] / WAIT
+    let (mut c, mut b) = setup87(&[0xDD, 0x06, 0, 0, 0x9B, 0xDC, 0x0E, 8, 0, 0x9B, 0xDD, 0x1E, 0x10, 0, 0x9B]);
+    b.mem[D..D + 8].copy_from_slice(&1.1f64.to_le_bytes());
+    b.mem[D + 8..D + 16].copy_from_slice(&(-2.3f64).to_le_bytes());
+    run_to(&mut c, &mut b, 15);
+    assert_eq!(b.mem[D + 16..D + 24], (1.1 * -2.3f64).to_le_bytes());
+    // 46 + 161 + 100 clocks, and little more
+    assert!((300..340).contains(&c.cycles), "{}", c.cycles);
+    // FSQRT, and the CPU goes on: the WAIT after it takes what is left of its 183 clocks
+    let (mut c, mut b) = setup87(&[0xD9, 0xE8, 0x9B, 0xD9, 0xFA, 0x90, 0x90, 0x9B]);
+    run_to(&mut c, &mut b, 5);
+    let t = c.cycles;
+    run_to(&mut c, &mut b, 7);
+    assert!(c.cycles - t < 10);
+    run_to(&mut c, &mut b, 8);
+    assert!((180..200).contains(&(c.cycles - t)), "{}", c.cycles - t);
+}
+
+#[test]
+fn ndp_wait_can_be_interrupted() {
+    // STI / FLDPI / FYL2X (950 clocks) / WAIT
+    let (mut c, mut b) = setup87(&[0xFB, 0xD9, 0xEB, 0xD9, 0xEB, 0xD9, 0xF1, 0x9B]);
+    run_to(&mut c, &mut b, 7);
+    b.limit = c.cycles + 100;
+    c.run(&mut b);
+    assert_eq!(c.ip, 7);
+    b.intr = true;
+    b.vector = 8;
+    b.limit = u64::MAX;
+    b.mem[0x20..0x24].copy_from_slice(&[0x80, 0, 0, 1]);
+    c.step(&mut b);
+    // it returns to the WAIT
+    assert_eq!((c.ip, word(&b, 0x3000 + 0xFFA)), (0x80, 7));
+}
+
+#[test]
+fn ndp_exceptions() {
+    // FNINIT / FLDCW [0] / FLD1 / FLDZ / ES: FDIVP / WAIT
+    let prog = [0xDB, 0xE3, 0xD9, 0x2E, 0, 0, 0xD9, 0xE8, 0xD9, 0xEE, 0x26, 0xDE, 0xF9, 0x9B];
+    let (mut c, mut b) = setup87(&prog);
+    // zero divide not masked, interrupts let through
+    b.mem[D..D + 2].copy_from_slice(&0x037Bu16.to_le_bytes());
+    run_to(&mut c, &mut b, 13);
+    assert!(b.ndp);
+    // BUSY stays: WAIT does not end
+    steps(&mut c, &mut b, 100);
+    assert_eq!(c.ip, 13);
+    // the handler: FNSTENV [10h] / FNCLEX / WAIT
+    b.mem[0x1080..0x1087].copy_from_slice(&[0xD9, 0x36, 0x10, 0, 0xDB, 0xE2, 0x9B]);
+    c.ip = 0x80;
+    run_to(&mut c, &mut b, 0x87);
+    assert!(!b.ndp);
+    // the image: two numbers in the registers still, the address of the escape (behind
+    // its prefix) and its code
+    assert_eq!((word(&b, D + 0x10), word(&b, D + 0x12) & 0x3884), (0x037B, 6 << 11 | 0x84));
+    assert_eq!((word(&b, D + 0x16), word(&b, D + 0x18)), (0x100B, 0x06F9));
+    // with the interrupt enable mask set there is no interrupt
+    let (mut c, mut b) = setup87(&prog);
+    b.mem[D..D + 2].copy_from_slice(&0x03FBu16.to_le_bytes());
+    run_to(&mut c, &mut b, 13);
+    assert!(!b.ndp && c.ndp.as_ref().unwrap().fpu.pending());
+}
+
+#[test]
+fn ndp_saves_and_restores() {
+    // FLDPI / FLD QWORD [0] / FNSAVE [100h] / WAIT / FRSTOR [100h] / WAIT / FSTP QWORD [8]
+    let prog = [0xD9, 0xEB, 0xDD, 0x06, 0, 0, 0xDD, 0x36, 0, 1, 0x9B, 0xDD, 0x26, 0, 1, 0x9B, 0xDD, 0x1E, 8, 0];
+    let (mut c, mut b) = setup87(&prog);
+    // (addresses of 20 bits)
+    c.s[DS] = 0x8000;
+    let d = 0x80000;
+    b.mem[d..d + 8].copy_from_slice(&1.5f64.to_le_bytes());
+    run_to(&mut c, &mut b, 11);
+    let f = &c.ndp.as_ref().unwrap().fpu;
+    assert!(f.is_empty(0) && f.cw == 0x3FF);
+    assert_eq!((word(&b, d + 0x100), word(&b, d + 0x102), word(&b, d + 0x104)), (0x3FF, 6 << 11, 0x0FFF));
+    assert_eq!([0x106, 0x108, 0x10A, 0x10C].map(|o| word(&b, d + o)), [0x1002, 0x0506, 0, 0x8000]);
+    run_to(&mut c, &mut b, 20);
+    assert_eq!(b.mem[d + 8..d + 16], 1.5f64.to_le_bytes());
+    assert_eq!(c.ndp.as_ref().unwrap().fpu.st(0).to_f64_lossy(), std::f64::consts::PI);
+}
+
+#[test]
+fn ndp_any_nan_is_invalid() {
+    // FLD QWORD [0] / FADD QWORD [0] / FNSTSW [8]
+    let prog = [0xDD, 0x06, 0, 0, 0xDD, 0x3E, 8, 0, 0xDC, 0x06, 0, 0, 0xDD, 0x3E, 10, 0];
+    let (mut c, mut b) = setup87(&prog);
+    b.mem[D..D + 8].copy_from_slice(&f64::NAN.to_le_bytes());
+    run_to(&mut c, &mut b, 16);
+    // (not when it is loaded; and no stack fault bit)
+    assert_eq!((word(&b, D + 8) & 0x7F, word(&b, D + 10) & 0x7F), (0, 1));
+    // an empty stack: FNINIT / FADD
+    let (mut c, mut b) = setup87(&[0xDB, 0xE3, 0xD8, 0xC1, 0xDD, 0x3E, 8, 0]);
+    run_to(&mut c, &mut b, 8);
+    assert_eq!(word(&b, D + 8) & 0x7F, 1);
+}
+
+#[test]
+fn ndp_disassembles() {
+    let rd = |bytes: Vec<u8>| crate::dis::disasm(0, &mut |a| *bytes.get(a as usize).unwrap_or(&0));
+    for (code, text) in [
+        (vec![0x26, 0xDD, 0x06, 0x34, 0x12], "FLD QWORD PTR ES:[1234h]"),
+        (vec![0xDE, 0xC1], "FADDP ST(1),ST"),
+        (vec![0xDB, 0xE3], "FNINIT"),
+    ] {
+        let i = rd(code.clone());
+        assert_eq!((i.text.as_str(), i.bytes.len()), (text, code.len()));
+    }
 }

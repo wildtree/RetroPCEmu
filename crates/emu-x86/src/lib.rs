@@ -10,7 +10,8 @@
 //! int_ack = "pic"         # device answering INTA with the vector number
 //! int_vector = 0xFF       # vector when there is no int_ack device
 //! trace = false           # keep the last 4096 PCs (shown by --dump)
-//! inputs = { intr = "pic_int", nmi = 0 }
+//! inputs = { intr = "pic_int", nmi = 0, fpu = "fpu_fitted" }   # fpu 1 at a reset: there is an 8087
+//! outputs = { fpu_int = "fpu_error" }                          # its INT line
 //! ```
 //!
 //! `intr` is a level (taken while IF = 1), `nmi` is taken on its rising edge.
@@ -45,6 +46,9 @@ pub struct X86Device {
     io: IoId,
     intr: SigId,
     nmi: SigId,
+    /// Whether there is an 8087, looked at when the machine is reset.
+    fpu: SigId,
+    fpu_int: SigId,
     ack: Option<DevId>,
     int_vector: u8,
     trace: Vec<u32>,
@@ -59,6 +63,8 @@ impl X86Device {
             io: bc.iospace("iospace")?,
             intr: bc.input("intr", 0),
             nmi: bc.input("nmi", 0),
+            fpu: bc.input("fpu", 0),
+            fpu_int: bc.output("fpu_int"),
             ack: bc.device("int_ack")?,
             int_vector: bc.int("int_vector", 0xFF) as u8,
             trace: if bc.bool("trace", false) { vec![0; bc.int("trace_len", 4096).max(64) as usize] } else { vec![] },
@@ -73,6 +79,7 @@ struct Bus<'x, 'a> {
     io: IoId,
     intr: SigId,
     nmi: SigId,
+    fpu_int: SigId,
     ack: Option<DevId>,
     int_vector: u8,
 }
@@ -121,11 +128,16 @@ impl X86Bus for Bus<'_, '_> {
     fn sync(&mut self, cycles: u64) {
         self.ctx.sync_cycles(cycles);
     }
+    fn fpu_int(&mut self, on: bool) {
+        self.ctx.set_signal(self.fpu_int, on as u32);
+    }
 }
 
 impl Device for X86Device {
-    fn reset(&mut self, _ctx: &mut Ctx) {
+    fn reset(&mut self, ctx: &mut Ctx) {
+        self.core.ndp = (ctx.signal(self.fpu) != 0).then(Box::default);
         self.core.reset();
+        ctx.set_signal(self.fpu_int, 0);
     }
 
     fn is_cpu(&self) -> bool {
@@ -142,7 +154,7 @@ impl Device for X86Device {
         }
         ctx.wait = 0;
         let dbg = ctx.dbg_active();
-        let mut bus = Bus { ctx, space: self.space, io: self.io, intr: self.intr, nmi: self.nmi, ack: self.ack, int_vector: self.int_vector };
+        let mut bus = Bus { ctx, space: self.space, io: self.io, intr: self.intr, nmi: self.nmi, fpu_int: self.fpu_int, ack: self.ack, int_vector: self.int_vector };
         if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {
@@ -195,6 +207,10 @@ impl Device for X86Device {
             c.r[0], c.r[3], c.r[1], c.r[2], c.r[4], c.r[5], c.r[6], c.r[7], c.s[1], c.s[3], c.s[0], c.s[2], c.ip, c.flags_word(),
             if c.halted { " HLT" } else { "" }
         );
+        if let Some(n) = &c.ndp {
+            s.push_str("\n8087 ");
+            s.push_str(&n.fpu.shown());
+        }
         if !self.trace.is_empty() {
             s.push_str("\nrecent PCs:");
             let n = 32.min(self.trace.len());
