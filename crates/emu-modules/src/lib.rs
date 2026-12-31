@@ -47,6 +47,24 @@ pub fn builtin_machines() -> Vec<(&'static str, String)> {
     v
 }
 
+/// The machine a visitor's link asks for (`?m=SlimeDungeon98`) among those offered,
+/// (file, name) each: by its name, or else by its file name with or without ".toml".
+/// Upper and lower case are the same.
+pub fn find_machine<'a>(machines: impl Iterator<Item = (&'a str, &'a str)>, asked: &str) -> Option<usize> {
+    let asked = asked.to_lowercase();
+    let mut by_file = None;
+    for (i, (file, name)) in machines.enumerate() {
+        if name.to_lowercase() == asked {
+            return Some(i);
+        }
+        let file = file.to_lowercase();
+        if by_file.is_none() && (file == asked || file.strip_suffix(".toml") == Some(asked.as_str())) {
+            by_file = Some(i);
+        }
+    }
+    by_file
+}
+
 /// FM-7-COMPAT's built-in ROMs under the file names the FM-7 uses (fm7.toml), so
 /// they can serve as the FM-7's ROM files: (name, image).
 pub fn fm7_compat_roms() -> Vec<(&'static str, &'static [u8])> {
@@ -315,6 +333,19 @@ impl SiteConfig {
 #[cfg(test)]
 mod site_tests {
     use super::*;
+
+    #[test]
+    fn a_link_names_a_machine() {
+        let m = [("msx2.toml", "MSX2"), ("slime98.toml", "SlimeDungeon98"), ("x.toml", "MSX2+"), ("y.toml", "slime98")];
+        let find = |a: &str| find_machine(m.iter().copied(), a);
+        assert_eq!(find("SlimeDungeon98"), Some(1));
+        assert_eq!(find("slimedungeon98"), Some(1));
+        assert_eq!(find("MSX2+"), Some(2));
+        assert_eq!((find("x"), find("X.TOML")), (Some(2), Some(2)));
+        // a name goes before a file name
+        assert_eq!(find("slime98"), Some(3));
+        assert_eq!((find("PC-8801FH"), find("")), (None, None));
+    }
 
     #[test]
     fn site_config_limits_and_orders_machines() {

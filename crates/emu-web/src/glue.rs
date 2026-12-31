@@ -32,6 +32,12 @@ extern "C" {
     pub fn language() -> String;
     #[wasm_bindgen(js_name = dataBase)]
     pub fn data_base() -> String;
+    /// The machine the page's address asks for (`?m=`).
+    #[wasm_bindgen(js_name = askedMachine)]
+    pub fn asked_machine() -> Option<String>;
+    /// An address with `?m=` asks for this machine from now on ("": for none).
+    #[wasm_bindgen(js_name = setAskedMachine)]
+    pub fn set_asked_machine(name: &str);
 
     #[wasm_bindgen(js_name = audioRate)]
     pub fn audio_rate() -> f64;

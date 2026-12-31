@@ -416,6 +416,9 @@ pub struct WebApp {
     /// size of the interface (1.0, 1.25, 1.5)
     ui_scale: f32,
     message: Option<(String, Instant)>,
+    /// a notice about the page itself (site.toml, the address), over the screen for a
+    /// while: the images put in at the start take the status bar's place for notices
+    start_note: Option<(String, Instant)>,
     char_input: bool,
     pad_mode: PadMode,
     /// browser pad index -> (joystick port, last state sent)
@@ -531,6 +534,11 @@ impl WebApp {
             Some(("site", _)) => menu.iter().any(|(r, _)| r.key() == *k),
             _ => site.open_definitions,
         });
+        // the address (`?m=SlimeDungeon98`) goes first, among those the site offers
+        let asked = glue::asked_machine();
+        let found = asked.as_deref().and_then(|a| emu_modules::find_machine(menu.iter().map(|(r, n)| (r.file(), n.as_str())), a)).map(|i| menu[i].0.key());
+        let asked_note = asked.filter(|_| found.is_none()).map(|a| format!("{}: {}", a, t("この機種はこのサイトにありません", "this site has no such machine")));
+        let saved = found.or(saved);
         // the default: the site's first machine, or the PC-8801FH when it offers all
         let default = if site.machines.is_some() { menu.first() } else { menu.iter().find(|(r, _)| r.file() == "pc8801fh.toml").or(menu.first()) };
         let mref = saved
@@ -577,6 +585,7 @@ impl WebApp {
             panel_x: 0.0,
             ui_scale: glue::pref_get("ui_scale").and_then(|v| v.parse().ok()).filter(|z: &f32| (0.5..=3.0).contains(z)).unwrap_or(1.0),
             message: None,
+            start_note: None,
             char_input,
             pad_mode: PadMode::Off,
             pad_sent: HashMap::new(),
@@ -625,8 +634,9 @@ impl WebApp {
             egui_keys: false,
         };
         glue::set_muted(app.muted);
-        if let Some(n) = site_note {
-            app.notify(n);
+        if let Some(n) = site_note.or(asked_note) {
+            log::warn!("{}", n);
+            app.start_note = Some((n, Instant::now()));
         }
         // a saved user definition: load the list first, then that machine
         let inbox = app.inbox.clone();
@@ -729,6 +739,17 @@ impl WebApp {
             let locked = settings_locked(&res).await;
             inbox.borrow_mut().push(Done::Machine(r, res, roms, locked));
         });
+    }
+
+    /// The visitor chose this machine: an address that asked for another follows, so
+    /// that loading the page again does not bring that one back.
+    fn change_machine(&mut self, r: MachineRef) {
+        glue::set_asked_machine(&match &r {
+            // (not one of the site's: it is found as the last one used)
+            MachineRef::User(..) => String::new(),
+            _ => r.name().unwrap_or_default(),
+        });
+        self.load(r);
     }
 
     fn reload(&mut self) {
@@ -1258,7 +1279,7 @@ impl WebApp {
         });
         self.user_machines.retain(|(f, _)| *f != name);
         self.user_machines.push((name.clone(), data.clone()));
-        self.load(MachineRef::User(name, data));
+        self.change_machine(MachineRef::User(name, data));
     }
 
     // ------------------------------------------------------------ actions
@@ -1267,7 +1288,7 @@ impl WebApp {
         match a {
             Action::Reset => self.reset_machine(None),
             Action::ResetHolding(i) => self.reset_machine(Some(i)),
-            Action::LoadMachine(r) => self.load(r),
+            Action::LoadMachine(r) => self.change_machine(r),
             Action::OpenMachineDef => self.pick(Purpose::MachineDef, ".toml", false),
             Action::InsertDialog(_) if self.media_locked() => {}
             Action::InsertDialog(slot) => {
@@ -2178,9 +2199,15 @@ impl WebApp {
                 });
             });
             rects.push(st.response.rect);
-        } else if let Some((msg, at)) = &self.message {
+        } else if let Some((msg, at)) = self.message.as_ref().filter(|_| self.start_note.is_none()) {
             if at.elapsed() < Duration::from_secs(5) {
                 emu_ui::toast(ctx, msg);
+            }
+        }
+        if let Some((msg, at)) = &self.start_note {
+            emu_ui::toast(ctx, msg);
+            if at.elapsed() > Duration::from_secs(10) {
+                self.start_note = None;
             }
         }
 

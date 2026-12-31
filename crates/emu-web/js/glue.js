@@ -112,6 +112,33 @@ export function hardwareKeyboard() {
 }
 export function setUnsaved(on) { unsaved = on; }
 export function language() { return navigator.language || ''; }
+
+// `?m=<machine>` in the page's address: the machine to start with. Taken apart by hand,
+// as URLSearchParams would read the "+" of a name as a space.
+const addressParts = () => location.search.replace(/^\?/, '').split('&').filter((p) => p !== '');
+const isMachinePart = (p) => p === 'm' || p.startsWith('m=');
+
+/** The machine the address asks for, or undefined. */
+export function askedMachine() {
+    const p = addressParts().find(isMachinePart);
+    if (!p) return undefined;
+    let name = p.slice(2);
+    try { name = decodeURIComponent(name); } catch { /* as it is written */ }
+    return name.trim() || undefined;
+}
+
+/** An address that asks for a machine asks for this one now ("": for none). One
+ *  that does not ask stays as it is. */
+export function setAskedMachine(name) {
+    const parts = addressParts();
+    if (!parts.some(isMachinePart)) return;
+    const rest = parts.filter((p) => !isMachinePart(p));
+    if (name) rest.unshift('m=' + encodeURIComponent(name));
+    try {
+        history.replaceState(history.state, '', location.pathname + (rest.length ? '?' + rest.join('&') : '') + location.hash);
+    } catch { /* the address stays */ }
+}
+
 export function dataBase() { return (window.EMU_CONFIG && window.EMU_CONFIG.data) || 'data/'; }
 
 // ------------------------------------------------------------------ sound

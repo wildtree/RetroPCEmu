@@ -5,6 +5,7 @@
 # The machines offered, in menu order: file names in machines/ ("msx2.toml") or
 # machine names ("PC-8801FH"). The first is the default.
 # machines = ["pc8801fh.toml", "msx2.toml"]
+# A link can pick one of them: https://<site>/?m=PC-8801FH
 
 # false hides "Open definition..." and ignores definition files dropped on the
 # page or stored in visitors' browsers earlier.
