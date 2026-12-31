@@ -141,6 +141,16 @@ pub async fn roms_locked(machine: &str) -> bool {
     }
 }
 
+/// Does the site keep this machine's settings as its definition has them
+/// (`lock_settings`)?
+pub async fn settings_locked(machine: &str) -> bool {
+    match media_config(machine).await {
+        None => false,
+        Some(Ok(m)) => m.lock_settings,
+        Some(Err(_)) => true,
+    }
+}
+
 async fn find_rom(machine: &str, file: &str, browser: bool) -> Option<(Vec<u8>, RomSrc)> {
     let prefix = rom_key(machine, "");
     let want = file.to_lowercase();

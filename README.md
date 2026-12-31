@@ -135,7 +135,7 @@ sh packaging/web/build.sh --font <日本語フォント>
                                   open_definitions = false
   machines/shiba88.toml           machines/pc8801fh_ipl.toml のコピーで name = "SHIBA88" に
                                   (keyboard = "pad" にすると画面キーボードがゲームパッドだけになる)
-  data/SHIBA88/media.toml         disk = ["SHIBA88.D88"]、lock_media / lock_roms / lock_download = true、
+  data/SHIBA88/media.toml         disk = ["SHIBA88.D88"]、lock_media / lock_roms / lock_download / lock_settings = true、
                                   [insert] fdd0 = "DISK/SHIBA88.D88"
   data/SHIBA88/DISK/SHIBA88.D88
   ```
@@ -184,12 +184,26 @@ sh packaging/web/build.sh --font <日本語フォント>
   lock_media = true    # サーバーのイメージだけ (ファイルを開く・ドロップは不可。ブランクディスク・新しいテープは可)
   lock_roms = true     # サーバーの ROM (data/<マシン名>/ROM) と内蔵 ROM だけ (ROM の追加・ブラウザ内の ROM は使わない)
   lock_download = true # ドライブのイメージをダウンロードできない
+  lock_settings = true # 「設定」にマシンの設定 (スイッチ、電池で保持する記憶、RS-232C) を出さない
   ```
   `lock_media` でも、サーバーのイメージどうしなら「サーバー ▶」からいつでも入れ替えられます (複数枚組のディスクなど)。
   と書くと、その機種では利用者のファイルを使えなくなります。ブラウザ内のファイルは、サーバーのイメージと同じ名前の
   もの (マシンが書き込んだセーブなど) だけが使われます。`site.toml` の `machines` と `open_definitions = false` と
   合わせると、決まった機種で決まったソフトだけを動かすサイトになります。`media.toml` が読めない (書式の誤りなど)
   ときは、ロックしたものとして扱います。
+  `lock_settings` では、スイッチは定義の `default` のまま動きます (利用者が以前に変えた設定は使いません。ロックを
+  外せば戻ります)。「設定」に残るのは速度、ゲームパッド、キー入力 (テープのある機種はテープの速度も) です。
+  * メディアのスロットは定義にある部品がそのまま並ぶので、使わないハードディスクなどは、コピーした定義から
+    部品 (`[[device]]`) ごと外します。スイッチを「なし」にしてもスロットは残ります。外した部品が出していた信号を
+    ほかが使っているときは、代わりに 0 のままの信号を書きます。例: `pc9801vm2_compat.toml` のコピーでは
+    `hdd_board` のスイッチと `sasi` の部品を消して
+    ```toml
+    [[latch]]
+    name = "sasi_irq"
+
+    [[latch]]
+    name = "sasi_drq"
+    ```
 * 入れたディスク・テープもブラウザ内に保存され、マシンが書き込んだ内容は数秒ごとに自動で反映されます。
   手元に残すときは「メディア」の各ドライブのページの「ダウンロード」を使います。
   前に入れたファイルは、同じページの「ブラウザ内 ▶」から選び直せます。

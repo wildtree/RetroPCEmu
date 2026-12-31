@@ -113,6 +113,14 @@ enum Panel {
     Help,
 }
 
+/// Has the site locked the settings of the machine just built?
+async fn settings_locked(built: &Result<Machine, String>) -> bool {
+    match built {
+        Ok(m) => loader::settings_locked(&m.info.name).await,
+        Err(_) => false,
+    }
+}
+
 /// Open what a row of the switch list leads to (`page`: the group it was on).
 fn switch_row(row: emu_ui::SwitchRow, page: Option<&String>, nav: &mut Option<Option<Panel>>, acts: &mut Vec<Action>) {
     match row {
@@ -159,7 +167,8 @@ enum Purpose {
 
 /// Results of asynchronous work, handled on the next frame.
 enum Done {
-    Machine(MachineRef, Result<Machine, String>, Vec<RomEntry>),
+    /// (the last: the site has locked its settings)
+    Machine(MachineRef, Result<Machine, String>, Vec<RomEntry>, bool),
     Picked(Purpose, Vec<(String, Vec<u8>)>),
     LibraryFile(String, String, Option<Vec<u8>>),
     Library(Vec<String>),
@@ -638,7 +647,8 @@ impl WebApp {
             if let Some((f, d)) = user {
                 let r = MachineRef::User(f, d);
                 let (res, roms) = loader::build(&r).await;
-                inbox.borrow_mut().push(Done::Machine(r, res, roms));
+                let locked = settings_locked(&res).await;
+                inbox.borrow_mut().push(Done::Machine(r, res, roms, locked));
             }
         });
         if !matches!(saved.as_deref(), Some(k) if k.starts_with("user:")) {
@@ -716,7 +726,8 @@ impl WebApp {
         let inbox = self.inbox.clone();
         spawn(async move {
             let (res, roms) = loader::build(&r).await;
-            inbox.borrow_mut().push(Done::Machine(r, res, roms));
+            let locked = settings_locked(&res).await;
+            inbox.borrow_mut().push(Done::Machine(r, res, roms, locked));
         });
     }
 
@@ -725,7 +736,8 @@ impl WebApp {
         self.load(r);
     }
 
-    fn machine_built(&mut self, r: MachineRef, res: Result<Machine, String>, roms: Vec<RomEntry>) {
+    /// `locked`: the site has locked its settings.
+    fn machine_built(&mut self, r: MachineRef, res: Result<Machine, String>, roms: Vec<RomEntry>, locked: bool) {
         self.loading = false;
         self.roms = roms;
         self.mref = r.clone();
@@ -742,7 +754,8 @@ impl WebApp {
                     }
                 }
                 self.battery_saved = m.save_battery();
-                if let Some(saved) = glue::pref_get(&format!("switches.{}", name)) {
+                // (what the visitor had set before the site locked the settings waits)
+                if let Some(saved) = glue::pref_get(&format!("switches.{}", name)).filter(|_| !locked) {
                     let saved = saved.split(',').filter_map(|kv| kv.split_once('=').and_then(|(k, v)| Some((k.to_string(), v.parse().ok()?)))).collect();
                     let saved = m.upgrade_switches(&saved);
                     for (k, v) in &saved {
@@ -753,7 +766,10 @@ impl WebApp {
                 }
                 glue::mouse_unlock();
                 self.m = Some(m);
-                self.connect_serial();
+                self.links.clear();
+                if !locked {
+                    self.connect_serial();
+                }
                 self.soft_pad = 0;
                 self.pad_mode = self.saved_pad_mode();
                 self.stored.clear();
@@ -896,7 +912,7 @@ impl WebApp {
                 Some(Err(e)) => {
                     inbox.borrow_mut().push(Done::Note(e));
                     // a media.toml that cannot be read still keeps the machine locked
-                    emu_modules::ServerMedia { lock_media: true, lock_roms: true, lock_download: true, ..Default::default() }
+                    emu_modules::ServerMedia { lock_media: true, lock_roms: true, lock_download: true, lock_settings: true, ..Default::default() }
                 }
                 None => Default::default(),
             };
@@ -943,6 +959,11 @@ impl WebApp {
     /// Images may not be downloaded (`lock_download`; also while media.toml is read).
     fn download_locked(&self) -> bool {
         !self.server_ready || self.server.lock_download
+    }
+
+    /// The machine's own settings are not to be changed (`lock_settings`).
+    fn settings_locked(&self) -> bool {
+        !self.server_ready || self.server.lock_settings
     }
 
     /// Only the site's ROMs may be used (`lock_roms`).
@@ -1328,6 +1349,7 @@ impl WebApp {
                     None => self.set_attached(&slot, None),
                 }
             }
+            Action::SetSwitch(..) | Action::ClearBattery | Action::EditDip(_) | Action::Serial(..) | Action::SerialPick(_) | Action::SerialLines(_) if self.settings_locked() => {}
             Action::SetSwitch(name, v) => {
                 let Some(m) = &mut self.m else { return };
                 let reset = m.switches().iter().find(|s| s.name == name).is_some_and(|s| s.reset);
@@ -1490,7 +1512,7 @@ impl WebApp {
 
     fn handle(&mut self, d: Done) {
         match d {
-            Done::Machine(r, res, roms) => self.machine_built(r, res, roms),
+            Done::Machine(r, res, roms, locked) => self.machine_built(r, res, roms, locked),
             Done::Picked(_, files) if files.is_empty() => {}
             Done::Picked(Purpose::Insert(slot), mut files) => {
                 let (name, data) = files.remove(0);
@@ -2837,13 +2859,18 @@ impl WebApp {
                     none_yet(ui, self.loading);
                     return;
                 };
-                if let Some(row) = emu_ui::switch_rows(ui, m, None, JA.load(Ordering::Relaxed)) {
-                    switch_row(row, None, nav, acts);
+                let locked = self.settings_locked();
+                if !locked {
+                    if let Some(row) = emu_ui::switch_rows(ui, m, None, JA.load(Ordering::Relaxed)) {
+                        switch_row(row, None, nav, acts);
+                    }
                 }
-                if !m.battery_items().is_empty() && sub(ui, "🔋", t("電池で保持する記憶", "Battery-backed memory")).clicked() {
+                if !locked && !m.battery_items().is_empty() && sub(ui, "🔋", t("電池で保持する記憶", "Battery-backed memory")).clicked() {
                     *nav = Some(Some(Panel::Battery));
                 }
-                ui.separator();
+                if !locked {
+                    ui.separator();
+                }
                 let speed = match self.speed {
                     Speed::X1 => t("等速", "Normal"),
                     Speed::X2 => "×2",
@@ -2853,10 +2880,11 @@ impl WebApp {
                 if sub(ui, "⏩", &format!("{}: {}", t("速度", "Speed"), speed)).clicked() {
                     *nav = Some(Some(Panel::Speed));
                 }
-                if pick_icon(ui, "📼", self.tape_turbo, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
+                let tape = slots.iter().any(|s| s.info.kind == MediaKind::Tape);
+                if (tape || !locked) && pick_icon(ui, "📼", self.tape_turbo, t("テープ動作中は最高速", "Full speed while a tape moves")).clicked() {
                     acts.push(Action::TapeTurbo(!self.tape_turbo));
                 }
-                for (i, p) in m.serial_ports().iter().enumerate().filter(|_| glue::serial_support() >= 0) {
+                for (i, p) in m.serial_ports().iter().enumerate().filter(|_| !locked && glue::serial_support() >= 0) {
                     let to = self.links.get(i).and_then(|l| l.as_ref()).map_or(t("接続なし", "not connected").to_string(), |l| serial::shown(&l.key, JA.load(Ordering::Relaxed)));
                     if sub(ui, "🔌", &format!("{}: {}", ja_or(&p.label_ja, &p.label), to)).clicked() {
                         *nav = Some(Some(Panel::Serial(i)));

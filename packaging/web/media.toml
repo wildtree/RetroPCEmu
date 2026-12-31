@@ -19,6 +19,9 @@
 #                     # to the site's images is kept in the browser as before)
 # lock_roms = true    # only the ROMs in data/<machine>/ROM and the built-in ones
 # lock_download = true  # no downloading of the images in the drives
+# lock_settings = true  # the settings menu leaves out the machine's own (switches,
+#                       # battery-backed memory, serial ports): they stay as its
+#                       # definition has them
 
 # What the machine writes to these images is kept in the browser (the site's files
 # never change) and used from then on. When a file on the site is updated later:

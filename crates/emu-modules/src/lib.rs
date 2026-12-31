@@ -371,6 +371,8 @@ mod site_tests {
 /// `lock_roms = true`: only the site's ROMs (data/<machine>/ROM) and the built-in
 /// ones: none added in the browser.
 /// `lock_download = true`: images in the drives cannot be downloaded.
+/// `lock_settings = true`: the machine's own settings (switches, battery-backed memory,
+/// serial ports) are not in the menu, and stay as the definition has them.
 ///
 /// What the machine writes to one of these images is kept in the browser and used
 /// from then on. When the site's file changes later, `on_update` says what happens:
@@ -410,6 +412,7 @@ pub struct ServerMedia {
     pub lock_media: bool,
     pub lock_roms: bool,
     pub lock_download: bool,
+    pub lock_settings: bool,
     pub on_update: OnUpdate,
     /// per file (lower-case names)
     pub on_update_files: Vec<(String, OnUpdate)>,
@@ -421,7 +424,7 @@ pub const MEDIA_FOLDERS: [&str; 4] = ["DISK", "TAPE", "SLOT", "HDD"];
 /// `[on_update]` as read (beside a plain `on_update`).
 const ON_UPDATE_TABLE: &str = "__on_update_table";
 /// media.toml's plain settings.
-const TOP_LEVEL: [&str; 8] = ["disk", "tape", "slot", "hdd", "lock_media", "lock_roms", "lock_download", "on_update"];
+const TOP_LEVEL: [&str; 9] = ["disk", "tape", "slot", "hdd", "lock_media", "lock_roms", "lock_download", "lock_settings", "on_update"];
 
 impl ServerMedia {
     /// `media.toml`.
@@ -482,6 +485,7 @@ impl ServerMedia {
                 "lock_media" => m.lock_media = v.as_bool().ok_or("media.toml: lock_media must be true or false")?,
                 "lock_roms" => m.lock_roms = v.as_bool().ok_or("media.toml: lock_roms must be true or false")?,
                 "lock_download" => m.lock_download = v.as_bool().ok_or("media.toml: lock_download must be true or false")?,
+                "lock_settings" => m.lock_settings = v.as_bool().ok_or("media.toml: lock_settings must be true or false")?,
                 "on_update" | ON_UPDATE_TABLE => match v.as_table() {
                     Some(tb) => {
                         for (f, p) in tb {
@@ -581,7 +585,8 @@ mod media_tests {
         assert!(ServerMedia::parse(b"disc = []").is_err());
         let l = ServerMedia::parse(b"lock_media = true\nlock_roms = true\nlock_download = true\n").unwrap();
         assert!(l.lock_media && l.lock_roms && l.lock_download && !l.listed);
-        assert!(ServerMedia::parse(b"lock_roms = 1").is_err());
+        assert!(!l.lock_settings && ServerMedia::parse(b"[insert]\nfdd0 = \"DISK/A.D88\"\nlock_settings = true\n").unwrap().lock_settings);
+        assert!(ServerMedia::parse(b"lock_roms = 1").is_err() && ServerMedia::parse(b"lock_settings = 1").is_err());
         let u = ServerMedia::parse(b"on_update = \"server\"").unwrap();
         assert_eq!(u.update_policy("X.D88"), OnUpdate::Server);
         let u = ServerMedia::parse(b"[on_update]\n\"*\" = \"server\"\n\"SAVE.D88\" = \"local\"\n").unwrap();
