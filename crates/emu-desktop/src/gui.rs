@@ -1775,9 +1775,25 @@ impl Gui {
         let speed = if turbo { Speed::Max } else { self.speed };
         self.serial_in();
         match speed {
-            Speed::X1 => self.m.run_for(ps),
-            Speed::X2 => self.m.run_for(ps * 2),
-            Speed::X4 => self.m.run_for(ps * 4),
+            Speed::X1 | Speed::X2 | Speed::X4 => {
+                // in small pieces: a host that cannot keep up shows the picture in between,
+                // and what is left (up to the 0.1 s above) is for the next frames
+                let times = match speed {
+                    Speed::X2 => 2,
+                    Speed::X4 => 4,
+                    _ => 1,
+                };
+                let mut left = ps * times;
+                while left > 0 {
+                    let part = left.min(4 * emu_modules::emu_core::MS);
+                    self.m.run_for(part);
+                    left -= part;
+                    if now.elapsed() >= Duration::from_millis(20) {
+                        break;
+                    }
+                }
+                self.last = now.checked_sub(Duration::from_nanos(left / times / 1000)).unwrap_or(now);
+            }
             Speed::Max => {
                 let budget = Instant::now() + Duration::from_millis(14);
                 while Instant::now() < budget {

@@ -159,12 +159,15 @@ struct Bus<'x, 'a> {
     reset: bool,
     /// a write to the port that acknowledges an FPU error
     ignne: bool,
+    /// something was written or done with a device
+    touched: bool,
 }
 
 impl Bus486 for Bus<'_, '_> {
     #[inline(always)]
     fn data_read(&mut self, addr: u32, cached: bool) {
         if self.fills.left != 0 && cached {
+            self.touched = true;
             self.fills.data_read(addr);
         }
     }
@@ -183,6 +186,7 @@ impl Bus486 for Bus<'_, '_> {
                 _ => u32::from_le_bytes([d[0], d[1], d[2], d[3]]),
             };
         }
+        self.touched = true;
         // devices have words at even addresses and 32 bits at multiples of 4 whole
         if n == 4 && a & 3 == 0 {
             return self.ctx.read32(self.w.space, a);
@@ -201,6 +205,7 @@ impl Bus486 for Bus<'_, '_> {
     }
     #[inline]
     fn write(&mut self, addr: u32, v: u32, n: u32) {
+        self.touched = true;
         let Some(a) = self.w.place(addr) else { return };
         let sp = &self.ctx.w.spaces[self.w.space as usize];
         let off = a & ((1 << sp.page_bits) - 1);
@@ -228,7 +233,24 @@ impl Bus486 for Bus<'_, '_> {
             }
         }
     }
+    #[inline]
+    fn code(&mut self, addr: u32) -> Option<u64> {
+        let a = self.w.place(addr)?;
+        let sp = &self.ctx.w.spaces[self.w.space as usize];
+        let off = a & ((1 << sp.page_bits) - 1);
+        let pg = sp.rpages[(a >> sp.page_bits) as usize];
+        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && off + 8 <= 1 << sp.page_bits {
+            let at = (pg.base + off) as usize;
+            return Some(u64::from_le_bytes(self.ctx.w.mem.data[at..at + 8].try_into().unwrap()));
+        }
+        None
+    }
+    #[inline(always)]
+    fn touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
+    }
     fn io_read(&mut self, port: u16, cycles: u64) -> u8 {
+        self.touched = true;
         self.ctx.sync_cycles(cycles);
         let v = self.ctx.io_read(self.w.io, port as u32);
         if self.w.fill_port == Some(port) {
@@ -237,6 +259,7 @@ impl Bus486 for Bus<'_, '_> {
         v
     }
     fn io_write(&mut self, port: u16, v: u8, cycles: u64) {
+        self.touched = true;
         self.ctx.sync_cycles(cycles);
         self.ctx.io_write(self.w.io, port as u32, v);
         if self.w.reset_port == Some(port) {
@@ -255,6 +278,7 @@ impl Bus486 for Bus<'_, '_> {
         }
     }
     fn int_ack(&mut self, cycles: u64) -> u8 {
+        self.touched = true;
         self.ctx.sync_cycles(cycles);
         if self.w.ack.is_none() {
             return self.w.int_vector;
@@ -320,7 +344,7 @@ impl Device for I486Device {
         }
         ctx.wait = 0;
         let dbg = ctx.dbg_active();
-        let mut bus = Bus { ctx, w: self.w, fills: &mut self.fills, reset: false, ignne: false };
+        let mut bus = Bus { ctx, w: self.w, fills: &mut self.fills, reset: false, ignne: false, touched: true };
         if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {

@@ -26,6 +26,18 @@ pub trait Bus486 {
     fn data_read(&mut self, _addr: u32, _cached: bool) {}
     /// (Only the low `n` bytes of `v` count.)
     fn write(&mut self, addr: u32, v: u32, n: u32);
+    /// The 8 bytes of code there, if that is plain memory without waits (they never cross
+    /// a 4KB page).
+    #[inline(always)]
+    fn code(&mut self, _addr: u32) -> Option<u64> {
+        None
+    }
+    /// Whether anything but reads of plain memory happened since the last call: a write, a
+    /// port, a device. (A bus that cannot tell says so always.)
+    #[inline(always)]
+    fn touched(&mut self) -> bool {
+        true
+    }
     fn io_read(&mut self, port: u16, cycles: u64) -> u8;
     fn io_write(&mut self, port: u16, v: u8, cycles: u64);
     /// Interrupt acknowledge: the vector number on the data bus.
@@ -231,6 +243,22 @@ const CYCLES: [u8; 256] = [
     1, 23, 1, 1, 4, 2, 1, 1, 2, 2, 5, 5, 2, 2, 1, 1, // F0
 ];
 
+/// The registers at the start of a loop, and when that was. A program that waits goes round
+/// a few instructions that only read memory. If one lap has changed no register and nothing
+/// outside of the CPU, so will all the next ones, until something else happens: they need
+/// not be executed (see [`I486::looped`]).
+#[derive(Clone, Default)]
+struct Lap {
+    /// false: something happened since that cannot be repeated for nothing
+    still: bool,
+    r: [u32; 8],
+    eip: u32,
+    eflags: u32,
+    /// selector, base and end of each segment
+    seg: [(u16, u32, u32); 6],
+    cycles: u64,
+}
+
 #[derive(Clone)]
 pub struct I486 {
     /// EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI
@@ -266,6 +294,13 @@ pub struct I486 {
     /// the page EIP is in: linear page number (!0: none), physical address
     code_page: u32,
     code_phys: u32,
+    /// the next `ahead` bytes of code, fetched with the opcode
+    window: u64,
+    ahead: u32,
+    /// the last time round a loop
+    lap: Lap,
+    /// an instruction may have changed what `Lap` does not hold (the FPU, CR0 and the like)
+    hidden: bool,
     // the current instruction
     pub(crate) o32: bool,
     pub(crate) a32: bool,
@@ -324,6 +359,10 @@ impl I486 {
             tlb: vec![TLB_NONE; TLB_SIZE],
             code_page: !0,
             code_phys: 0,
+            window: 0,
+            ahead: 0,
+            lap: Lap::default(),
+            hidden: false,
             o32: false,
             a32: false,
             segov: NOSEG,
@@ -646,6 +685,32 @@ impl I486 {
 
     #[inline(always)]
     fn fetch<B: Bus486>(&mut self, b: &mut B, n: u32) -> R<u32> {
+        if n <= self.ahead {
+            let v = self.window as u32 & mask(n);
+            self.window >>= n * 8;
+            self.ahead -= n;
+            self.eip = self.eip.wrapping_add(n);
+            return Ok(v);
+        }
+        self.fetch_more(b, n)
+    }
+    /// Get the code at EIP ready for `fetch`, where that is simple.
+    #[inline(always)]
+    fn look_ahead<B: Bus486>(&mut self, b: &mut B) {
+        self.ahead = 0;
+        let g = &self.seg[CS];
+        let lin = g.base.wrapping_add(self.eip);
+        if lin >> 12 == self.code_page && lin & 0xFFF <= 0xFF8 && self.eip <= g.hi && g.hi - self.eip >= 7 {
+            if let Some(v) = b.code(self.code_phys | (lin & 0xFFF)) {
+                self.window = v;
+                self.ahead = 8;
+            }
+        }
+    }
+    /// Without `look_ahead`, or past what it got.
+    #[inline(never)]
+    fn fetch_more<B: Bus486>(&mut self, b: &mut B, n: u32) -> R<u32> {
+        self.ahead = 0;
         let g = &self.seg[CS];
         let last = self.eip.wrapping_add(n - 1);
         let lin = g.base.wrapping_add(self.eip);
@@ -1139,9 +1204,37 @@ impl I486 {
 
     /// Run until `cycles >= bus.limit()`.
     pub fn run<B: Bus486>(&mut self, b: &mut B) {
+        self.lap.still = false;
         while self.cycles < b.limit() {
+            let at = self.eip;
             self.step(b);
+            if self.eip <= at {
+                self.looped(b);
+            }
         }
+    }
+
+    /// Back at an earlier instruction: if this is the start of the last lap again, with
+    /// nothing changed, skip as many laps as there is time for. (Interrupts and what other
+    /// devices do come at the limit; before it, only this CPU's own accesses to devices
+    /// change anything.) The rest of the time is executed as always, so that the CPU stops
+    /// at the same instruction, at the same cycle.
+    #[inline]
+    fn looped<B: Bus486>(&mut self, b: &mut B) {
+        if b.touched() || self.hidden {
+            self.hidden = false;
+            self.lap.still = false;
+            return;
+        }
+        let seg = self.seg.map(|g| (g.sel, g.base, g.hi));
+        let l = &self.lap;
+        if l.still && l.eip == self.eip && l.r == self.r && l.eflags == self.eflags && l.seg == seg {
+            let one = self.cycles - l.cycles;
+            if one != 0 {
+                self.cycles += b.limit().saturating_sub(self.cycles) / one * one;
+            }
+        }
+        self.lap = Lap { still: true, r: self.r, eip: self.eip, eflags: self.eflags, seg, cycles: self.cycles };
     }
 
     #[inline(always)]
@@ -1241,6 +1334,7 @@ impl I486 {
         self.a32 = big;
         self.segov = NOSEG;
         self.rep = 0;
+        self.look_ahead(b);
         let mut count = 0;
         loop {
             let op = self.fetch8(b)?;
@@ -1621,6 +1715,7 @@ impl I486 {
                 self.set(0, 1, v);
             }
             0xD8..=0xDF => {
+                self.hidden = true;
                 self.decode(b)?;
                 if self.cr0 & (CR0_EM | CR0_TS) != 0 {
                     return Err(NM);
@@ -1944,6 +2039,8 @@ impl I486 {
         let op = self.fetch8(b)?;
         let n = if op & 1 == 0 { 1 } else { self.osz() };
         let w = self.osz();
+        // (the system instructions change more than a loop looks at)
+        self.hidden |= op < 0x40;
         match op {
             0x00 => {
                 if !self.prot() {

@@ -13,6 +13,9 @@ struct TestBus {
     a20: bool,
     reset: bool,
     limit: u64,
+    /// instructions fetched with `code`
+    ahead: u64,
+    touched: bool,
 }
 
 impl Bus486 for TestBus {
@@ -21,7 +24,16 @@ impl Bus486 for TestBus {
         let a = if a >= 0xFFFF_0000 { a & 0xF_FFFF } else { a } as usize;
         (0..n as usize).map(|i| (*self.mem.get(a + i).unwrap_or(&0xFF) as u32) << (8 * i)).sum()
     }
+    fn code(&mut self, a: u32) -> Option<u64> {
+        self.ahead += 1;
+        let v = self.mem.get(a as usize..a as usize + 8)?;
+        Some(u64::from_le_bytes(v.try_into().unwrap()))
+    }
+    fn touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
+    }
     fn write(&mut self, a: u32, v: u32, n: u32) {
+        self.touched = true;
         for i in 0..n {
             if let Some(m) = self.mem.get_mut((a + i) as usize) {
                 *m = (v >> (8 * i)) as u8;
@@ -29,9 +41,11 @@ impl Bus486 for TestBus {
         }
     }
     fn io_read(&mut self, p: u16, _c: u64) -> u8 {
+        self.touched = true;
         p as u8
     }
     fn io_write(&mut self, p: u16, v: u8, _c: u64) {
+        self.touched = true;
         self.io.push((p, v));
     }
     fn int_ack(&mut self, _c: u64) -> u8 {
@@ -87,7 +101,7 @@ const D16: u16 = 0x70;
 
 impl M {
     fn new() -> M {
-        let mut m = M { c: I486::new(), b: TestBus { mem: vec![0; 0x40_0000], io: vec![], intr: None, nmi: false, a20: true, reset: false, limit: 1 << 40 } };
+        let mut m = M { c: I486::new(), b: TestBus { mem: vec![0; 0x40_0000], io: vec![], intr: None, nmi: false, a20: true, reset: false, limit: 1 << 40, ahead: 0, touched: false } };
         // every segment at 0, so that the tests can use addresses as they are
         m.c.seg = [Seg::real(0); 6];
         m.c.r[ESP] = 0x7000;
@@ -773,5 +787,51 @@ fn disassembly() {
     ] {
         let i = dis486::disasm(0x1000, big, !big, &mut |a| *bytes.get(a as usize - 0x1000).unwrap_or(&0x90));
         assert_eq!((i.text.as_str(), i.len as usize), (text, bytes.len()));
+    }
+}
+
+/// A program that waits in a loop is not executed lap by lap, and nobody can tell.
+#[test]
+fn a_waiting_loop_ends_as_if_it_had_been_executed() {
+    // a handler counts at 9000h, as a timer's does; the loop waits until it is 30h
+    let handler = [0xFF, 0x06, 0x00, 0x90, 0xCF]; // INC WORD [9000h] / IRET
+    let loops: [(&str, &[u8], bool); 6] = [
+        ("reads", &[0xB8, 0, 0, 0x8E, 0xD8, 0xA1, 0x00, 0x90, 0x8B, 0xD0, 0x83, 0xEA, 0x30, 0x7C, 0xF1, 0xF4], true), // as SlimeDungeon's
+        ("two in one", &[0x90, 0x90, 0x83, 0x3E, 0x00, 0x90, 0x30, 0x7C, 0xF9, 0xEB, 0x00, 0xEB, 0xF3], true),
+        ("closed to interrupts for a while", &[0xFA, 0xA1, 0x00, 0x90, 0xFB, 0x90, 0x3D, 0x30, 0x00, 0x7C, 0xF5, 0xF4], true),
+        ("counts", &[0x41, 0x83, 0x3E, 0x00, 0x90, 0x30, 0x7C, 0xF8, 0xF4], false),
+        ("writes", &[0xFF, 0x06, 0x02, 0x90, 0x83, 0x3E, 0x00, 0x90, 0x30, 0x7C, 0xF5, 0xF4], false),
+        ("reads a port", &[0xE4, 0x10, 0x83, 0x3E, 0x00, 0x90, 0x30, 0x7C, 0xF7, 0xF4], false),
+    ];
+    for (name, code, skips) in loops {
+        let run = |whole: bool| {
+            let mut m = M::new();
+            m.put(0x20 * 4, &[0x00, 0xA0, 0x00, 0x00]);
+            m.put(0xA000, &handler);
+            m.put(CODE, code);
+            m.c.eflags |= IF;
+            let mut at = vec![];
+            for i in 0..100u64 {
+                // time passes in pieces of many lengths, with an interrupt after some
+                m.b.limit = m.c.cycles + 200 + i * 37 % 1000;
+                if i % 2 == 1 {
+                    m.b.intr = Some(0x20);
+                }
+                if whole {
+                    m.c.run(&mut m.b);
+                } else {
+                    while m.c.cycles < m.b.limit {
+                        m.c.step(&mut m.b);
+                    }
+                }
+                at.push((m.c.cycles, m.c.eip, m.c.r, m.c.eflags, m.g32(0x9000)));
+            }
+            (at, m.b.ahead)
+        };
+        let ((a, n), (b, all)) = (run(true), run(false));
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(x, y, "{}: piece {}", name, i);
+        }
+        assert_eq!(n * 2 < all, skips, "{}: {} instructions for {}", name, n, all);
     }
 }

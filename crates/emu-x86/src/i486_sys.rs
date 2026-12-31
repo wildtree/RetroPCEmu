@@ -174,7 +174,13 @@ impl I486 {
 
     fn set_real(&mut self, s: usize, sel: u16) {
         let g = &mut self.seg[s];
-        *g = Seg { sel, base: (sel as u32) << 4, access: 0x93, lo: 0, hi: g.limit, r: true, w: true, ..*g };
+        g.sel = sel;
+        g.base = (sel as u32) << 4;
+        g.access = 0x93;
+        g.lo = 0;
+        g.hi = g.limit;
+        g.r = true;
+        g.w = true;
         if s == CS {
             self.flush_code();
         }
