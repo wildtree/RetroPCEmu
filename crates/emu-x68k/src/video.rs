@@ -69,6 +69,21 @@ fn rgb(w: u16) -> u32 {
     OPAQUE | (r << 16) | (g << 8) | b
 }
 
+/// The bits of a byte in the lowest bit of eight nibbles.
+const SPREAD: [u32; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut b = 0;
+        while b < 8 {
+            t[i] |= ((i as u32 >> b) & 1) << (b * 4);
+            b += 1;
+        }
+        i += 1;
+    }
+    t
+};
+
 impl X68kVideo {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         Ok(X68kVideo {
@@ -289,104 +304,108 @@ impl X68kVideo {
         }
     }
 
-    fn text_layer(&self, tv: &[u8], w: u32, h: u32, out: &mut [u32]) {
+    fn text_layer(&self, tv: &[u8], pal: &[u32], w: usize, out: &mut [u32]) {
         let sx = self.crtc[10] as usize & 1023;
         let sy = self.crtc[11] as usize & 1023;
-        for y in 0..h as usize {
-            let ty = (y + sy) & 1023;
-            let row = ty * 128;
-            for x in 0..w as usize {
-                let tx = (x + sx) & 1023;
-                let a = row + (tx >> 3);
-                let bit = 7 - (tx & 7);
-                let mut c = 0;
-                for p in 0..4 {
-                    c |= ((tv[p * 0x20000 + a] >> bit) & 1) << p;
+        for (y, line) in out.chunks_exact_mut(w).enumerate() {
+            let row = ((y + sy) & 1023) * 128;
+            // a byte of the four planes at a time: 8 dots, of which the first may start left
+            // of the picture
+            let mut x = -((sx & 7) as i32);
+            let mut col = sx >> 3;
+            while x < w as i32 {
+                let a = row + (col & 127);
+                let b: [u8; 4] = std::array::from_fn(|p| tv[p * 0x20000 + a]);
+                if u32::from_ne_bytes(b) != 0 {
+                    let mut dots = (0..4).fold(0, |d, p| d | SPREAD[b[p] as usize] << p);
+                    for i in x..x + 8 {
+                        let c = (dots >> 28) as usize;
+                        dots <<= 4;
+                        if c != 0 && (0..w as i32).contains(&i) {
+                            line[i as usize] = pal[c];
+                        }
+                    }
                 }
-                if c != 0 {
-                    out[y * w as usize + x] = rgb(self.pal_word(0x100 + c as usize));
-                }
+                x += 8;
+                col += 1;
             }
         }
     }
 
-    fn graphic_layer(&self, w: u32, h: u32, out: &mut [u32]) {
+    /// One graphic page over the picture: the dots of `get` that are not `None`.
+    #[inline(always)]
+    fn graphic_page(&self, scroll: usize, w: usize, out: &mut [u32], get: impl Fn(u16) -> Option<u32>) {
+        let (sx, sy) = (self.crtc[12 + scroll * 2] as usize, self.crtc[13 + scroll * 2] as usize);
+        for (y, line) in out.chunks_exact_mut(w).enumerate() {
+            let row = &self.gv[((y + sy) & 511) * 512..][..512];
+            // the pieces of the line up to where the page begins again
+            let mut from = sx & 511;
+            let mut line = line;
+            while !line.is_empty() {
+                let (part, rest) = line.split_at_mut(line.len().min(512 - from));
+                for (d, v) in part.iter_mut().zip(&row[from..]) {
+                    if let Some(c) = get(*v) {
+                        *d = c;
+                    }
+                }
+                line = rest;
+                from = 0;
+            }
+        }
+    }
+
+    fn graphic_layer(&self, pal: &[u32], w: usize, out: &mut [u32]) {
         let r0 = self.vc[0];
         let on = self.vc[2] & 15;
         if on == 0 {
             return;
         }
-        let scroll = |p: usize| (self.crtc[12 + p * 2] as usize, self.crtc[13 + p * 2] as usize);
-        let (w, h) = (w as usize, h as usize);
         if r0 & 4 != 0 {
             // 1024 x 1024, 16 colours
-            let (sx, sy) = scroll(0);
-            for y in 0..h {
+            let (sx, sy) = (self.crtc[12] as usize, self.crtc[13] as usize);
+            for (y, line) in out.chunks_exact_mut(w).enumerate() {
                 let gy = (y + sy) & 1023;
-                for x in 0..w {
+                let row = &self.gv[(gy & 511) * 512..][..512];
+                for (x, d) in line.iter_mut().enumerate() {
                     let gx = (x + sx) & 1023;
                     let q = (gy >> 9) << 1 | (gx >> 9);
-                    let c = (self.gv[(gy & 511) * 512 + (gx & 511)] >> (q * 4)) & 15;
+                    let c = (row[gx & 511] >> (q * 4)) & 15;
                     if c != 0 {
-                        out[y * w + x] = rgb(self.pal_word(c as usize));
+                        *d = pal[c as usize];
                     }
                 }
             }
             return;
         }
+        // several pages: R1 bits 7-0 are each one's priority, two bits each; the one behind first
         match r0 & 3 {
             0 => {
-                // four 16-colour pages; R1 bits 7-0: each page's priority, two bits each
                 let mut order: Vec<usize> = (0..4).filter(|p| on & (1 << p) != 0).collect();
                 order.sort_by_key(|&p| (self.vc[1] >> (p * 2)) & 3);
-                for y in 0..h {
-                    for x in 0..w {
-                        for &p in &order {
-                            let (sx, sy) = scroll(p);
-                            let i = ((y + sy) & 511) * 512 + ((x + sx) & 511);
-                            let c = (self.gv[i] >> (p * 4)) & 15;
-                            if c != 0 {
-                                out[y * w + x] = rgb(self.pal_word(c as usize));
-                                break;
-                            }
-                        }
-                    }
+                for &p in order.iter().rev() {
+                    self.graphic_page(p, w, out, |v| {
+                        let c = (v >> (p * 4)) & 15;
+                        (c != 0).then(|| pal[c as usize])
+                    });
                 }
             }
             1 => {
                 let mut order: Vec<usize> = (0..2).filter(|p| on & (3 << (p * 2)) != 0).collect();
                 order.sort_by_key(|&p| (self.vc[1] >> (p * 4)) & 3);
-                for y in 0..h {
-                    for x in 0..w {
-                        for &p in &order {
-                            let (sx, sy) = scroll(p * 2);
-                            let i = ((y + sy) & 511) * 512 + ((x + sx) & 511);
-                            let c = (self.gv[i] >> (p * 8)) & 0xFF;
-                            if c != 0 {
-                                out[y * w + x] = rgb(self.pal_word(c as usize));
-                                break;
-                            }
-                        }
-                    }
+                for &p in order.iter().rev() {
+                    self.graphic_page(p * 2, w, out, |v| {
+                        let c = (v >> (p * 8)) & 0xFF;
+                        (c != 0).then(|| pal[c as usize])
+                    });
                 }
             }
-            _ => {
-                let (sx, sy) = scroll(0);
-                for y in 0..h {
-                    for x in 0..w {
-                        let c = self.gv[((y + sy) & 511) * 512 + ((x + sx) & 511)];
-                        if c != 0 {
-                            out[y * w + x] = rgb(c);
-                        }
-                    }
-                }
-            }
+            _ => self.graphic_page(0, w, out, |v| (v != 0).then(|| rgb(v))),
         }
     }
 
     /// One 8 x 8 cell of a pattern into the layer: `pat` is the cell's 32 bytes.
     #[allow(clippy::too_many_arguments)]
-    fn put_cell(&self, pat: usize, px: i32, py: i32, hflip: bool, vflip: bool, block: usize, w: i32, h: i32, out: &mut [u32]) {
+    fn put_cell(&self, pal: &[u32], pat: usize, px: i32, py: i32, hflip: bool, vflip: bool, block: usize, w: i32, h: i32, out: &mut [u32]) {
         for r in 0..8 {
             let y = py + if vflip { 7 - r } else { r };
             if y < 0 || y >= h {
@@ -400,7 +419,7 @@ impl X68kVideo {
                 let b = self.sp[pat + (r * 4 + c / 2) as usize];
                 let v = if c & 1 == 0 { b >> 4 } else { b & 15 };
                 if v != 0 {
-                    out[(y * w + x) as usize] = rgb(self.pal_word(0x100 + block * 16 + v as usize));
+                    out[(y * w + x) as usize] = pal[block * 16 + v as usize];
                 }
             }
         }
@@ -409,17 +428,17 @@ impl X68kVideo {
     /// A 16 x 16 pattern (four 8 x 8 cells: top left, bottom left, top right,
     /// bottom right).
     #[allow(clippy::too_many_arguments)]
-    fn put_pattern16(&self, n: usize, px: i32, py: i32, hflip: bool, vflip: bool, block: usize, w: i32, h: i32, out: &mut [u32]) {
+    fn put_pattern16(&self, pal: &[u32], n: usize, px: i32, py: i32, hflip: bool, vflip: bool, block: usize, w: i32, h: i32, out: &mut [u32]) {
         let base = 0x8000 + n * 128;
         for k in 0..4 {
             let (cx, cy) = ((k / 2) as i32 * 8, (k % 2) as i32 * 8);
             let x = px + if hflip { 8 - cx } else { cx };
             let y = py + if vflip { 8 - cy } else { cy };
-            self.put_cell(base + k * 32, x, y, hflip, vflip, block, w, h, out);
+            self.put_cell(pal, base + k * 32, x, y, hflip, vflip, block, w, h, out);
         }
     }
 
-    fn bg_layer(&self, which: usize, w: i32, h: i32, out: &mut [u32]) {
+    fn bg_layer(&self, pal: &[u32], which: usize, w: i32, h: i32, out: &mut [u32]) {
         let ctl = self.word(0x808);
         let (on, page) = if which == 0 { (ctl & 1 != 0, (ctl >> 1) & 3) } else { (ctl & 8 != 0, (ctl >> 4) & 3) };
         if !on {
@@ -452,15 +471,15 @@ impl X68kVideo {
                     continue;
                 }
                 if big {
-                    self.put_pattern16(n, x, y, hflip, vflip, block, w, h, out);
+                    self.put_pattern16(pal, n, x, y, hflip, vflip, block, w, h, out);
                 } else {
-                    self.put_cell(0x8000 + n * 32, x, y, hflip, vflip, block, w, h, out);
+                    self.put_cell(pal, 0x8000 + n * 32, x, y, hflip, vflip, block, w, h, out);
                 }
             }
         }
     }
 
-    fn sprites(&self, prw: u16, w: i32, h: i32, out: &mut [u32]) {
+    fn sprites(&self, pal: &[u32], prw: u16, w: i32, h: i32, out: &mut [u32]) {
         // the lower numbers in front: draw from 127 down
         for n in (0..128).rev() {
             let a = n * 8;
@@ -470,20 +489,20 @@ impl X68kVideo {
             let x = (self.word(a) & 1023) as i32 - 16;
             let y = (self.word(a + 2) & 1023) as i32 - 16;
             let e = self.word(a + 4);
-            self.put_pattern16((e & 0xFF) as usize, x, y, e & 0x4000 != 0, e & 0x8000 != 0, ((e >> 8) & 15) as usize, w, h, out);
+            self.put_pattern16(pal, (e & 0xFF) as usize, x, y, e & 0x4000 != 0, e & 0x8000 != 0, ((e >> 8) & 15) as usize, w, h, out);
         }
     }
 
-    fn sprite_layer(&self, w: u32, h: u32, out: &mut [u32]) {
+    fn sprite_layer(&self, pal: &[u32], w: u32, h: u32, out: &mut [u32]) {
         if self.vc[2] & 0x40 == 0 || self.word(0x808) & 0x200 == 0 {
             return;
         }
         let (w, h) = (w as i32, h as i32);
-        self.sprites(1, w, h, out);
-        self.bg_layer(1, w, h, out);
-        self.sprites(2, w, h, out);
-        self.bg_layer(0, w, h, out);
-        self.sprites(3, w, h, out);
+        self.sprites(pal, 1, w, h, out);
+        self.bg_layer(pal, 1, w, h, out);
+        self.sprites(pal, 2, w, h, out);
+        self.bg_layer(pal, 0, w, h, out);
+        self.sprites(pal, 3, w, h, out);
     }
 }
 
@@ -589,33 +608,24 @@ impl Device for X68kVideo {
     fn render(&mut self, ctx: &mut Ctx, out: &mut Layer) {
         let (w, h) = self.size();
         out.resize(w, h);
-        let n = (w * h) as usize;
+        let w = w as usize;
+        let pal: Vec<u32> = (0..0x200).map(|i| rgb(self.pal_word(i))).collect();
+        let (graphic, text) = pal.split_at(0x100);
         // the backdrop: text palette 0
-        let back = rgb(self.pal_word(0x100));
-        let mut layers: Vec<(u16, u8)> = vec![((self.vc[1] >> 12) & 3, 0), ((self.vc[1] >> 10) & 3, 1), ((self.vc[1] >> 8) & 3, 2)];
-        // back to front
+        out.pixels.fill(text[0]);
+        let mut layers = [((self.vc[1] >> 12) & 3, 0), ((self.vc[1] >> 10) & 3, 1), ((self.vc[1] >> 8) & 3, 2)];
+        // back to front, each over what is there
         layers.sort_by_key(|&(p, k)| std::cmp::Reverse((p, k)));
-        let mut pix = vec![0u32; n];
-        let mut tmp = vec![0u32; n];
         for (_, k) in layers {
-            tmp.iter_mut().for_each(|p| *p = 0);
             match k {
-                0 => self.sprite_layer(w, h, &mut tmp),
+                0 => self.sprite_layer(text, w as u32, h, &mut out.pixels),
                 1 => {
                     if self.vc[2] & 0x20 != 0 {
-                        self.text_layer(ctx.w.mem.region(self.tvram), w, h, &mut tmp)
+                        self.text_layer(ctx.w.mem.region(self.tvram), text, w, &mut out.pixels)
                     }
                 }
-                _ => self.graphic_layer(w, h, &mut tmp),
+                _ => self.graphic_layer(graphic, w, &mut out.pixels),
             }
-            for (d, s) in pix.iter_mut().zip(&tmp) {
-                if *s != 0 {
-                    *d = *s;
-                }
-            }
-        }
-        for (d, s) in out.pixels.iter_mut().zip(&pix) {
-            *d = if *s != 0 { *s } else { back };
         }
     }
 

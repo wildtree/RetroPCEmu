@@ -29,6 +29,7 @@ use emu_core::debug::{CpuDebug, Insn, Reg};
 use emu_core::memory::{SpaceId, PAGE_MEM, PAGE_NONE};
 use emu_core::{BuildCtx, Ctx, DevId, Device, Registry, SigId, StateIo};
 use m68k::{M68k, M68kBus};
+use std::cell::Cell;
 
 pub fn register(reg: &mut Registry) {
     reg.add("mc68000", "Motorola MC68000 CPU", |bc| Ok(Box::new(M68kDevice::new(bc)?)));
@@ -62,7 +63,7 @@ impl Wires {
     }
 
     fn bus<'x, 'a>(&'x self, ctx: &'x mut Ctx<'a>) -> Bus<'x, 'a> {
-        Bus { ctx, space: self.space, irq: &self.irq, ack: &self.ack, check_berr: self.bus_error, berr: false, reset_out: self.reset_out }
+        Bus { ctx, space: self.space, irq: &self.irq, ack: &self.ack, check_berr: self.bus_error, berr: false, touched: true, ipl: Cell::new(IPL_UNKNOWN), reset_out: self.reset_out }
     }
 }
 
@@ -86,10 +87,44 @@ struct Bus<'x, 'a> {
     ack: &'x [Option<DevId>; 8],
     check_berr: bool,
     berr: bool,
+    /// a device was asked, or memory has changed
+    touched: bool,
+    /// the interrupt lines as they are, or IPL_UNKNOWN: while a CPU runs, only its own
+    /// accesses to devices change them
+    ipl: Cell<u8>,
     reset_out: SigId,
 }
 
+const IPL_UNKNOWN: u8 = 0xFF;
+
 impl Bus<'_, '_> {
+    /// Where `n` bytes at `addr` are, if that is plain memory (to read, or to write) with
+    /// no waits, holds or watchpoints.
+    #[inline(always)]
+    fn plain(&self, addr: u32, n: u32, write: bool) -> Option<usize> {
+        let sp = &self.ctx.w.spaces[self.space as usize];
+        let a = addr & sp.addr_mask;
+        let (page, low) = ((a >> sp.page_bits) as usize, a & ((1 << sp.page_bits) - 1));
+        let pg = if write { sp.wpages[page] } else { sp.rpages[page] };
+        let ok = pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && low + n <= 1 << sp.page_bits;
+        ok.then_some((pg.base + low) as usize)
+    }
+    #[inline(always)]
+    fn get<const N: usize>(&self, at: usize) -> [u8; N] {
+        self.ctx.w.mem.data[at..at + N].try_into().unwrap()
+    }
+    #[inline(always)]
+    fn put<const N: usize>(&mut self, at: usize, v: [u8; N]) {
+        let d = &mut self.ctx.w.mem.data[at..at + N];
+        self.touched |= *d != v;
+        d.copy_from_slice(&v);
+    }
+    /// Something else than plain memory is accessed.
+    #[inline]
+    fn device(&mut self) {
+        self.touched = true;
+        self.ipl.set(IPL_UNKNOWN);
+    }
     /// Nothing at all answers at this address.
     #[cold]
     fn nothing_there(&self, addr: u32) -> bool {
@@ -102,56 +137,55 @@ impl Bus<'_, '_> {
 impl M68kBus for Bus<'_, '_> {
     #[inline]
     fn read8(&mut self, addr: u32) -> u8 {
+        if let Some(at) = self.plain(addr, 1, false) {
+            return self.ctx.w.mem.data[at];
+        }
         if self.check_berr && self.nothing_there(addr) {
             self.berr = true;
         }
+        self.device();
         self.ctx.read(self.space, addr)
     }
     #[inline]
     fn write8(&mut self, addr: u32, v: u8) {
+        if let Some(at) = self.plain(addr, 1, true) {
+            return self.put(at, [v]);
+        }
         if self.check_berr && self.nothing_there(addr) {
             self.berr = true;
         }
+        self.device();
         self.ctx.write(self.space, addr, v)
     }
     #[inline]
     fn read16(&mut self, addr: u32) -> u16 {
-        // plain memory with no waits, holds or watchpoints: both bytes at once
-        let sp = &self.ctx.w.spaces[self.space as usize];
-        let a = addr & sp.addr_mask;
-        let pg = sp.rpages[(a >> sp.page_bits) as usize];
-        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 {
-            let off = (pg.base + (a & ((1 << sp.page_bits) - 1))) as usize;
-            let d = &self.ctx.w.mem.data;
-            return u16::from_be_bytes([d[off], d[off + 1]]);
+        if let Some(at) = self.plain(addr, 2, false) {
+            return u16::from_be_bytes(self.get(at));
         }
-        u16::from_be_bytes([self.read8(a), self.read8(a | 1)])
+        u16::from_be_bytes([self.read8(addr), self.read8(addr | 1)])
     }
     #[inline]
     fn write16(&mut self, addr: u32, v: u16) {
-        let sp = &self.ctx.w.spaces[self.space as usize];
-        let a = addr & sp.addr_mask;
-        let pg = sp.wpages[(a >> sp.page_bits) as usize];
-        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 {
-            let off = (pg.base + (a & ((1 << sp.page_bits) - 1))) as usize;
-            self.ctx.w.mem.data[off..off + 2].copy_from_slice(&v.to_be_bytes());
-            return;
+        if let Some(at) = self.plain(addr, 2, true) {
+            return self.put(at, v.to_be_bytes());
         }
-        self.write8(a, (v >> 8) as u8);
-        self.write8(a | 1, v as u8);
+        self.write8(addr, (v >> 8) as u8);
+        self.write8(addr | 1, v as u8);
     }
     #[inline]
     fn read32(&mut self, addr: u32) -> u32 {
-        let sp = &self.ctx.w.spaces[self.space as usize];
-        let a = addr & sp.addr_mask;
-        let (page, low) = ((a >> sp.page_bits) as usize, a & ((1 << sp.page_bits) - 1));
-        let pg = sp.rpages[page];
-        if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && low + 4 <= 1 << sp.page_bits {
-            let off = (pg.base + low) as usize;
-            let d = &self.ctx.w.mem.data[off..off + 4];
-            return u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+        if let Some(at) = self.plain(addr, 4, false) {
+            return u32::from_be_bytes(self.get(at));
         }
-        ((self.read16(a) as u32) << 16) | self.read16(a.wrapping_add(2)) as u32
+        ((self.read16(addr) as u32) << 16) | self.read16(addr.wrapping_add(2)) as u32
+    }
+    #[inline]
+    fn write32(&mut self, addr: u32, v: u32) {
+        if let Some(at) = self.plain(addr, 4, true) {
+            return self.put(at, v.to_be_bytes());
+        }
+        self.write16(addr, (v >> 16) as u16);
+        self.write16(addr.wrapping_add(2), v as u16);
     }
     #[inline]
     fn take_bus_error(&mut self) -> bool {
@@ -159,19 +193,23 @@ impl M68kBus for Bus<'_, '_> {
     }
     #[inline]
     fn ipl(&self) -> u8 {
-        for l in (0..7).rev() {
-            if self.ctx.signal(self.irq[l]) != 0 {
-                return l as u8 + 1;
-            }
+        if self.ipl.get() == IPL_UNKNOWN {
+            self.ipl.set((0..7).rev().find(|l| self.ctx.signal(self.irq[*l]) != 0).map_or(0, |l| l as u8 + 1));
         }
-        0
+        self.ipl.get()
+    }
+    #[inline]
+    fn touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
     }
     fn int_ack(&mut self, level: u8, cycles: u64) -> Option<u8> {
+        self.device();
         self.ctx.sync_cycles(cycles);
         let dev = self.ack[level as usize & 7]?;
         Some(self.ctx.int_ack(Some(dev)))
     }
     fn reset_devices(&mut self) {
+        self.device();
         self.ctx.set_signal(self.reset_out, 1);
         self.ctx.set_signal(self.reset_out, 0);
     }

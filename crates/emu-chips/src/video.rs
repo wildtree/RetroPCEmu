@@ -191,11 +191,11 @@ impl Screen {
                     let dst_row = y * sw + x0;
                     let src = &l.buf.pixels[sy * lw..(sy + 1) * lw];
                     let dst = &mut self.px[dst_row..dst_row + w];
-                    for (d, &sx) in dst.iter_mut().zip(&xmap) {
-                        let p = src[sx];
-                        if p >> 24 != 0 {
-                            *d = p & 0xFF_FFFF;
-                        }
+                    let put = |d: &mut u32, p: u32| *d = if p >> 24 != 0 { p & 0xFF_FFFF } else { *d };
+                    if w == lw {
+                        dst.iter_mut().zip(src).for_each(|(d, p)| put(d, *p));
+                    } else {
+                        dst.iter_mut().zip(&xmap).for_each(|(d, sx)| put(d, src[*sx]));
                     }
                 }
             }

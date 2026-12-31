@@ -114,6 +114,26 @@ struct Field {
     bytes: u32,
 }
 
+/// The processor at the start of a loop, and when that was. A program that waits goes
+/// round a few instructions that only read memory. If one lap has changed no register and
+/// nothing outside of the processor, so will all the next ones, until something else
+/// happens: they need not be executed (see [`M68030::looped`]).
+#[derive(Clone, Default)]
+struct Lap {
+    /// false: something happened since that cannot be repeated for nothing
+    still: bool,
+    /// jumps back to other places since
+    others: u8,
+    d: [u32; 8],
+    a: [u32; 8],
+    sps: [u32; 3],
+    pc: u32,
+    sr: u16,
+    fetched: u32,
+    bus_free: u64,
+    cycles: u64,
+}
+
 #[derive(Clone)]
 pub struct M68030 {
     pub d: [u32; 8],
@@ -159,6 +179,10 @@ pub struct M68030 {
     /// Cached long words: address | 1.
     icache: [u32; 64],
     dcache: [u32; 64],
+    /// The last time round a loop.
+    lap: Lap,
+    /// What `Lap` does not hold may have changed: the caches, a control register, the FPU.
+    hidden: bool,
     /// The bus by 64KB of address, `area_mask` + 1 of them.
     pub areas: Vec<Area>,
     pub area_mask: u32,
@@ -216,6 +240,8 @@ impl M68030 {
             fetched: 1,
             icache: [0; 64],
             dcache: [0; 64],
+            lap: Lap::default(),
+            hidden: false,
             areas: vec![Area::default()],
             area_mask: 0,
             reset_base: 0,
@@ -367,6 +393,7 @@ impl M68030 {
                 return;
             }
             if self.cacr & CACR_FD == 0 {
+                self.hidden = true;
                 self.dcache[((first >> 2) & 63) as usize] = first | 1;
                 self.dcache[((last >> 2) & 63) as usize] = last | 1;
             }
@@ -377,7 +404,9 @@ impl M68030 {
     #[inline]
     fn write_time(&mut self, addr: u32, n: u32) {
         if self.cacr & (CACR_WA | CACR_ED) == CACR_WA | CACR_ED && n == 4 && addr & 3 == 0 && self.area(addr).cache && self.cacr & CACR_FD == 0 {
-            self.dcache[((addr >> 2) & 63) as usize] = addr | 1;
+            let tag = &mut self.dcache[((addr >> 2) & 63) as usize];
+            self.hidden |= *tag != addr | 1;
+            *tag = addr | 1;
         }
         self.bus_time(addr, n, false);
     }
@@ -459,6 +488,7 @@ impl M68030 {
             let on = self.cacr & CACR_EI != 0 && self.area(pc).cache;
             if !(on && self.icache[slot] == long | 1) {
                 if on && self.cacr & CACR_FI == 0 {
+                    self.hidden = true;
                     self.icache[slot] = long | 1;
                 }
                 self.bus_time(long, 4, true);
@@ -802,9 +832,56 @@ impl M68030 {
     // ------------------------------------------------------------- running
 
     pub fn run<B: M68kBus>(&mut self, b: &mut B) {
+        self.lap.still = false;
         while self.cycles < b.limit() {
+            let at = self.pc;
             self.step(b);
+            if self.pc <= at {
+                self.looped(b);
+            }
         }
+    }
+
+    /// Back at an earlier instruction: if this is the start of the last lap again, with
+    /// nothing changed, skip as many laps as there is time for. (Interrupts and what other
+    /// devices do come at the limit; before it, only this processor's own accesses to
+    /// devices change anything.) The rest of the time is executed as always, so that it
+    /// stops at the same instruction, at the same cycle.
+    #[inline]
+    fn looped<B: M68kBus>(&mut self, b: &mut B) {
+        if b.touched() || self.hidden {
+            self.hidden = false;
+            self.lap.still = false;
+            return;
+        }
+        let l = &mut self.lap;
+        if l.still && l.pc != self.pc && l.others < 8 {
+            // (a subroutine of the loop, say)
+            l.others += 1;
+            return;
+        }
+        if l.still && l.pc == self.pc && l.d == self.d && l.a == self.a && l.sr == self.sr && l.sps == self.sps && l.fetched == self.fetched {
+            let one = self.cycles - l.cycles;
+            // the bus: used in each lap, or idle all the time
+            let moved = self.bus_free.wrapping_sub(l.bus_free);
+            if one != 0 && (moved == one || (moved == 0 && self.bus_free <= l.cycles)) {
+                let n = b.limit().saturating_sub(self.cycles) / one;
+                self.cycles += n * one;
+                self.bus_free += n * moved;
+            }
+        }
+        *l = Lap {
+            still: true,
+            others: 0,
+            d: self.d,
+            a: self.a,
+            sps: self.sps,
+            pc: self.pc,
+            sr: self.sr,
+            fetched: self.fetched,
+            bus_free: self.bus_free,
+            cycles: self.cycles,
+        };
     }
 
     /// One instruction (or the interrupt taken before it, or a wait while stopped).
@@ -1637,6 +1714,7 @@ impl M68030 {
     }
 
     fn movec<B: M68kBus>(&mut self, b: &mut B, to_ctl: bool) -> Res<()> {
+        self.hidden = true;
         self.privileged()?;
         let ext = self.fetch16(b)?;
         let r = ((ext >> 12) & 7) as usize;
@@ -2186,6 +2264,7 @@ impl M68030 {
     /// PMOVE, PFLUSH, PLOAD, PTEST: the registers hold what is moved to them, and
     /// nothing is translated.
     fn op_f<B: M68kBus>(&mut self, b: &mut B, op: u16) -> Res<()> {
+        self.hidden = true;
         if op & 0x0E00 == 0x0200 {
             return self.op_fpu(b, op);
         }

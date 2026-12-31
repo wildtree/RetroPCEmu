@@ -54,6 +54,12 @@ pub trait M68kBus {
     fn take_wait(&mut self) -> u32 {
         0
     }
+    /// Whether anything but reads of plain memory happened since the last call: a device,
+    /// or a write that changed something. (A bus that cannot tell says so always.)
+    #[inline]
+    fn touched(&mut self) -> bool {
+        true
+    }
     /// The cycle counter at the start of an instruction.
     #[inline]
     fn sync(&mut self, _cycles: u64) {}

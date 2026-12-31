@@ -2011,11 +2011,8 @@ impl WebApp {
         if f.seq == self.tex_seq && self.tex_filter == Some(self.scale) && self.tex.is_some() {
             return;
         }
-        let mut rgba = Vec::with_capacity(f.pixels.len() * 4);
-        for p in &f.pixels {
-            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
-        }
-        let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &rgba);
+        let pixels = f.pixels.iter().map(|p| egui::Color32::from_rgb((p >> 16) as u8, (p >> 8) as u8, *p as u8)).collect();
+        let img = egui::ColorImage::new([f.width as usize, f.height as usize], pixels);
         let opts = if self.scale == Scale::Smooth { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
         match &mut self.tex {
             Some(tex) => tex.set(img, opts),

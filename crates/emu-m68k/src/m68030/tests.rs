@@ -9,7 +9,14 @@ pub(super) struct Ram {
     ipl: u8,
     /// The writes that hit nothing.
     log: Vec<(u32, u8)>,
+    limit: u64,
+    touched: bool,
+    /// Bytes read.
+    reads: u32,
 }
+
+/// An address that is not plain memory.
+const DEVICE: u32 = 0x5000;
 
 impl Ram {
     fn new(prog: &[u16]) -> Ram {
@@ -19,7 +26,7 @@ impl Ram {
             mem[n * 4..n * 4 + 4].copy_from_slice(&(0x2000 + 0x10 * n as u32).to_be_bytes());
         }
         mem[0..8].copy_from_slice(&[0, 0, 0x80, 0, 0, 0, 0x10, 0]);
-        let mut r = Ram { mem, berr: false, ipl: 0, log: vec![] };
+        let mut r = Ram { mem, berr: false, ipl: 0, log: vec![], limit: u64::MAX, touched: true, reads: 0 };
         r.put(0x1000, prog);
         r
     }
@@ -45,6 +52,8 @@ impl M68kBus for Ram {
             self.berr = true;
             return 0xFF;
         }
+        self.reads += 1;
+        self.touched |= addr == DEVICE;
         self.mem[(addr & 0xFFFF) as usize]
     }
     fn write8(&mut self, addr: u32, v: u8) {
@@ -53,7 +62,9 @@ impl M68kBus for Ram {
             self.log.push((addr, v));
             return;
         }
-        self.mem[(addr & 0xFFFF) as usize] = v;
+        let m = &mut self.mem[(addr & 0xFFFF) as usize];
+        self.touched |= *m != v;
+        *m = v;
     }
     fn take_bus_error(&mut self) -> bool {
         std::mem::take(&mut self.berr)
@@ -66,7 +77,10 @@ impl M68kBus for Ram {
         None
     }
     fn limit(&self) -> u64 {
-        u64::MAX
+        self.limit
+    }
+    fn touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
     }
 }
 
@@ -487,4 +501,52 @@ fn the_caches_make_a_loop_faster() {
     };
     let (none, insn, both) = (time(0), time(CACR_EI), time(CACR_EI | CACR_ED));
     assert!(none > insn + 500 && insn > both + 200, "{} {} {}", none, insn, both);
+}
+
+/// A program that waits in a loop is not executed lap by lap, and nobody can tell.
+#[test]
+fn a_waiting_loop_ends_as_if_it_had_been_executed() {
+    // a handler counts at 4000h, as a timer's does; the loop waits until it is 30h
+    let handler = [0x5278, 0x4000, 0x4E73]; // ADDQ.W #1,$4000 / RTE
+    let loops: [(&str, &[u16], bool); 5] = [
+        ("reads", &[0x3839, 0, 0x4000, 0x3004, 0x9048, 0x0C40, 0x30, 0x6DF0, 0x4E72, 0x2000, 0x60FA], true), // as SlimeDungeon's
+        ("calls", &[0x610C, 0x0C40, 0x30, 0x6DF8, 0x4E72, 0x2000, 0x60FA, 0x3038, 0x4000, 0x4E75], true),
+        ("counts", &[0x5281, 0x0C78, 0x30, 0x4000, 0x6DF6, 0x4E72, 0x2000, 0x60FA], false),
+        ("writes", &[0x5278, 0x4002, 0x0C78, 0x30, 0x4000, 0x6DF4, 0x4E72, 0x2000, 0x60FA], false),
+        ("reads a device", &[0x1238, DEVICE as u16, 0x0C78, 0x30, 0x4000, 0x6DF4, 0x4E72, 0x2000, 0x60FA], false),
+    ];
+    for (name, code, skips) in loops {
+        for cacr in [0, CACR_EI, CACR_EI | CACR_ED | CACR_WA] {
+            let run = |whole: bool| {
+                let (mut c, mut b) = cpu(code);
+                b.put(0x2000 + 0x10 * 30, &handler);
+                c.set_sr(0x2000);
+                c.areas[0].cycles = 5;
+                c.set_cacr(cacr);
+                let mut at = vec![];
+                for i in 0..100u64 {
+                    // time passes in pieces of many lengths, with an interrupt after some
+                    b.limit = c.cycles + 400 + i * 37 % 2000;
+                    if i % 2 == 1 {
+                        b.ipl = 6;
+                    }
+                    if whole {
+                        c.run(&mut b);
+                    } else {
+                        while c.cycles < b.limit {
+                            c.step(&mut b);
+                        }
+                    }
+                    at.push(((c.cycles, c.bus_free, c.pc, c.sr, c.fetched), (c.d, c.a), (c.icache, c.dcache), b.r16(0x4000)));
+                }
+                (at, b.reads)
+            };
+            let ((a, n), (b, all)) = (run(true), run(false));
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert_eq!(x, y, "{}, CACR {:X}: piece {}", name, cacr, i);
+            }
+            assert_eq!(a[99].3, 50, "{}: the interrupts", name);
+            assert_eq!(n * 2 < all, skips, "{}, CACR {:X}: {} bytes read for {}", name, cacr, n, all);
+        }
+    }
 }
