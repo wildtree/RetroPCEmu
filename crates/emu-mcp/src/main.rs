@@ -1627,9 +1627,9 @@ iospace = "io"
         two.sort_by(f64::total_cmp);
         assert!((two[0] - 1000.0).abs() < 5.0 && (two[1] - 2000.0).abs() < 5.0, "{}", r);
         // each half by itself, from the file; and silence after them.
-        // (the BIOS sounds it 0.07 s after power on)
+        // (the BIOS sounds it 0.105 s after power on, when it has cleared the graphics VRAM)
         let mut part = |from: f64, to: f64| out(srv.call("audio", &json!({ "action": "analyze", "from": from, "to": to })));
-        let (pi, po) = (part(0.08, 0.13), part(0.15, 0.20));
+        let (pi, po) = (part(0.115, 0.165), part(0.185, 0.235));
         assert!((tones(&pi)[0] - 2000.0).abs() < 10.0, "{}", pi);
         assert!((tones(&po)[0] - 1000.0).abs() < 10.0, "{}", po);
         assert!(part(1.0, 4.0).ends_with("silent all the way\n"));
