@@ -392,6 +392,8 @@ pub struct WebApp {
     server: emu_modules::ServerMedia,
     /// `server` is known for the current machine (until then the locks hold)
     server_ready: bool,
+    /// when that was asked for
+    server_asked: Instant,
     /// the site's images that changed since the browser made its copy: which to use?
     update_ask: std::collections::VecDeque<ServerItem>,
     user_machines: Vec<(String, Vec<u8>)>,
@@ -569,6 +571,7 @@ impl WebApp {
             library: vec![],
             server: Default::default(),
             server_ready: false,
+            server_asked: Instant::now(),
             update_ask: Default::default(),
             user_machines: vec![],
             site,
@@ -925,6 +928,7 @@ impl WebApp {
     fn fetch_server_media(&mut self, machine: String) {
         self.server = Default::default();
         self.server_ready = false;
+        self.server_asked = Instant::now();
         let inbox = self.inbox.clone();
         let mut kept = attached_disks(&machine);
         spawn(async move {
@@ -969,6 +973,13 @@ impl WebApp {
             }
             inbox.borrow_mut().push(Done::ServerMedia(machine, sm, pre));
         });
+    }
+
+    /// The machine waits for the images the site puts in at the start, so that it
+    /// starts once, with them in (and not again when they come: its start-up beep would
+    /// sound twice). A server that does not answer is not waited for for ever.
+    fn starting(&self) -> bool {
+        self.m.is_some() && !self.server_ready && self.server_asked.elapsed() < Duration::from_secs(30)
     }
 
     /// Only the site's images may be used (media.toml `lock_media`; also while it is
@@ -1934,10 +1945,11 @@ impl WebApp {
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(Duration::from_millis(100));
         self.last = now;
-        let Some(m) = &mut self.m else { return };
-        if self.paused {
+        // (or for the visitor to say which version of one goes in)
+        if self.paused || self.starting() || self.update_ask.iter().any(|i| i.preset) {
             return;
         }
+        let Some(m) = &mut self.m else { return };
         // what came in at the serial ports goes to the machine
         for (i, l) in self.links.iter().enumerate() {
             let Some(l) = l else {
@@ -2269,7 +2281,7 @@ impl WebApp {
                 }
             }
             match (&self.tex, self.m.as_ref().and_then(|m| m.screen(0))) {
-                (Some(tex), Some(f)) => {
+                (Some(tex), Some(f)) if !self.starting() => {
                     let (fw, fh) = (f.width as f32, f.height as f32);
                     let aspect = if f.aspect > 0.0 { f.aspect } else { fw / fh };
                     let ppp = ctx.pixels_per_point();
@@ -2302,7 +2314,7 @@ impl WebApp {
                     // scrolls when the ROM list does not fit (a phone held upright)
                     egui::ScrollArea::vertical().show(ui, |ui| ui.vertical_centered(|ui| {
                         ui.add_space(avail.height() * 0.25);
-                        if self.loading {
+                        if self.loading || self.starting() {
                             ui.label(t("読み込み中…", "Loading…"));
                         } else if let Some(e) = &self.load_error {
                             ui.heading(self.mref.name().unwrap_or_default());
