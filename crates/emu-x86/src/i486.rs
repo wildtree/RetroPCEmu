@@ -38,6 +38,13 @@ pub trait Bus486 {
     fn touched(&mut self) -> bool {
         true
     }
+    /// Whether something other than plain memory was used since the last call (a port, a
+    /// device, an interrupt line): only then can the lines, the limit, the waits and a
+    /// RESET have changed. (A bus that cannot tell says so always.)
+    #[inline(always)]
+    fn acted(&mut self) -> bool {
+        true
+    }
     fn io_read(&mut self, port: u16, cycles: u64) -> u8;
     fn io_write(&mut self, port: u16, v: u8, cycles: u64);
     /// Interrupt acknowledge: the vector number on the data bus.
@@ -1206,12 +1213,82 @@ impl I486 {
     pub fn run<B: Bus486>(&mut self, b: &mut B) {
         self.lap.still = false;
         while self.cycles < b.limit() {
+            if self.quiet(b) {
+                self.run_quiet(b);
+                continue;
+            }
             let at = self.eip;
             self.step(b);
             if self.eip <= at {
                 self.looped(b);
             }
         }
+    }
+
+    /// Nothing but plain instructions ahead: what `step` looks at before each one is as
+    /// usual.
+    #[inline]
+    fn quiet<B: Bus486>(&mut self, b: &mut B) -> bool {
+        b.acted();
+        if b.take_reset() {
+            self.reset();
+        }
+        self.set_a20(b.a20_line());
+        let nmi = b.nmi_line();
+        if self.special() || self.nmi_pending || (nmi && !self.nmi_prev) || (self.f(IF) && b.intr_line()) {
+            return false;
+        }
+        self.nmi_prev = nmi;
+        true
+    }
+
+    /// The next instruction needs `step`.
+    #[inline(always)]
+    fn special(&self) -> bool {
+        self.halted | self.shutdown | self.inhibit || self.f(TF | RF)
+    }
+
+    /// Instructions as `step` does them, without looking at the lines and the limit before
+    /// each: they stay as they are until something other than plain memory is used.
+    fn run_quiet<B: Bus486>(&mut self, b: &mut B) {
+        let (limit, intr) = (b.limit(), b.intr_line());
+        self.skip_trap = false;
+        loop {
+            b.sync(self.cycles);
+            self.cyc = 0;
+            self.commit();
+            let at = self.eip;
+            let done = self.exec(b);
+            let acted = b.acted();
+            match done {
+                Ok(()) => {
+                    self.cycles += self.cyc as u64;
+                    if acted {
+                        self.cycles += b.take_wait() as u64;
+                    }
+                }
+                Err(f) => self.failed(b, f),
+            }
+            if self.eip <= at {
+                self.looped(b);
+            }
+            if acted || done.is_err() || self.cycles >= limit || self.special() || (intr && self.f(IF)) {
+                return;
+            }
+        }
+    }
+
+    /// An instruction ended in a fault.
+    fn failed<B: Bus486>(&mut self, b: &mut B, f: Fault) {
+        self.rollback();
+        if f == WAIT_FERR {
+            // (interrupts are looked at before the next try)
+            self.tell_ferr(b);
+            self.cycles += 4;
+            return;
+        }
+        self.raise(b, f, Kind::Fault);
+        self.cycles += 30 + self.cyc as u64 + b.take_wait() as u64;
     }
 
     /// Back at an earlier instruction: if this is the start of the last lap again, with
@@ -1300,17 +1377,7 @@ impl I486 {
                     self.cycles += 30 + self.cyc as u64;
                 }
             }
-            Err(f) => {
-                self.rollback();
-                if f == WAIT_FERR {
-                    // (interrupts are looked at before the next try)
-                    self.tell_ferr(b);
-                    self.cycles += 4;
-                    return;
-                }
-                self.raise(b, f, Kind::Fault);
-                self.cycles += 30 + self.cyc as u64 + b.take_wait() as u64;
-            }
+            Err(f) => self.failed(b, f),
         }
     }
 

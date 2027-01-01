@@ -91,6 +91,14 @@ pub struct MapRule {
     pub wait_val: u8,
 }
 
+/// A run of pages covered by the same rules.
+struct Segment {
+    first: u32,
+    last: u32, // inclusive
+    /// rule indices, in priority order
+    rules: Vec<u32>,
+}
+
 pub struct Space {
     pub name: String,
     pub addr_mask: u32,
@@ -99,8 +107,10 @@ pub struct Space {
     pub rules: Vec<MapRule>,
     pub rpages: Vec<Page>,
     pub wpages: Vec<Page>,
-    /// rule indices covering each page, in priority order
-    page_rules: Vec<Vec<u32>>,
+    /// The space cut at every start and end of a rule. A bank switch finds the rules that
+    /// count once for each of these, not for every page: some programs switch a hundred
+    /// thousand times a second.
+    segments: Vec<Segment>,
     /// wait states added to every access (`[[space]] wait`), and its current value
     pub bus_wait: Option<Expr>,
     pub bus_wait_val: u32,
@@ -125,7 +135,7 @@ impl Space {
             rules: vec![],
             rpages: vec![Page::default(); n],
             wpages: vec![Page::default(); n],
-            page_rules: vec![vec![]; n],
+            segments: vec![],
             bus_wait: None,
             bus_wait_val: 0,
             hold_dev: 0,
@@ -155,9 +165,6 @@ impl Space {
             ));
         }
         let idx = self.rules.len() as u32;
-        for p in (rule.start >> self.page_bits)..=(rule.end >> self.page_bits) {
-            self.page_rules[p as usize].push(idx);
-        }
         self.rules.push(rule);
         Ok(idx)
     }
@@ -177,9 +184,13 @@ impl Space {
     }
 
     pub fn rebuild_rule_pages(&mut self, r: u32, mem: &Memory) {
-        let (s, e) = (self.rules[r as usize].start, self.rules[r as usize].end);
-        for p in (s >> self.page_bits)..=(e >> self.page_bits) {
-            self.rebuild_page(p as usize, mem);
+        let (s, e) = (self.rules[r as usize].start >> self.page_bits, self.rules[r as usize].end >> self.page_bits);
+        let from = self.segments.partition_point(|g| g.last < s);
+        for i in from..self.segments.len() {
+            if self.segments[i].first > e {
+                break;
+            }
+            self.rebuild_segment(i, mem);
         }
     }
 
@@ -188,43 +199,45 @@ impl Space {
         for r in 0..self.rules.len() as u32 {
             self.eval_rule(r, sig);
         }
-        for p in 0..self.rpages.len() {
-            self.rebuild_page(p, mem);
+        self.cut_segments();
+        for i in 0..self.segments.len() {
+            self.rebuild_segment(i, mem);
         }
     }
 
-    fn rebuild_page(&mut self, p: usize, mem: &Memory) {
-        let paddr = (p as u32) << self.page_bits;
-        let mut rp = Page::default();
-        let mut wp = Page::default();
-        let mut rset = false;
-        let mut wset = false;
-        for &ri in self.page_rules[p].iter().rev() {
-            let rule = &self.rules[ri as usize];
-            if !rule.active {
-                continue;
-            }
-            let rel = rule.off_val.wrapping_add(paddr - rule.start);
-            if !rset {
-                if let Some(t) = rule.read {
-                    rp = make_page(t, rel, rule.wait_val, mem);
-                    rp.hold = rule.hold.map(|d| d as u16 + 1).unwrap_or(0);
-                    rset = true;
-                }
-            }
-            if !wset {
-                if let Some(t) = rule.write {
-                    wp = make_page(t, rel, rule.wait_val, mem);
-                    wp.hold = rule.hold.map(|d| d as u16 + 1).unwrap_or(0);
-                    wset = true;
-                }
-            }
-            if rset && wset {
-                break;
+    fn cut_segments(&mut self) {
+        let pages = |r: &MapRule| (r.start >> self.page_bits, r.end >> self.page_bits);
+        let mut cuts = vec![0, self.rpages.len() as u32];
+        cuts.extend(self.rules.iter().flat_map(|r| [pages(r).0, pages(r).1 + 1]));
+        cuts.sort_unstable();
+        cuts.dedup();
+        self.segments = cuts
+            .windows(2)
+            .map(|c| Segment {
+                first: c[0],
+                last: c[1] - 1,
+                rules: (0..self.rules.len() as u32).filter(|&i| (pages(&self.rules[i as usize]).0..=pages(&self.rules[i as usize]).1).contains(&c[0])).collect(),
+            })
+            .collect();
+    }
+
+    fn rebuild_segment(&mut self, i: usize, mem: &Memory) {
+        let g = &self.segments[i];
+        let pages = g.first as usize..g.last as usize + 1;
+        let paddr = g.first << self.page_bits;
+        // the last active rule that says something wins
+        let winner = |target: fn(&MapRule) -> Option<Target>| {
+            g.rules.iter().rev().map(|&ri| &self.rules[ri as usize]).filter(|r| r.active).find_map(|r| target(r).map(|t| (t, r)))
+        };
+        let (read, write) = (winner(|r| r.read), winner(|r| r.write));
+        let ps = 1u32 << self.page_bits;
+        for (table, won) in [(&mut self.rpages, read), (&mut self.wpages, write)] {
+            let table = &mut table[pages.clone()];
+            match won {
+                Some((t, rule)) => fill_pages(table, t, rule, rule.off_val.wrapping_add(paddr - rule.start), ps, mem),
+                None => table.fill(Page::default()),
             }
         }
-        self.rpages[p] = rp;
-        self.wpages[p] = wp;
     }
 
     /// Side-effect-free write into whatever RAM or ROM the address lands in (the
@@ -254,14 +267,102 @@ impl Space {
     }
 }
 
-fn make_page(t: Target, rel: u32, wait: u8, mem: &Memory) -> Page {
-    match t {
-        Target::None => Page { kind: PAGE_NONE, wait, dev: 0, hold: 0, base: 0 },
-        Target::Region(id) => {
-            let r = &mem.regions[id as usize];
-            Page { kind: PAGE_MEM, wait, dev: 0, hold: 0, base: r.start + (rel % r.size) }
+/// Pages in a row that lead to `t`, the first one to its offset `rel`.
+fn fill_pages(mut table: &mut [Page], t: Target, rule: &MapRule, mut rel: u32, ps: u32, mem: &Memory) {
+    let (kind, dev) = match t {
+        Target::None => (PAGE_NONE, 0),
+        Target::Region(_) => (PAGE_MEM, 0),
+        Target::Device(d) => (PAGE_DEV, d as u16),
+        Target::Io(io) => (PAGE_IO, io as u16),
+    };
+    let page = Page { kind, wait: rule.wait_val, dev, hold: rule.hold.map(|d| d as u16 + 1).unwrap_or(0), base: 0 };
+    while !table.is_empty() {
+        // as far as the offset runs on: a region repeats after its end
+        let (base, room) = match t {
+            Target::None => (0, u64::MAX),
+            Target::Region(id) => {
+                let r = &mem.regions[id as usize];
+                (r.start + rel % r.size, (r.size - rel % r.size) as u64)
+            }
+            _ => (rel, u64::MAX),
+        };
+        let n = room.min((1u64 << 32) - rel as u64).div_ceil(ps as u64).min(table.len() as u64) as usize;
+        let (run, rest) = table.split_at_mut(n);
+        let step = if kind == PAGE_NONE { 0 } else { ps };
+        for (i, p) in run.iter_mut().enumerate() {
+            *p = Page { base: base.wrapping_add(i as u32 * step), ..page };
         }
-        Target::Device(d) => Page { kind: PAGE_DEV, wait, dev: d as u16, hold: 0, base: rel },
-        Target::Io(io) => Page { kind: PAGE_IO, wait, dev: io as u16, hold: 0, base: rel },
+        rel = rel.wrapping_add(n as u32 * ps);
+        table = rest;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn num(v: u32) -> Expr {
+        Expr::constant(v as i64)
+    }
+
+    /// The pages made in runs are those made one by one.
+    #[test]
+    fn a_bank_switch_gives_every_page_its_rule() {
+        let mut mem = Memory::default();
+        let (a, b) = (mem.add_region("a", 0x1000, 0), mem.add_region("b", 0x300, 0));
+        let mut seed = 12345u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for _ in 0..200 {
+            let mut sp = Space::new("s", 14, 8, 0xFF);
+            for _ in 0..rnd(8) {
+                let (x, y) = (rnd(64), rnd(64));
+                let target = |k: u32| [None, Some(Target::None), Some(Target::Region(a)), Some(Target::Region(b)), Some(Target::Device(3)), Some(Target::Io(1))][k as usize];
+                let rule = MapRule {
+                    start: x.min(y) << 8,
+                    end: (x.max(y) << 8) + 0xFF,
+                    read: target(rnd(6)),
+                    write: target(rnd(6)),
+                    offset: num([0, 0x100, 0x1234, 0xFFFF_FE00][rnd(4) as usize]),
+                    when: None,
+                    wait: num(rnd(3)),
+                    hold: [None, Some(5)][rnd(2) as usize],
+                    active: true,
+                    off_val: 0,
+                    wait_val: 0,
+                };
+                sp.add_rule(rule).unwrap();
+            }
+            sp.rebuild_all(&[], &mem);
+            for _ in 0..8 {
+                if !sp.rules.is_empty() {
+                    let r = rnd(sp.rules.len() as u32);
+                    let rule = &mut sp.rules[r as usize];
+                    if rnd(2) == 0 { rule.active = !rule.active } else { rule.off_val = rnd(64) << 8 }
+                    sp.rebuild_rule_pages(r, &mem);
+                }
+                for p in 0..64u32 {
+                    let at = p << 8;
+                    for write in [false, true] {
+                        let mut want = Page::default();
+                        for rule in sp.rules.iter().filter(|r| r.active && (r.start..=r.end).contains(&at)) {
+                            let rel = rule.off_val.wrapping_add(at - rule.start);
+                            let (kind, dev, base) = match if write { rule.write } else { rule.read } {
+                                None => continue,
+                                Some(Target::None) => (PAGE_NONE, 0, 0),
+                                Some(Target::Region(id)) => (PAGE_MEM, 0, mem.regions[id as usize].start + rel % mem.regions[id as usize].size),
+                                Some(Target::Device(d)) => (PAGE_DEV, d as u16, rel),
+                                Some(Target::Io(d)) => (PAGE_IO, d as u16, rel),
+                            };
+                            want = Page { kind, dev, base, wait: rule.wait_val, hold: rule.hold.map_or(0, |h| h as u16 + 1) };
+                        }
+                        let got = if write { sp.wpages[p as usize] } else { sp.rpages[p as usize] };
+                        assert_eq!(format!("{:?}", got), format!("{:?}", want), "page {:X} write {}", p, write);
+                    }
+                }
+            }
+        }
     }
 }

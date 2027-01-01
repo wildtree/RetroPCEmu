@@ -366,6 +366,45 @@ fn pic_cascade_and_masks() {
     assert_eq!(m.signal_value("pic_int"), Some(1), "the slave asks again");
 }
 
+/// The special fully nested mode, which the BIOS sets in the master (ICW4 = 1Dh): while
+/// the mouse's interrupt (slave IR5) is served, the sound's (IR4) comes through. A mouse
+/// driver waits for the vertical sync in there; without it the music went slow.
+#[test]
+fn a_slave_in_service_asks_again_for_a_higher_level() {
+    for (icw4, through) in [(0x1D, 1), (0x0D, 0)] {
+        let mut m = idle(&[]);
+        for (p, v) in [(0x00, 0x11), (0x02, 0x08), (0x02, 0x80), (0x02, icw4), (0x08, 0x11), (0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
+            out(&mut m, p, v);
+        }
+        out(&mut m, 0x02, 0x7F);
+        out(&mut m, 0x0A, 0xDF);
+        out(&mut m, 0x7FDD, 0x00); // the mouse's interrupt on
+        m.run_for(10 * MS);
+        assert_eq!(m.signal_value("pic_int"), Some(1), "the mouse asks");
+        // taken by polling the master, as the CPU's acknowledge does
+        out(&mut m, 0x00, 0x0C);
+        assert_eq!(inp(&mut m, 0x00), 0x87);
+        out(&mut m, 0x08, 0x0B);
+        assert_eq!(inp(&mut m, 0x08), 0x20, "the mouse's level in service");
+        assert_eq!(m.signal_value("pic_int"), Some(0));
+        m.run_for(20 * MS);
+        assert_eq!(m.signal_value("pic_int"), Some(0), "the same level again has to wait");
+        // the OPN's timer
+        for (p, v) in [(0x188, 0x24), (0x18A, 0xFF), (0x188, 0x25), (0x18A, 0x03), (0x188, 0x27), (0x18A, 0x05)] {
+            out(&mut m, p, v);
+        }
+        out(&mut m, 0x0A, 0xCF);
+        m.run_for(MS);
+        assert_eq!(m.signal_value("pic2_int"), Some(1), "the slave asks for IR4");
+        assert_eq!(m.signal_value("pic_int"), Some(through), "ICW4 = {:02X}h", icw4);
+        if through == 1 {
+            out(&mut m, 0x00, 0x0C);
+            assert_eq!(inp(&mut m, 0x00), 0x87);
+            assert_eq!(inp(&mut m, 0x08), 0x30, "both in service");
+        }
+    }
+}
+
 #[test]
 fn bus_mouse_counters_buttons_and_interrupt() {
     use emu_core::host::{MOUSE_LEFT, MOUSE_RIGHT};

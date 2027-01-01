@@ -161,32 +161,64 @@ struct Bus<'x, 'a> {
     ignne: bool,
     /// something was written or done with a device
     touched: bool,
+    /// something was done with a device
+    acted: bool,
+    /// The 256 bytes of plain memory the code was read from last, and some of those read
+    /// and written last. Known until a device is used, which may change the memory map.
+    code: Known,
+    reads: [Known; KNOWN],
+    writes: [Known; KNOWN],
 }
 
-impl Bus486 for Bus<'_, '_> {
+const KNOWN: usize = 16;
+
+/// 256 bytes of plain memory without waits: their address (1: none) and where they are.
+#[derive(Clone, Copy)]
+struct Known {
+    page: u32,
+    at: u32,
+}
+const UNKNOWN: Known = Known { page: 1, at: 0 };
+
+impl Known {
+    /// Where the `n` bytes at `addr` are, if here.
     #[inline(always)]
-    fn data_read(&mut self, addr: u32, cached: bool) {
-        if self.fills.left != 0 && cached {
-            self.touched = true;
-            self.fills.data_read(addr);
-        }
+    fn find(&self, addr: u32, n: u32) -> Option<usize> {
+        let off = addr & 0xFF;
+        (addr & !0xFF == self.page && off + n <= 0x100).then(|| (self.at + off) as usize)
     }
-    #[inline]
-    fn read(&mut self, addr: u32, n: u32) -> u32 {
+}
+
+#[inline(always)]
+fn slot(addr: u32) -> usize {
+    (addr >> 8) as usize % KNOWN
+}
+
+impl Bus<'_, '_> {
+    #[inline(always)]
+    fn act(&mut self) {
+        self.touched = true;
+        self.acted = true;
+        self.code = UNKNOWN;
+        self.reads = [UNKNOWN; KNOWN];
+        self.writes = [UNKNOWN; KNOWN];
+    }
+
+    // a page not known yet, a device, memory with waits, open bus
+    #[inline(never)]
+    fn read_new(&mut self, addr: u32, n: u32) -> u32 {
         let Some(a) = self.w.place(addr) else { return mask(n) };
         // plain memory with no waits, holds or watchpoints: all bytes at once
         let sp = &self.ctx.w.spaces[self.w.space as usize];
         let off = a & ((1 << sp.page_bits) - 1);
         let pg = sp.rpages[(a >> sp.page_bits) as usize];
         if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && off + n <= 1 << sp.page_bits {
-            let d = &self.ctx.w.mem.data[(pg.base + off) as usize..];
-            return match n {
-                1 => d[0] as u32,
-                2 => u16::from_le_bytes([d[0], d[1]]) as u32,
-                _ => u32::from_le_bytes([d[0], d[1], d[2], d[3]]),
-            };
+            if sp.page_bits >= 8 {
+                self.reads[slot(addr)] = Known { page: addr & !0xFF, at: pg.base + (off & !0xFF) };
+            }
+            return load(&self.ctx.w.mem.data[(pg.base + off) as usize..], n);
         }
-        self.touched = true;
+        self.act();
         // devices have words at even addresses and 32 bits at multiples of 4 whole
         if n == 4 && a & 3 == 0 {
             return self.ctx.read32(self.w.space, a);
@@ -203,22 +235,19 @@ impl Bus486 for Bus<'_, '_> {
         }
         v
     }
-    #[inline]
-    fn write(&mut self, addr: u32, v: u32, n: u32) {
-        self.touched = true;
+    #[inline(never)]
+    fn write_new(&mut self, addr: u32, v: u32, n: u32) {
         let Some(a) = self.w.place(addr) else { return };
         let sp = &self.ctx.w.spaces[self.w.space as usize];
         let off = a & ((1 << sp.page_bits) - 1);
         let pg = sp.wpages[(a >> sp.page_bits) as usize];
         if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && off + n <= 1 << sp.page_bits {
-            let d = &mut self.ctx.w.mem.data[(pg.base + off) as usize..];
-            match n {
-                1 => d[0] = v as u8,
-                2 => d[..2].copy_from_slice(&(v as u16).to_le_bytes()),
-                _ => d[..4].copy_from_slice(&v.to_le_bytes()),
+            if sp.page_bits >= 8 {
+                self.writes[slot(addr)] = Known { page: addr & !0xFF, at: pg.base + (off & !0xFF) };
             }
-            return;
+            return store(&mut self.ctx.w.mem.data[(pg.base + off) as usize..], v, n);
         }
+        self.act();
         if n == 4 && a & 3 == 0 {
             return self.ctx.write32(self.w.space, a, v);
         }
@@ -233,24 +262,80 @@ impl Bus486 for Bus<'_, '_> {
             }
         }
     }
-    #[inline]
-    fn code(&mut self, addr: u32) -> Option<u64> {
+    #[inline(never)]
+    fn code_new(&mut self, addr: u32) -> Option<u64> {
         let a = self.w.place(addr)?;
         let sp = &self.ctx.w.spaces[self.w.space as usize];
         let off = a & ((1 << sp.page_bits) - 1);
         let pg = sp.rpages[(a >> sp.page_bits) as usize];
         if pg.kind == PAGE_MEM && pg.wait == 0 && pg.hold == 0 && !sp.watched && sp.bus_wait_val == 0 && sp.bus_hold == 0 && off + 8 <= 1 << sp.page_bits {
+            if sp.page_bits >= 8 {
+                self.code = Known { page: addr & !0xFF, at: pg.base + (off & !0xFF) };
+            }
             let at = (pg.base + off) as usize;
             return Some(u64::from_le_bytes(self.ctx.w.mem.data[at..at + 8].try_into().unwrap()));
         }
         None
     }
+}
+
+#[inline(always)]
+fn load(d: &[u8], n: u32) -> u32 {
+    match n {
+        1 => d[0] as u32,
+        2 => u16::from_le_bytes([d[0], d[1]]) as u32,
+        _ => u32::from_le_bytes([d[0], d[1], d[2], d[3]]),
+    }
+}
+#[inline(always)]
+fn store(d: &mut [u8], v: u32, n: u32) {
+    match n {
+        1 => d[0] = v as u8,
+        2 => d[..2].copy_from_slice(&(v as u16).to_le_bytes()),
+        _ => d[..4].copy_from_slice(&v.to_le_bytes()),
+    }
+}
+
+impl Bus486 for Bus<'_, '_> {
+    #[inline(always)]
+    fn data_read(&mut self, addr: u32, cached: bool) {
+        if self.fills.left != 0 && cached {
+            self.touched = true;
+            self.fills.data_read(addr);
+        }
+    }
+    #[inline(always)]
+    fn read(&mut self, addr: u32, n: u32) -> u32 {
+        if let Some(at) = self.reads[slot(addr)].find(addr, n) {
+            return load(&self.ctx.w.mem.data[at..at + n as usize], n);
+        }
+        self.read_new(addr, n)
+    }
+    #[inline(always)]
+    fn write(&mut self, addr: u32, v: u32, n: u32) {
+        self.touched = true;
+        if let Some(at) = self.writes[slot(addr)].find(addr, n) {
+            return store(&mut self.ctx.w.mem.data[at..at + n as usize], v, n);
+        }
+        self.write_new(addr, v, n);
+    }
+    #[inline(always)]
+    fn code(&mut self, addr: u32) -> Option<u64> {
+        if let Some(at) = self.code.find(addr, 8) {
+            return Some(u64::from_le_bytes(self.ctx.w.mem.data[at..at + 8].try_into().unwrap()));
+        }
+        self.code_new(addr)
+    }
     #[inline(always)]
     fn touched(&mut self) -> bool {
         std::mem::take(&mut self.touched)
     }
+    #[inline(always)]
+    fn acted(&mut self) -> bool {
+        std::mem::take(&mut self.acted)
+    }
     fn io_read(&mut self, port: u16, cycles: u64) -> u8 {
-        self.touched = true;
+        self.act();
         self.ctx.sync_cycles(cycles);
         let v = self.ctx.io_read(self.w.io, port as u32);
         if self.w.fill_port == Some(port) {
@@ -259,7 +344,7 @@ impl Bus486 for Bus<'_, '_> {
         v
     }
     fn io_write(&mut self, port: u16, v: u8, cycles: u64) {
-        self.touched = true;
+        self.act();
         self.ctx.sync_cycles(cycles);
         self.ctx.io_write(self.w.io, port as u32, v);
         if self.w.reset_port == Some(port) {
@@ -274,11 +359,12 @@ impl Bus486 for Bus<'_, '_> {
     }
     fn ferr(&mut self, on: bool) {
         if let Some(s) = self.w.ferr {
+            self.act();
             self.ctx.set_signal(s, on as u32);
         }
     }
     fn int_ack(&mut self, cycles: u64) -> u8 {
-        self.touched = true;
+        self.act();
         self.ctx.sync_cycles(cycles);
         if self.w.ack.is_none() {
             return self.w.int_vector;
@@ -344,7 +430,7 @@ impl Device for I486Device {
         }
         ctx.wait = 0;
         let dbg = ctx.dbg_active();
-        let mut bus = Bus { ctx, w: self.w, fills: &mut self.fills, reset: false, ignne: false, touched: true };
+        let mut bus = Bus { ctx, w: self.w, fills: &mut self.fills, reset: false, ignne: false, touched: true, acted: false, code: UNKNOWN, reads: [UNKNOWN; KNOWN], writes: [UNKNOWN; KNOWN] };
         if self.trace.is_empty() && !dbg {
             self.core.run(&mut bus);
         } else {

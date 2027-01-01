@@ -6,13 +6,14 @@
 //! params:  slaves = { "7" = "pic2" } (master: the slave controller on each cascaded
 //!          input; its INTA cycle supplies the vector)
 //!
-//! Fully nested mode with automatic or normal EOI, specific / non-specific EOI,
-//! rotation (priority rotates with the EOI'd level), the special mask mode, and
-//! poll. A request whose line has dropped before INTA still gives its vector (the
-//! chip would give IR7's: rarely relied on). Edge requests are latched in IRR until
-//! acknowledged; level requests follow the line. Only a slave's request goes with its
-//! line: a program that masks the slave's input just as it asks must get no interrupt
-//! (it would have no slave level, and no handler would end it).
+//! Fully nested mode with automatic or normal EOI, specific / non-specific EOI, rotation
+//! (priority rotates with the EOI'd level), the special mask mode, poll, and the special
+//! fully nested mode of a master (ICW4 bit 4): a slave in service may ask again, for a
+//! level above the one it has in service. A request whose line has dropped before INTA
+//! still gives its vector (the chip would give IR7's: rarely relied on). Edge requests are
+//! latched in IRR until acknowledged; level requests follow the line. Only a slave's
+//! request goes with its line: a program that masks the slave's input just as it asks must
+//! get no interrupt (it would have no slave level, and no handler would end it).
 
 use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo};
 
@@ -90,6 +91,10 @@ impl I8259 {
         let req = self.irr & !self.imr;
         for l in self.order() {
             let bit = 1 << l;
+            if self.isr & req & bit != 0 && self.icw4 & 0x10 != 0 && self.slaves[l as usize].is_some() {
+                // special fully nested: the slave itself knows what may come now
+                return Some(l);
+            }
             if self.isr & bit != 0 && !self.special_mask {
                 // a level in service blocks itself and everything below it
                 return None;
