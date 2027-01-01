@@ -3,6 +3,7 @@ name = "emu-web"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 # The browser front end. Everything is for wasm32 only, so native workspace
 # builds compile an empty library.

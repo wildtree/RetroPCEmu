@@ -1548,6 +1548,21 @@ SVG・PNG・ICO をまとめて作り直します (exe・インストーラー�
 * WSL の Wayland では、WSLg のセッションが別の Linux ユーザーのものだと接続を切られる
   (このとき `--backend x11` で動作)
 
+## ライセンス
+emu は [MIT ライセンス](LICENSE) です。著作権表示とライセンス文を残せば、利用・改変・再配布 (商用も) は自由です。無保証です。
+
+* **ROM・ディスク・テープのイメージは含みません。** メーカーの ROM や市販ソフトの権利はそれぞれの権利者にあり、
+  このライセンスは及びません。
+* **他の人が作った部分**は、それぞれの条件のままです。一覧とライセンス文は
+  [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) にあり、「このソフトについて」でも読めます。
+  * X68000 の代わりのフォント (`machines/roms/x68000/cgrom.rom`) は KH ドットフォントの改変版で、
+    SIL Open Font License 1.1 です。フォント単体での販売はできません。
+  * uPD7752 の音声合成の表は cisc 氏の d7752.c、YM2151 の表などは ymfm、PC-6001 系のメモリ配置の一部は MAME によります。
+* ほかのエミュレータ (CSCP、M88、PC6001VX、XM7、MAME、Neko Project II など) は、資料にない動作を知るために
+  参考にしました。コードはこのエミュレータのために書いたものです。
+* 依存クレートを変えたときは `python tools/make_notices.py` で THIRD-PARTY-NOTICES.txt を作り直します
+  (`--check` で不足の有無だけを調べます)。
+
 ## 謝辞
 * [LSX-Dodgers](https://github.com/tablacus/LSX-Dodgers) の作者 [@tablacus](https://github.com/tablacus) さんから、
   PC-8801FH の V2 モードで起動しないことと、X1 では起動するものの DMA 周りの不具合で `TYPE` の内容が

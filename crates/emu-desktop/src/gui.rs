@@ -2173,6 +2173,7 @@ impl Gui {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong(format!("emu {}", env!("CARGO_PKG_VERSION")));
                     ui.label(emu_ui::COPYRIGHT);
+                    emu_ui::licenses(ui, JA.load(Ordering::Relaxed));
                     ui.separator();
                     ui.label(format!("{} — {}", self.m.info.name, self.m.info.description));
                     ui.label(self.machine_path.to_string_lossy());

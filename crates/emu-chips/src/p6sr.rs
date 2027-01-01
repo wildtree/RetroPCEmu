@@ -2,9 +2,10 @@
 //! 60h-6Fh in SR mode, the mkII-compatible F0h-F2h banks otherwise) and the SR
 //! screen (40/80-column text, 320x204 16-colour and 640x204 4-colour bitmaps).
 //!
-//! Behaviour follows PC6001VX (MEM64 / VDG64, GPL, by Yumitaro and eighttails), which
-//! the compatible SR ROMs are written against; MAME's pc6001 driver (BSD-3-Clause)
-//! was used to cross-check. Where the two differ, PC6001VX is followed.
+//! The facts about the hardware were learned from how PC6001VX (by Yumitaro and
+//! eighttails) behaves, which the compatible SR ROMs are written against, and from MAME's
+//! pc6001 driver; where the two differ, PC6001VX is followed. The code is this
+//! emulator's own.
 
 use crate::pc6001::{pen, P6Video};
 use emu_core::host::{Layer, OPAQUE};
@@ -81,21 +82,22 @@ pub struct P6SrMemory {
 const SR_READ_RESET: [u8; 8] = [0xF8, 0xFA, 0xFC, 0xFE, 0x08, 0x0A, 0x0C, 0x0E];
 const SR_WRITE_RESET: [u8; 8] = [0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0E];
 
-/// Byte address of a graphic VRAM pixel pair in the SR bitmap layout: x 0-319 (even:
-/// low nibble, odd: high nibble share a byte), y 0-203 (after PC6001VX).
+/// Byte address of a graphic VRAM dot pair in the SR bitmap layout: x 0-319 (an even x is
+/// the low nibble of the byte, the odd one after it the high one), y 0-203.
+///
+/// Four bytes hold a block of 4 dots by 2 lines, the upper line's two bytes first. The
+/// blocks of x 0-255 are in order from 1A00h on, 64 to a pair of lines. Those of x 256-319
+/// fill the 1A00h bytes before them, 16 to a pair of lines, where the pairs of every 16
+/// lines are interleaved: first the even pairs, then the odd ones.
 pub fn gvram_addr(x: u32, y: u32) -> u32 {
-    let (a, yp) = if x < 256 {
-        (x + (y >> 1) * 256, y)
+    let (pair, lower) = (y / 2, y % 2);
+    let block = if x < 256 {
+        0x1A00 + pair * 256 + x / 4 * 4
     } else {
-        let yp = (y & 0xFFF1) | ((y & 2) << 2) | ((y & 0xC) >> 1);
-        ((x - 256) + (yp >> 1) * 64, yp)
+        let place = pair / 8 * 8 + pair % 8 / 2 + pair % 2 * 4;
+        place * 64 + (x - 256) / 4 * 4
     };
-    let a = (a & 0xFFFC) | ((yp & 1) << 1) | ((x & 2) >> 1);
-    if x < 256 {
-        a + 0x1A00
-    } else {
-        a
-    }
+    block + lower * 2 + x % 4 / 2
 }
 
 impl P6SrMemory {
@@ -197,10 +199,11 @@ impl P6SrMemory {
             return Self::sr_source(v, win);
         }
         // the CG ROM window (port F8h) while the 8255 asks for it
+        // (bits 2-0 the window's page; a 1 in bits 5-3 leaves that page bit out of the
+        // comparison, as bit 0 always is)
         let f8 = ctx.signal(self.f8);
-        let aden = (f8 >> 3) & 7 | 1;
-        let addr = (f8 & 7) | aden;
-        if ctx.signal(self.cg_on) != 0 && f8 & 0x40 != 0 && (win as u32 | aden) == addr {
+        let compared = !(f8 >> 3) & 0b110;
+        if ctx.signal(self.cg_on) != 0 && f8 & 0x40 != 0 && (win as u32 ^ f8) & compared == 0 {
             return Src::Cg(if ctx.signal(self.cg_sel) != 0 { 0 } else { 0x2000 });
         }
         self.compat_source(win, ctx)
@@ -348,20 +351,20 @@ impl Device for P6SrMemory {
 
 // ====================================================================== p6sr_video
 
-/// Palette index permutation of the SR colour registers (PC6001VX).
-fn perm(x: u8) -> u8 {
-    (x & 8) | ((x & 4) >> 1) | ((x & 2) >> 1) | ((x & 1) << 2)
-}
-
+/// The colours of the two bitmap sets at power-on. The first is also how the colour
+/// registers number the colours: their bits 2-0 are turned round by one place.
 const CG_SET0: [u8; 16] = [0, 4, 1, 5, 2, 6, 3, 7, 8, 12, 9, 13, 10, 14, 11, 15];
 const CG_SET1: [u8; 16] = [10, 11, 12, 9, 15, 14, 13, 1, 10, 11, 12, 9, 15, 14, 13, 1];
 
-/// One cell row of the 25-line SR text's block graphics (attribute bit 7): 2 x 4
-/// blocks of 4x2 pixels from the character code (after PC6001VX).
-fn semi8(data: u8, row: usize) -> u8 {
-    let d = (data as u32) << (row as u32 & 0xE);
-    let b = (d & 0x80) | ((d >> 3) & 0x08);
-    (b | b >> 1 | b >> 2 | b >> 3) as u8
+/// One raster of the 25-line SR text's block graphics (attribute bit 7): the character
+/// code is 2 x 4 blocks of 4x2 dots, two bits a row of them from the top, left one first.
+fn semi8(code: u8, raster: usize) -> u8 {
+    match code >> (6 - raster / 2 * 2) & 3 {
+        0 => 0x00,
+        1 => 0x0F,
+        2 => 0xF0,
+        _ => 0xFF,
+    }
 }
 
 /// PC-6001mkIISR / PC-6601SR screen. In SR mode (input `sr`): text of 40 or 80
@@ -503,8 +506,8 @@ impl Device for P6SrVideo {
     }
     fn io_write(&mut self, reg: u32, v: u8, _ctx: &mut Ctx) {
         let col = 15 - (reg as u8 & 3);
-        let c = perm(15 - (v & 15));
-        self.pal_an[perm(col) as usize] = c;
+        let c = CG_SET0[15 - (v & 15) as usize];
+        self.pal_an[CG_SET0[col as usize] as usize] = c;
         self.pal_cg[0][col as usize] = c;
         self.pal_cg[1][col as usize] = c;
     }

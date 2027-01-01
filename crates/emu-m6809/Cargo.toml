@@ -3,6 +3,7 @@ name = "emu-m6809"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 emu-core = { path = "../emu-core" }

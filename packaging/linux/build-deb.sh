@@ -46,7 +46,10 @@ install -m 644 packaging/icons/emu.svg "$pkg/usr/share/icons/hicolor/scalable/ap
 # the repository keeps CRLF line endings; installed docs use LF
 tr -d '\r' < README.md > "$pkg/usr/share/doc/emu/README.md"
 tr -d '\r' < machines/README.md > "$pkg/usr/share/doc/emu/machines/README.md"
-chmod 644 "$pkg/usr/share/doc/emu/README.md" "$pkg/usr/share/doc/emu/machines/README.md"
+tr -d '\r' < LICENSE > "$pkg/usr/share/doc/emu/copyright"
+tr -d '\r' < THIRD-PARTY-NOTICES.txt > "$pkg/usr/share/doc/emu/THIRD-PARTY-NOTICES.txt"
+chmod 644 "$pkg/usr/share/doc/emu/README.md" "$pkg/usr/share/doc/emu/machines/README.md" \
+    "$pkg/usr/share/doc/emu/copyright" "$pkg/usr/share/doc/emu/THIRD-PARTY-NOTICES.txt"
 
 # libraries linked at build time (libc, libasound when built with audio)
 depends=""

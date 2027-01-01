@@ -70,6 +70,9 @@ for f in emu.svg emu-32.png emu-192.png emu-512.png; do
 done
 # for browsers and tools that ask the site root for /favicon.ico without reading the page
 cp packaging/icons/emu.ico "$out/favicon.ico"
+# (the program shows these too, in its About window)
+cp LICENSE "$out/LICENSE.txt"
+cp THIRD-PARTY-NOTICES.txt "$out/THIRD-PARTY-NOTICES.txt"
 if [ -n "$name" ]; then
     # the name as a JSON string, in the "name" and "short_name" lines
     EMU_NAME=$name awk '
@@ -105,8 +108,9 @@ echo "emu $version" > "$out/VERSION"
 # the service worker: keeps the page's files (offline, installed app); a build
 # whose files differ is a new version, which the open page offers to switch to.
 # site.toml and manifest.webmanifest stay out: the site may change them at any
-# time (they are read from the server, the last copy kept for offline use)
-files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js ! -name site.toml ! -name manifest.webmanifest |sed 's|^\./||' | LC_ALL=C sort)
+# time (they are read from the server, the last copy kept for offline use). The
+# license texts stay out too: the program has them
+files=$(cd "$out" && find . -type f ! -path './data/*' ! -name sw.js ! -name site.toml ! -name manifest.webmanifest ! -name LICENSE.txt ! -name THIRD-PARTY-NOTICES.txt |sed 's|^\./||' | LC_ALL=C sort)
 # shellcheck disable=SC2086
 build=$(cd "$out" && cat $files | cksum | awk '{print $1}')
 list=$(for f in ./ $files; do printf "'%s', " "$f"; done | sed 's/, $//')

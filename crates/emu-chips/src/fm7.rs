@@ -1,5 +1,5 @@
-//! Fujitsu FM-7 parts. The hardware facts follow XM7 (mainetc.c, subctrl.c,
-//! display.c, keyboard.c) and MAME's fm7 driver.
+//! Fujitsu FM-7 parts. The facts about the hardware were learned from XM7 and MAME's fm7
+//! driver; the code is this emulator's own.
 //!
 //! * `fm7_sys`: the main CPU's I/O at FD00h-FD05h and FD0Fh and the sub system's at
 //!   D400h-D40Ah: interrupt flags and masks, the 2.0345ms timer, the main/sub
@@ -10,7 +10,7 @@
 //! * `fm7_video`: the sub system's 48KB VRAM (three 16KB planes B, R, G) with the
 //!   scroll offset of D40Eh/D40Fh, and the 640x200 8-colour picture.
 
-use crate::fm7_keys;
+use crate::fm7_keys::{self, Plane};
 use crate::video::fetch_palette;
 use emu_core::host::{Layer, OPAQUE};
 use emu_core::memory::RegionId;
@@ -573,20 +573,18 @@ impl Fm7Keyboard {
     /// The code of key `k` with the current modifiers (None: the key gives nothing).
     pub fn translate(&self, k: u8) -> Option<u16> {
         let shift = self.lshift || self.rshift;
-        let table = if self.ctrl {
-            fm7_keys::CTRL
+        let plane = if self.ctrl {
+            Plane::Ctrl
         } else if self.graph {
-            fm7_keys::GRAPH
+            Plane::Graph
         } else if self.kana {
-            fm7_keys::KANA
+            Plane::Kana
         } else if self.caps {
-            fm7_keys::CAPS
+            Plane::Caps
         } else {
-            fm7_keys::NORM
+            Plane::Normal
         };
-        let (_, n, s) = table.iter().find(|e| e.0 == k)?;
-        let c = if shift { *s } else { *n };
-        (c != 0xFFFF).then_some(c)
+        fm7_keys::code(plane, k, shift)
     }
 
     fn send(&mut self, code: u16, ctx: &mut Ctx) {

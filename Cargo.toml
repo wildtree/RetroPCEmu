@@ -6,6 +6,7 @@ members = ["crates/*"]
 edition = "2024"
 version = "0.9.30"
 rust-version = "1.85"
+license = "MIT"
 
 [profile.release]
 opt-level = 3

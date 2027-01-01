@@ -8,6 +8,7 @@ pub mod d88;
 pub mod fm7;
 pub mod fm7_keys;
 pub mod hdimage;
+pub mod jis_kana;
 pub mod i8237;
 pub mod i8253;
 pub mod i8255;

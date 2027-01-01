@@ -2441,6 +2441,7 @@ impl WebApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong(format!("emu {} (Web)", env!("CARGO_PKG_VERSION")));
                     ui.label(emu_ui::COPYRIGHT);
+                    emu_ui::licenses(ui, JA.load(Ordering::Relaxed));
                     ui.separator();
                     if let Some(m) = &self.m {
                         ui.label(format!("{} — {}", m.info.name, m.info.description));

@@ -5,9 +5,10 @@
 //!
 //! The screen's registers, the CG / PCG access and the sub CPU's commands follow
 //! the X1/X1turbo technical book (X1-Techknow, BNN 1987), which documents them.
-//! Where it is silent the Common Source Code Project's X1 (GPL, Takeda Toshiya;
-//! the pseudo sub CPU and the display) and MAME's x1 driver are the reference.
+//! Facts it leaves out were learned from how the Common Source Code Project's X1 and
+//! MAME's x1 driver behave; the code is this emulator's own.
 
+use crate::jis_kana;
 use emu_core::host::{key_code, Layer, OPAQUE};
 use emu_core::io::IO_HOOK;
 use emu_core::memory::RegionId;
@@ -50,8 +51,8 @@ enum XKey {
     Break,
 }
 
-/// Graphic characters for GRAPH and a key (by unshifted code), as the Common Source
-/// Code Project's X1 has them; `ten`: a key of the ten-key pad. SHIFT changes nothing.
+/// Graphic characters for GRAPH and a key (by unshifted code), in the X1's character
+/// set; `ten`: a key of the ten-key pad. SHIFT changes nothing.
 fn graph_of(code: u8, ten: bool) -> Option<u8> {
     #[rustfmt::skip]
     const LETTERS: [u8; 26] = [
@@ -85,40 +86,35 @@ fn graph_of(code: u8, ten: bool) -> Option<u8> {
     })
 }
 
-/// Kana for keys (by unshifted code): (kana, kana with SHIFT).
+/// Kana for keys (by unshifted code), in the JIS layout.
 fn kana_of(code: u8, shift: bool) -> Option<u8> {
-    #[rustfmt::skip]
-    let t: &[(u8, u8, u8)] = &[
-        (0x2C,0xC8,0xA4),(0x2D,0xCE,0),(0x2E,0xD9,0xA1),(0x2F,0xD2,0xA5),(0x30,0xDC,0xA6),(0x31,0xC7,0),(0x32,0xCC,0),
-        (0x33,0xB1,0xA7),(0x34,0xB3,0xA9),(0x35,0xB4,0xAA),(0x36,0xB5,0xAB),(0x37,0xD4,0xAC),(0x38,0xD5,0xAD),(0x39,0xD6,0xAE),
-        (0x3A,0xB9,0),(0x3B,0xDA,0),(0x40,0xDE,0),(0x41,0xC1,0),(0x42,0xBA,0),(0x43,0xBF,0),(0x44,0xBC,0),(0x45,0xB2,0xA8),
-        (0x46,0xCA,0),(0x47,0xB7,0),(0x48,0xB8,0),(0x49,0xC6,0),(0x4A,0xCF,0),(0x4B,0xC9,0),(0x4C,0xD8,0),(0x4D,0xD3,0),
-        (0x4E,0xD0,0),(0x4F,0xD7,0),(0x50,0xBE,0),(0x51,0xC0,0),(0x52,0xBD,0),(0x53,0xC4,0),(0x54,0xB6,0),(0x55,0xC5,0),
-        (0x56,0xCB,0),(0x57,0xC3,0),(0x58,0xBB,0),(0x59,0xDD,0),(0x5A,0xC2,0xAF),(0x5B,0xDF,0xA2),(0x5C,0xB0,0),(0x5D,0xD1,0xA3),
-        (0x5E,0xCD,0),(0x5F,0xDB,0),
-    ];
-    let e = t.iter().find(|e| e.0 == code)?;
-    let k = if shift && e.2 != 0 { e.2 } else { e.1 };
-    Some(k)
+    let (alone, with_shift) = jis_kana::on_key(code as char)?;
+    Some(if shift { with_shift.unwrap_or(alone) } else { alone })
 }
 
-/// Kana of the X1turbo keyboard's B mode (the 50-on layout; the CSCP's tables), by
-/// unshifted code: (kana, kana with SHIFT).
+/// Kana of the X1turbo keyboard's B mode, by unshifted code. The keys are in the order of
+/// the syllabary: a row of it to each half of a row of the keyboard.
 fn kana_b_of(code: u8, shift: bool) -> Option<u8> {
-    #[rustfmt::skip]
-    let t: &[(u8, u8, u8)] = &[
-        (0x30,0xC9,0),(0x31,0xB1,0xA7),(0x32,0xB2,0xA8),(0x33,0xB3,0xA9),(0x34,0xB4,0xAA),(0x35,0xB5,0xAB),(0x36,0xC5,0),
-        (0x37,0xC6,0),(0x38,0xC7,0),(0x39,0xC8,0),
-        (0x41,0xBB,0),(0x42,0xC4,0),(0x43,0xC2,0xAF),(0x44,0xBD,0),(0x45,0xB8,0),(0x46,0xBE,0),(0x47,0xBF,0),(0x48,0xCF,0),
-        (0x49,0xCC,0),(0x4A,0xD0,0),(0x4B,0xD1,0),(0x4C,0xD2,0),(0x4D,0xD5,0xAD),(0x4E,0xD4,0xAC),(0x4F,0xCD,0),(0x50,0xCE,0),
-        (0x51,0xB6,0),(0x52,0xB9,0),(0x53,0xBC,0),(0x54,0xBA,0),(0x55,0xCB,0),(0x56,0xC3,0),(0x57,0xB7,0),(0x58,0xC1,0),
-        (0x59,0xCA,0),(0x5A,0xC0,0),
-        (0x3A,0xDE,0xB0),(0x3B,0xD3,0),(0x2C,0xD6,0xAE),(0x2D,0xD7,0),(0x2E,0xDC,0xA4),(0x2F,0xA6,0xA1),(0x40,0xDA,0),
-        (0x5B,0xDB,0xA2),(0x5C,0xD9,0x20),(0x5D,0xDF,0xA3),(0x5E,0xD8,0),(0x5F,0xDD,0xA5),
+    // ｱ to ﾝ, then ﾞ and ﾟ
+    const ORDER: &[u8] = b"12345QWERTASDFGZXCVB67890YUIOPHJKL;NM,-^\\@[._:]";
+    const SHIFTED: [(u8, u8); 15] = [
+        // ｧ ｨ ｩ ｪ ｫ, ｬ ｭ ｮ, ｯ
+        (b'1', 0xA7), (b'2', 0xA8), (b'3', 0xA9), (b'4', 0xAA), (b'5', 0xAB), (b'N', 0xAC), (b'M', 0xAD), (b',', 0xAE), (b'C', 0xAF),
+        // ｰ ､ ｡ ｢ ｣ ･
+        (b':', 0xB0), (b'.', 0xA4), (b'/', 0xA1), (b'[', 0xA2), (b']', 0xA3), (b'_', 0xA5),
     ];
-    let e = t.iter().find(|e| e.0 == code)?;
-    let k = if shift && e.2 != 0 { e.2 } else { e.1 };
-    Some(k)
+    if shift {
+        if let Some((_, k)) = SHIFTED.iter().find(|(c, _)| *c == code) {
+            return Some(*k);
+        }
+        if code == b'\\' {
+            return Some(b' ');
+        }
+    }
+    if code == b'/' {
+        return Some(0xA6); // ｦ
+    }
+    ORDER.iter().position(|c| *c == code).map(|i| 0xB1 + i as u8)
 }
 
 fn host_keys() -> HashMap<KeyCode, XKey> {
@@ -204,7 +200,7 @@ fn host_keys() -> HashMap<KeyCode, XKey> {
     m
 }
 
-/// Sharp X1 sub CPU (80C49) at port 1900h, after the CSCP's pseudo sub CPU: commands
+/// Sharp X1 sub CPU (80C49) at port 1900h, at the level of its commands:
 /// D0h-D7h timer set (6 bytes), D8h-DFh timer read, E3h game keys, E4h key interrupt
 /// vector, E6h key data (flags, code), E7h/E8h TV control, E9h deck control, EAh deck
 /// state, EBh tape sensor, ECh/EDh date set/read, EEh/EFh time set/read.
@@ -1182,7 +1178,7 @@ fn rgb8(c: u32) -> u32 {
 ///          turbo: also 1FB0h-1FEFh);
 ///          IO_HOOK | address: the simultaneous graphics write (see `dam`)
 /// params:  font (the 2KB CG ROM)
-///          turbo = true (X1turbo), after the CSCP's X1turbo:
+///          turbo = true (X1turbo):
 ///            * a frame of more than 400 rasters (24kHz, set in the CRTC) is drawn
 ///              one raster a line (400 lines), otherwise each raster twice
 ///            * 1FD0h, the screen control port (write only): bit 0 high resolution
@@ -1442,7 +1438,7 @@ impl X1Video {
         let row = port as usize & 15;
         let mem = &ctx.w.mem;
         if kv & 0x80 != 0 {
-            match x1t_kanji_locate((kv as u16 & 0x1F) << 8 | code as u16) {
+            match turbo_glyph(kv, code as u8) {
                 (true, off) => self.ank16.and_then(|r| mem.region(r).get(off + row).copied()).unwrap_or(0),
                 (false, usize::MAX) => 0,
                 (false, off) => self.kanji.and_then(|r| mem.region(r).get(off + row * 2 + (kv >> 6 & 1) as usize).copied()).unwrap_or(0),
@@ -1691,7 +1687,7 @@ impl Device for X1Video {
                     (_, 8) => 1,
                     (_, _) => 0,
                 };
-                let kanji_at = if is_kanji { x1t_kanji_locate((kv as u16 & 0x1F) << 8 | code as u16) } else { (false, usize::MAX) };
+                let kanji_at = if is_kanji { turbo_glyph(kv, code as u8) } else { NO_GLYPH };
                 for yi in 0..r {
                     let y = y0 + yi;
                     if y >= lines {
@@ -1837,10 +1833,10 @@ impl Device for X1Video {
 
 // ====================================================================== x1_kanji
 
-/// The X1's kanji ROM interface at 0E80h-0E82h (after the CSCP): write 0E80h / 0E81h
-/// the address low / high byte, 0E82h latches it; then reads of 0E80h / 0E81h give
-/// the left / right byte of the glyph's rows in turn. With the high address byte 0,
-/// reading 0E80h converts a JIS row (written to 0E80h) into its ROM address.
+/// The X1's kanji ROM interface at 0E80h-0E82h: write 0E80h / 0E81h the address low /
+/// high byte, 0E82h latches it; then reads of 0E80h / 0E81h give the left / right byte of
+/// the glyph's rows in turn. With the high address byte 0, reading 0E80h converts a JIS
+/// row (written to 0E80h) into its ROM address.
 ///
 /// regs:    0-2 = 0E80h-0E82h
 /// params:  kanji (FNT1616.X1: 16x16 glyphs in shift-JIS order, rows of left byte,
@@ -1849,98 +1845,78 @@ pub struct X1Kanji {
     kanji: RegionId,
     ank: Option<RegionId>,
     kaddr: u16,
-    /// glyph: (in the ANK ROM, byte offset)
-    glyph: (bool, usize),
+    glyph: Glyph,
+    /// the row read next, and which halves of it have been read (bit 0 left, 1 right)
     kofs: usize,
     kflag: u8,
 }
 
-fn jis2adr(jis: u16) -> u32 {
-    let (jh, jl) = ((jis >> 8) as u32, (jis & 0xFF) as u32);
-    let mut adr = if jh > 0x28 { 0x4000 + jh.wrapping_sub(0x30).wrapping_mul(0x600) } else { 0x0100 + jh.wrapping_sub(0x21).wrapping_mul(0x600) };
-    if jl >= 0x20 {
-        adr = adr.wrapping_add((jl - 0x20) * 0x10);
+/// Where a glyph is: (in the 8x16 ANK ROM, byte offset); usize::MAX: there is none.
+type Glyph = (bool, usize);
+const NO_GLYPH: Glyph = (false, usize::MAX);
+
+/// The kanji ROM's two blocks: the JIS row each begins with, and its address. A row takes
+/// 96 places of 16 addresses, the first of them (column 20h) empty.
+const KANJI_BLOCKS: [(u32, u32); 2] = [(0x21, 0x0100), (0x30, 0x4000)];
+const KANJI_ROW: u32 = 96 * 16;
+
+/// High byte of a JIS row's address in the kanji ROM.
+fn kanji_row_page(row: u8) -> u8 {
+    let (first, base) = KANJI_BLOCKS[(row > 0x28) as usize];
+    (base.wrapping_add((row as u32).wrapping_sub(first).wrapping_mul(KANJI_ROW)) >> 8) as u8
+}
+
+/// The glyph at a kanji ROM address.
+fn kanji_at_address(adr: u32) -> Glyph {
+    let (first, base) = KANJI_BLOCKS[(adr >= 0x4000) as usize];
+    match adr.checked_sub(base) {
+        Some(n) => jis_glyph(first + n / KANJI_ROW, 0x20 + n % KANJI_ROW / 16),
+        None => NO_GLYPH,
     }
-    adr
 }
 
-/// Internal address -> JIS (the inverse of `jis2adr`).
-fn adr2jis(adr: u32) -> u16 {
-    let (jh, rem) = if adr >= 0x4000 { (0x30 + (adr - 0x4000) / 0x600, (adr - 0x4000) % 0x600) } else { (0x21 + adr.saturating_sub(0x100) / 0x600, adr.saturating_sub(0x100) % 0x600) };
-    ((jh << 8) | (0x20 + rem / 0x10)) as u16
+/// The kanji VRAM of the X1turbo names a character with 13 bits: bits 4-0 of its byte
+/// choose a block of 8 JIS rows by 32 columns, and the text byte the row (bits 7-5) and
+/// the column (bits 4-0) in it. Each block's first row and column (0: no characters):
+#[rustfmt::skip]
+const TURBO_BLOCKS: [(u8, u8); 32] = [
+    (0x20, 0x20), (0x20, 0x60), (0x20, 0x40), (0, 0),
+    (0x30, 0x20), (0x38, 0x20), (0x30, 0x40), (0x38, 0x40), (0x30, 0x60), (0x38, 0x60),
+    (0x40, 0x20), (0x48, 0x20), (0x40, 0x40), (0x48, 0x40), (0x40, 0x60), (0x48, 0x60),
+    (0x50, 0x20), (0x58, 0x20), (0x50, 0x40), (0x58, 0x40), (0x50, 0x60), (0x58, 0x60),
+    (0x60, 0x20), (0x68, 0x20), (0x60, 0x40), (0x68, 0x40), (0x60, 0x60), (0x68, 0x60),
+    (0x70, 0x20), (0x70, 0x60), (0x70, 0x40), (0, 0),
+];
+
+/// The glyph of an X1turbo character: `kv` the kanji VRAM's byte, `text` the text VRAM's.
+fn turbo_glyph(kv: u8, text: u8) -> Glyph {
+    match TURBO_BLOCKS[kv as usize & 0x1F] {
+        (0, _) => (true, 0),
+        // code 0 is the ROM's first glyph, a half-width one
+        (0x20, 0x20) if text == 0 => (true, 0),
+        (row, column) => jis_glyph((row | text >> 5) as u32, (column | text & 0x1F) as u32),
+    }
 }
 
-fn jis2sjis(jis: u16) -> u16 {
-    let (mut c1, mut c2) = ((jis >> 8) as u32, (jis & 0xFF) as u32);
-    if c1 & 1 != 0 {
-        c2 += 0x1F;
-        if c2 >= 0x7F {
-            c2 += 1;
+/// The glyph of a JIS code in FNT1616.X1 (32 bytes each). The file follows shift-JIS, which
+/// puts two JIS rows into 256 codes: counted from 8140h, the odd row at 0 (with a gap at
+/// 7Fh), the even one at 5Fh. It holds three pieces of that order.
+fn jis_glyph(row: u32, column: u32) -> Glyph {
+    if !(0x21..=0x7E).contains(&row) || !(0x21..=0x7E).contains(&column) {
+        return NO_GLYPH;
+    }
+    let (pair, even) = ((row - 0x21) / 2, (row - 0x21) % 2 == 1);
+    let n = column - 0x21;
+    let code = pair * 256 + if even { 0x5F + n } else { n + (n >= 0x3F) as u32 };
+    // (first code, codes) of each piece: 8140h-84BFh, 8890h-9FFFh, E040h-EAAFh
+    let mut before = 0;
+    for (first, codes) in [(0x000, 0x380), (0x750, 0x1770), (0x1F00, 0xA70)] {
+        if (first..first + codes).contains(&code) {
+            return (false, (before + code - first) as usize * 32);
         }
-    } else {
-        c2 += 0x7E;
+        before += codes;
     }
-    c1 = (c1.wrapping_sub(0x21)) / 2 + 0x81;
-    if c1 >= 0xA0 {
-        c1 += 0x40;
-    }
-    ((c1 << 8) | (c2 & 0xFF)) as u16
-}
-
-/// Where the glyph at kanji ROM address `adr` (16 per glyph) is: (in the 8x16 ANK
-/// ROM, byte offset). In FNT1616.X1 a glyph is 16 rows of (left byte, right byte);
-/// usize::MAX: no glyph.
-fn kanji_locate(adr: u32) -> (bool, usize) {
-    sjis_locate(jis2sjis(adr2jis(adr)))
-}
-
-/// The X1turbo's kanji VRAM code (bits 4-0 of the kanji VRAM byte, then the text
-/// byte) as JIS (after the CSCP's adr2knj_x1t).
-fn x1t_jis(code: u16) -> u16 {
-    let rh = (code >> 8) & 0x1F;
-    let rl = code & 0xFF;
-    if rl == 0 && rh == 0 {
-        return 0;
-    }
-    let mut j2 = rl & 0x1F;
-    let mut j1 = (rl >> 5) & 7;
-    if !(0x04..=0x1C).contains(&rh) {
-        // rows 21h-27h, 70h-77h
-        j1 |= if rh < 0x04 { 0x20 } else { 0x70 };
-        match rh & 3 {
-            0 => j2 |= 0x20,
-            1 => j2 |= 0x60,
-            2 => j2 |= 0x40,
-            _ => return 0,
-        }
-    } else {
-        j1 |= (((rh >> 1) + 7) / 3) * 0x10;
-        j1 |= (rh & 1) * 8;
-        j2 |= ((((rh >> 1) + 1) % 3) + 1) * 0x20;
-    }
-    (j1 << 8) | j2
-}
-
-/// The glyph of an X1turbo kanji VRAM code: (in the 8x16 ANK ROM, byte offset).
-fn x1t_kanji_locate(code: u16) -> (bool, usize) {
-    match x1t_jis(code) {
-        0 => (true, 0),
-        jis => sjis_locate(jis2sjis(jis)),
-    }
-}
-
-fn sjis_locate(sjis: u16) -> (bool, usize) {
-    let s = sjis as usize;
-    if s < 0x100 {
-        return (true, s * 16);
-    }
-    let off = match s {
-        0x8140..=0x84BF => (s - 0x8140) * 32,
-        0x8890..=0x9FFF => 0x7000 + (s - 0x8890) * 32,
-        0xE040..=0xEAAF => 0x35E00 + (s - 0xE040) * 32,
-        _ => usize::MAX,
-    };
-    (false, off)
+    NO_GLYPH
 }
 
 impl X1Kanji {
@@ -1962,12 +1938,16 @@ impl X1Kanji {
         }
     }
 
-    fn step(&mut self, bit: u8) {
-        self.kflag |= bit;
-        if self.kflag == 3 {
-            self.kofs = (self.kofs + 1) & 15;
+    /// The next byte of one half (0 left, 1 right): when both halves of a row have been
+    /// read, the next row comes.
+    fn read_half(&mut self, half: usize, ctx: &Ctx) -> u8 {
+        let v = self.byte(self.kofs + half * 16, ctx);
+        self.kflag |= 1 << half;
+        if self.kflag == 0b11 {
             self.kflag = 0;
+            self.kofs = (self.kofs + 1) % 16;
         }
+        v
     }
 }
 
@@ -1977,17 +1957,8 @@ impl Device for X1Kanji {
     }
     fn io_read(&mut self, reg: u32, ctx: &mut Ctx) -> u8 {
         match reg {
-            0 if self.kaddr & 0xFF00 != 0 => {
-                let v = self.byte(self.kofs, ctx);
-                self.step(1);
-                v
-            }
-            0 => (jis2adr(self.kaddr << 8) >> 8) as u8,
-            1 if self.kaddr & 0xFF00 != 0 => {
-                let v = self.byte(self.kofs + 16, ctx);
-                self.step(2);
-                v
-            }
+            0 | 1 if self.kaddr > 0xFF => self.read_half(reg as usize, ctx),
+            0 => kanji_row_page(self.kaddr as u8),
             _ => 0,
         }
     }
@@ -1996,7 +1967,7 @@ impl Device for X1Kanji {
             0 => self.kaddr = (self.kaddr & 0xFF00) | v as u16,
             1 => self.kaddr = (self.kaddr & 0x00FF) | (v as u16) << 8,
             2 => {
-                self.glyph = kanji_locate(self.kaddr as u32 & 0xFFF0);
+                self.glyph = kanji_at_address(self.kaddr as u32);
                 self.kofs = 0;
                 self.kflag = 0;
             }

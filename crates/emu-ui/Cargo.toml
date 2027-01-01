@@ -3,6 +3,7 @@ name = "emu-ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Finger-sized egui widgets shared by the desktop and web front ends"
 
 [dependencies]

@@ -18,6 +18,29 @@ pub use mouse::{MouseClick, MouseClicks};
 /// Shown under the version in the About dialogs.
 pub const COPYRIGHT: &str = "Copyright © 2026 wildtree with Claude Code";
 
+const LICENSE: &str = include_str!("../../../LICENSE");
+/// Made by tools/make_notices.py.
+const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.txt");
+
+/// The license texts, folded up, for the About dialogs: emu's own, and those of the parts
+/// by others, which have to go wherever the program goes.
+pub fn licenses(ui: &mut Ui, ja: bool) {
+    static LINES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    ui.label(if ja { "MIT ライセンスです (ROM・ディスク・テープのイメージは含みません)。" } else { "Under the MIT License (ROM, disk and tape images are not part of it)." });
+    let title = if ja { "ライセンスと第三者の表示" } else { "License and third-party notices" };
+    egui::CollapsingHeader::new(title).id_salt("licenses").show(ui, |ui| {
+        let lines = LINES.get_or_init(|| LICENSE.lines().chain(["", ""]).chain(NOTICES.lines()).collect());
+        let font = egui::FontId::monospace(11.0);
+        let h = ui.fonts(|f| f.row_height(&font));
+        // only the rows in view are laid out: there are thousands
+        egui::ScrollArea::both().id_salt("license_text").max_height(260.0).auto_shrink([false, true]).show_rows(ui, h, lines.len(), |ui, rows| {
+            for l in &lines[rows] {
+                ui.add(egui::Label::new(egui::RichText::new(*l).font(font.clone())).extend());
+            }
+        });
+    });
+}
+
 /// Height of the toolbar buttons (points).
 pub const TOOL_H: f32 = 52.0;
 /// Height of a button in a panel.
@@ -502,3 +525,61 @@ pub fn apply_zoom(ctx: &Context, zoom: f32) {
 
 /// The interface sizes offered, with Japanese and English names.
 pub const ZOOMS: [(f32, &str, &str); 3] = [(1.0, "標準", "Normal"), (1.25, "大きめ", "Large"), (1.5, "特大", "Huge")];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{vec2, Event, Modifiers, PointerButton, Pos2};
+
+    fn texts(s: &egui::Shape, clip: Rect, out: &mut Vec<(Pos2, String)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
+            egui::Shape::Text(t) if clip.intersects(s.visual_bounding_rect()) => out.push((t.pos, t.galley.text().to_string())),
+            _ => {}
+        }
+    }
+
+    /// The license texts unfold in an About window, and the wheel goes through them.
+    #[test]
+    fn license_texts_unfold_and_scroll() {
+        let ctx = Context::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| -> Vec<(Pos2, String)> {
+            time += 1.0 / 60.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0))), time: Some(time), events, ..Default::default() };
+            let out = ctx.run(raw, |ctx| {
+                egui::Window::new("About").collapsible(false).max_height(700.0).constrain(true).show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.label(COPYRIGHT);
+                        licenses(ui, false);
+                        ui.label("the end");
+                    });
+                });
+            });
+            let mut v = vec![];
+            out.shapes.iter().for_each(|s| texts(&s.shape, s.clip_rect, &mut v));
+            v
+        };
+        let find = |v: &[(Pos2, String)], s: &str| v.iter().find(|(_, t)| t.starts_with(s)).map(|(p, _)| *p);
+        (0..3).for_each(|_| drop(frame(vec![])));
+        let v = frame(vec![]);
+        assert!(find(&v, "MIT License").is_none());
+        let at = find(&v, "License and").unwrap() + vec2(20.0, 5.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        (0..60).for_each(|_| drop(frame(vec![])));
+        let v = frame(vec![]);
+        let top = find(&v, "MIT License").expect("unfolded");
+        assert!(find(&v, "the end").unwrap().y > top.y + 150.0);
+        // a part of the text only
+        assert!(v.len() < 60, "{} texts", v.len());
+        frame(vec![Event::PointerMoved(top + vec2(60.0, 80.0))]);
+        frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -900.0), modifiers: Modifiers::NONE }]);
+        (0..60).for_each(|_| drop(frame(vec![])));
+        let v = frame(vec![]);
+        assert!(find(&v, "MIT License").is_none(), "not scrolled: {:?}", v);
+        assert!(v.iter().any(|(_, t)| NOTICES.contains(t.as_str()) && t.len() > 60), "{:?}", v);
+    }
+}

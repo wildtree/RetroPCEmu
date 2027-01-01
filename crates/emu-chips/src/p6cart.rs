@@ -36,6 +36,13 @@ const ROM: u8 = 0x00;
 const RAM: u8 = 0x40;
 const NONE: u8 = 0xC0;
 
+/// What a page of the soldier cartridge shows: an 8KB bank of its ROM or RAM.
+enum Shown {
+    Rom(usize),
+    Ram(usize),
+    Nothing,
+}
+
 state_enum!(Kind { Kind::Empty, Kind::Plain, Kind::Sol1, Kind::Sol2, Kind::Sol3 });
 
 pub struct P6Cartridge {
@@ -80,45 +87,43 @@ impl P6Cartridge {
 
     fn set_bank(&mut self, page: usize, v: u8) {
         self.banks[page & 7] = v;
+        // mkII: a ROM bank's bits 5-4 hold for the ROM pages of the whole cartridge
         if self.kind == Kind::Sol2 && v & 0xC0 == ROM {
             self.bank_set = (v & 0x30) as usize;
         }
     }
 
-    /// (is RAM, 8KB bank number) of what the page shows, if anything.
-    fn target(&self, addr: u32) -> Option<(bool, usize)> {
-        let bank = self.banks[(addr as usize >> 13) & 7];
-        match self.kind {
-            Kind::Sol1 | Kind::Sol2 => match bank & 0xC0 {
-                ROM => Some((false, self.bank_set | (bank & 0x0F) as usize)),
-                RAM => Some((true, (bank & 0x0F) as usize)),
-                _ => None, // SCC (mkII) / nothing
-            },
-            Kind::Sol3 => {
-                let b3 = ((bank & 0x3F) | ((bank & 0x80) >> 1) | ((bank & 0x40) << 1)) as usize;
-                match bank & 0xC0 {
-                    0x00 | 0x80 => Some((false, (self.bank_set << 7) | (b3 & 0x7F))),
-                    RAM => Some((true, b3 & 0x3F)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+    /// What the 8KB page of `addr` shows, and the byte in it.
+    fn target(&self, addr: u32) -> (Shown, usize) {
+        let (page, byte) = (addr as usize >> 13 & 7, addr as usize & 0x1FFF);
+        let bank = self.banks[page];
+        let big = self.kind == Kind::Sol3;
+        // how many banks the register counts: 16, or 64 on the mkIII, whose ROM takes
+        // bit 7 as one more bit and port 07h as the three above
+        let n = (bank & if big { 0x3F } else { 0x0F }) as usize;
+        let shown = match bank >> 6 {
+            _ if !self.soldier() => Shown::Nothing,
+            0 if !big => Shown::Rom(self.bank_set + n),
+            0 | 2 if big => Shown::Rom(self.bank_set * 128 + (bank >> 7) as usize * 64 + n),
+            1 => Shown::Ram(n),
+            _ => Shown::Nothing, // the mkII's SCC
+        };
+        (shown, byte)
     }
 
     fn sol_read(&self, addr: u32) -> u8 {
-        let o = addr as usize & 0x1FFF;
+        let at = |mem: &[u8], bank: usize, byte: usize| mem[(bank * 0x2000 + byte) % mem.len()];
         match self.target(addr) {
-            Some((false, b)) => self.rom[(b & (self.rom.len() / 0x2000 - 1)) * 0x2000 + o],
-            Some((true, b)) => self.cram[(b & (self.cram.len() / 0x2000 - 1)) * 0x2000 + o],
-            None => 0xFF,
+            (Shown::Rom(b), byte) => at(&self.rom, b, byte),
+            (Shown::Ram(b), byte) => at(&self.cram, b, byte),
+            (Shown::Nothing, _) => 0xFF,
         }
     }
 
     fn sol_write(&mut self, addr: u32, v: u8) {
-        if let Some((true, b)) = self.target(addr) {
-            let n = self.cram.len() / 0x2000;
-            self.cram[(b & (n - 1)) * 0x2000 + (addr as usize & 0x1FFF)] = v;
+        if let (Shown::Ram(b), byte) = self.target(addr) {
+            let i = (b * 0x2000 + byte) % self.cram.len();
+            self.cram[i] = v;
         }
     }
 
