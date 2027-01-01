@@ -580,12 +580,25 @@ impl Upd765 {
         self.byte_ready(ctx);
     }
 
+    /// The time of a byte of the sector being read: some protections wrote one slower
+    /// than another (`Sector::rate`).
+    fn sector_byte_time(&self) -> Time {
+        let sector = match (self.phase, self.sec_index) {
+            (Phase::ExecRead, Some(i)) => self.drives[self.us].disk().and_then(|d| d.tracks.get(self.track_index())?.sectors.get(i)),
+            _ => None,
+        };
+        match sector.map_or(0, |s| s.rate) {
+            0 => self.byte_time,
+            rate => self.byte_time * rate as Time / 1000,
+        }
+    }
+
     fn byte_ready(&mut self, ctx: &mut Ctx) {
         if self.byte_time == 0 {
             self.signal_byte(ctx);
         } else {
             self.data_ready = false;
-            ctx.schedule_in(self.id, EV_BYTE, self.byte_time);
+            ctx.schedule_in(self.id, EV_BYTE, self.sector_byte_time());
         }
     }
 
@@ -601,6 +614,7 @@ impl Upd765 {
                 let n = buf.len().min(s.data.len());
                 s.data[..n].copy_from_slice(&buf[..n]);
                 s.deleted = self.cmd[0] & 0x1F == 0x09;
+                s.rate = 0; // (written anew, at the drive's own speed)
                 d.dirty = true;
             }
         }
@@ -857,6 +871,7 @@ impl Upd765 {
                     density: if mf { 0 } else { 0x40 },
                     deleted: false,
                     status: 0,
+                    rate: 0,
                     data: vec![fill; 128 << n.min(7)],
                 });
             }
@@ -1249,7 +1264,7 @@ mod tests {
     use crate::d88::Track;
     #[test]
     fn a_2hd_track_0_of_128_byte_sectors_is_fm() {
-        let s = |n: u8| Sector { c: 0, h: 0, r: 1, n, density: 0, deleted: false, status: 0, data: vec![0; 128 << n] };
+        let s = |n: u8| Sector { c: 0, h: 0, r: 1, n, density: 0, deleted: false, status: 0, rate: 0, data: vec![0; 128 << n] };
         let mut d = Disk::blank(0x20);
         d.tracks = vec![Track { sectors: vec![s(0); 26] }, Track { sectors: vec![s(1); 26] }];
         assert!(fm_track0(&d, 0) && !fm_track0(&d, 1));
@@ -1260,7 +1275,7 @@ mod tests {
         assert!(!fm_track0(&d, 0));
     }
     fn sec(r: u8, fill: u8) -> Sector {
-        Sector { c: 1, h: 0, r, n: 1, density: 0, deleted: false, status: 0, data: vec![fill; 256] }
+        Sector { c: 1, h: 0, r, n: 1, density: 0, deleted: false, status: 0, rate: 0, data: vec![fill; 256] }
     }
     #[test]
     fn raw_track_continues_into_next_id_field() {

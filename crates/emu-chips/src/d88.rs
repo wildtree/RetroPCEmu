@@ -13,7 +13,20 @@ pub struct Sector {
     pub deleted: bool,
     /// FDC status recorded in the image (0 = OK, 0xB0 = data CRC error, ...)
     pub status: u8,
+    /// How long a byte takes, in thousandths of the usual time; 0 = as usual. A copy
+    /// protection may have written one sector slower than another, and measures it.
+    pub rate: u16,
     pub data: Vec<u8>,
+}
+
+impl Sector {
+    /// The rate in a D88 sector header. The format has no place for it, so it is ours: of
+    /// the five unused bytes, 09h-0Ah "RT" and 0Bh-0Ch the number. (Some files have
+    /// rubbish there, hence the mark.)
+    fn rate_of(h: &[u8]) -> u16 {
+        let rate = rd16(h, 0x0B) as u16;
+        if &h[9..11] == b"RT" && (500..=2000).contains(&rate) { rate } else { 0 }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +63,31 @@ fn rd32(b: &[u8], o: usize) -> usize {
     rd16(b, o) | rd16(b, o + 2) << 16
 }
 
+/// The entries of a D88's track table: the first track's offset tells how many there are.
+fn table_len(img: &[u8]) -> usize {
+    let mut n = MAX_TRACKS;
+    for t in 0..MAX_TRACKS {
+        let off = rd32(img, 0x20 + t * 4);
+        if (0x20..0x20 + MAX_TRACKS * 4).contains(&off) {
+            n = n.min((off - 0x20) / 4);
+        }
+    }
+    n
+}
+
+/// Whether what should be a D88's track table is one: most of its offsets lead to a
+/// track in the file (or are 0, for no track). The size in the header alone is no proof:
+/// the boot sector of a raw dump may have a number there that fits as well. (And `img` is
+/// all of the file from here on: a D88 whose header tells less than it holds is one too.)
+fn has_track_table(img: &[u8]) -> bool {
+    let (mut good, mut bad) = (0, 0);
+    for off in (0..table_len(img)).map(|t| rd32(img, 0x20 + t * 4)).filter(|off| *off != 0) {
+        let track = off >= 0x20 && off + 16 <= img.len() && (rd16(img, off + 4) == 0 || off + 16 + rd16(img, off + 14) <= img.len());
+        *if track { &mut good } else { &mut bad } += 1;
+    }
+    bad == 0 || good > bad
+}
+
 impl Disk {
     pub fn blank(media: u8) -> Disk {
         Disk { name: String::new(), write_protect: false, protect_byte: 0, media, tracks: vec![Track::default(); MAX_TRACKS], dirty: false, header: vec![] }
@@ -68,7 +106,7 @@ impl Disk {
         while pos + 0x2B0 <= data.len() {
             let img = &data[pos..];
             let size = rd32(img, 0x1C);
-            if size < 0x2A0 || size > img.len() {
+            if size < 0x2A0 || size > img.len() || !has_track_table(img) {
                 if disks.is_empty() {
                     return Err("not a D88 image".into());
                 }
@@ -81,15 +119,7 @@ impl Disk {
             disk.name = name;
             disk.protect_byte = img[0x1A];
             disk.write_protect = img[0x1A] & 0x10 != 0;
-            // the first track offset tells us how big the track table really is
-            let mut ntracks = MAX_TRACKS;
-            for t in 0..MAX_TRACKS {
-                let off = rd32(img, 0x20 + t * 4);
-                if off != 0 && off < 0x20 + MAX_TRACKS * 4 {
-                    ntracks = ntracks.min((off - 0x20) / 4);
-                }
-            }
-            for t in 0..ntracks {
+            for t in 0..table_len(img) {
                 let mut off = rd32(img, 0x20 + t * 4);
                 if off == 0 || off >= size {
                     continue;
@@ -115,6 +145,7 @@ impl Disk {
                         density: h[6],
                         deleted: h[7] != 0,
                         status: h[8],
+                        rate: Sector::rate_of(h),
                         data: img[off + 16..off + 16 + len].to_vec(),
                     });
                     off += 16 + len;
@@ -209,6 +240,7 @@ impl Disk {
                     density: 0,
                     deleted: false,
                     status: 0,
+                    rate: 0,
                     data: data[off..off + size].to_vec(),
                 });
                 off += size;
@@ -226,7 +258,7 @@ impl Disk {
             for r in 1..=26 {
                 let (sector, tail) = rest.split_at(128 << n);
                 rest = tail;
-                disk.tracks[t].sectors.push(Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n, density, deleted: false, status: 0, data: sector.to_vec() });
+                disk.tracks[t].sectors.push(Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n, density, deleted: false, status: 0, rate: 0, data: sector.to_vec() });
             }
         }
         disk
@@ -253,6 +285,7 @@ impl Disk {
                         density: 0,
                         deleted: false,
                         status: 0,
+                        rate: 0,
                         data: data[off..off + size].to_vec(),
                     });
                     off += size;
@@ -304,6 +337,10 @@ impl Disk {
                 h[6] = s.density;
                 h[7] = if s.deleted { 0x10 } else { 0 };
                 h[8] = s.status;
+                if s.rate != 0 {
+                    h[9..11].copy_from_slice(b"RT");
+                    h[0x0B..0x0D].copy_from_slice(&s.rate.to_le_bytes());
+                }
                 h[0x0E..0x10].copy_from_slice(&(s.data.len() as u16).to_le_bytes());
                 out.extend_from_slice(&h);
                 out.extend_from_slice(&s.data);
@@ -323,7 +360,7 @@ mod tests {
     fn d88(protect: u8) -> Vec<u8> {
         let mut d = Disk::blank(0x00);
         d.protect_byte = protect;
-        d.tracks[0].sectors.push(Sector { c: 0, h: 0, r: 1, n: 1, density: 0, deleted: false, status: 0, data: vec![0x5A; 256] });
+        d.tracks[0].sectors.push(Sector { c: 0, h: 0, r: 1, n: 1, density: 0, deleted: false, status: 0, rate: 0, data: vec![0x5A; 256] });
         d.to_d88()
     }
 
@@ -351,6 +388,59 @@ mod tests {
         assert_eq!((d.tracks[0].sectors[0].data[127], d.tracks[1].sectors[0].data[0], d.tracks[153].sectors[25].data[255]), (1, 2, 3));
         assert!((0..154).all(|t| d.tracks[t].sectors.len() == 26) && d.tracks[154].sectors.is_empty());
         assert!(d.to_raw() == raw);
+    }
+
+    /// A boot sector may have a number where a D88 has its size.
+    #[test]
+    fn a_sectors_rate_is_kept_in_the_header() {
+        let mut d = Disk::blank(0x20);
+        for (r, rate) in [(1, 1053), (2, 0), (3, 950)] {
+            d.tracks[2].sectors.push(Sector { c: 1, h: 0, r, n: 1, density: 0, deleted: false, status: 0, rate, data: vec![r; 256] });
+        }
+        let img = d.to_d88();
+        let rates = |img: &[u8]| Disk::parse_d88(img).unwrap()[0].tracks[2].sectors.iter().map(|s| s.rate).collect::<Vec<_>>();
+        assert_eq!(rates(&img), [1053, 0, 950]);
+        // rubbish in the unused bytes is no rate
+        let mut odd = img.clone();
+        odd[0x2B0 + 9..0x2B0 + 14].fill(0xFF);
+        assert_eq!(rates(&odd), [0, 0, 950]);
+    }
+
+    #[test]
+    fn a_raw_dump_is_not_a_d88_by_its_size_field_alone() {
+        let mut raw = vec![0xE5u8; 1_261_568];
+        // code and text as on a game's disk, and 720896 at 1Ch
+        for (i, b) in raw[..0x400].iter_mut().enumerate() {
+            *b = (i * 37 % 251) as u8;
+        }
+        raw[0x1C..0x20].copy_from_slice(&[0, 0, 0x0B, 0]);
+        // some of the "offsets" do lead into the image
+        raw[0x20..0x28].copy_from_slice(&[3, 1, 2, 0, 0, 6, 0, 0]);
+        assert!(Disk::parse_d88(&raw).is_err());
+        let d = &Disk::load(&raw).unwrap()[0];
+        assert_eq!((d.media, d.tracks[0].sectors.len(), d.tracks[0].sectors[0].data.len()), (0x20, 8, 1024));
+        assert!(d.to_raw() == raw);
+        // a D88 with a track cut off at the end, or with none at all, still is one
+        let mut two = Disk::blank(0x20);
+        for t in 0..2 {
+            two.tracks[t].sectors.push(Sector { c: 0, h: t as u8, r: 1, n: 1, density: 0, deleted: false, status: 0, rate: 0, data: vec![1; 256] });
+        }
+        two.tracks[2] = two.tracks[0].clone();
+        let mut cut = two.to_d88();
+        cut.truncate(cut.len() - 100);
+        let n = cut.len() as u32;
+        cut[0x1C..0x20].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(Disk::parse_d88(&cut).unwrap()[0].tracks.iter().filter(|t| !t.sectors.is_empty()).count(), 2);
+        assert!(Disk::parse_d88(&Disk::blank(0).to_d88()).is_ok());
+        // and one whose header tells less than half of its size
+        let mut long = Disk::blank(0);
+        for t in 0..80 {
+            long.tracks[t] = two.tracks[0].clone();
+        }
+        let mut long = long.to_d88();
+        let n = long.len() as u32 * 2 / 5;
+        long[0x1C..0x20].copy_from_slice(&n.to_le_bytes());
+        assert!(Disk::parse_d88(&long).is_ok());
     }
 
     /// The tab is the session's: the file keeps its own flag when saved.

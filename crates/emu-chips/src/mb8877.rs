@@ -680,7 +680,7 @@ impl Mb8877 {
                 }
                 if j < raw.len() && raw[j] != 0xFE {
                     let data: Vec<u8> = (0..size).map(|k| raw.get(j + 1 + k).copied().unwrap_or(0)).collect();
-                    sectors.push(Sector { c, h, r, n, density: 0, deleted: raw[j] == 0xF8, status: 0, data });
+                    sectors.push(Sector { c, h, r, n, density: 0, deleted: raw[j] == 0xF8, status: 0, rate: 0, data });
                     i = j + 1 + size;
                     continue;
                 }

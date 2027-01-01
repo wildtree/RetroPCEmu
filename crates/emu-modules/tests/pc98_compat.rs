@@ -441,6 +441,7 @@ fn d88_12(boot: &[u8]) -> emu_chips::d88::Disk {
             density: 0,
             deleted: false,
             status: 0,
+            rate: 0,
             data: if t == 0 { data[(r as usize - 1) * 512..][..512].to_vec() } else { vec![t as u8; 512] },
         };
         d.tracks[t].sectors = (1..=15).map(sec).collect();
@@ -652,7 +653,7 @@ fn boots_a_2hd_disk_with_an_fm_track_0_into_1fe0() {
     let mut data = boot_sector();
     data.resize(26 * 128, 0);
     let mut d = emu_chips::d88::Disk::blank(0x20);
-    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0x40, deleted: false, status: 0, data: data[(r as usize - 1) * 128..][..128].to_vec() };
+    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0x40, deleted: false, status: 0, rate: 0, data: data[(r as usize - 1) * 128..][..128].to_vec() };
     d.tracks[0].sectors = (1..=26).map(sec).collect();
     let mut m = machine();
     m.insert_media("fdd0", d.to_d88(), "boot.d88").unwrap();

@@ -10,7 +10,9 @@
 //! rotation (priority rotates with the EOI'd level), the special mask mode, and
 //! poll. A request whose line has dropped before INTA still gives its vector (the
 //! chip would give IR7's: rarely relied on). Edge requests are latched in IRR until
-//! acknowledged; level requests follow the line.
+//! acknowledged; level requests follow the line. Only a slave's request goes with its
+//! line: a program that masks the slave's input just as it asks must get no interrupt
+//! (it would have no slave level, and no handler would end it).
 
 use emu_core::{BuildCtx, Ctx, DevId, Device, SigId, StateIo};
 
@@ -123,6 +125,8 @@ impl I8259 {
             }
         } else if value && !was {
             self.irr |= bit;
+        } else if !value && self.slaves[i as usize].is_some() {
+            self.irr &= !bit;
         }
     }
 

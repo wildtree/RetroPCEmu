@@ -92,7 +92,7 @@ pub fn fm7_system_disk() -> Vec<u8> {
     for (t, track) in disk.tracks.iter_mut().enumerate() {
         *track = Track {
             sectors: (1..=16)
-                .map(|r| Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n: 1, density: 0, deleted: false, status: 0, data: vec![0; 256] })
+                .map(|r| Sector { c: (t / 2) as u8, h: (t % 2) as u8, r, n: 1, density: 0, deleted: false, status: 0, rate: 0, data: vec![0; 256] })
                 .collect(),
         };
     }

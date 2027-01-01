@@ -114,7 +114,7 @@ fn blank_1d() -> Disk {
     let mut d = Disk::blank(0x00);
     for t in 0..TRACKS {
         d.tracks[t * 2].sectors = (1..=SECTORS as u8)
-            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, data: vec![0xFF; 256] })
+            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, rate: 0, data: vec![0xFF; 256] })
             .collect();
     }
     d
@@ -149,7 +149,7 @@ pub(crate) fn blank_1dd_basic() -> Disk {
     d.media = 0x10;
     for t in TRACKS..TRACKS * 2 {
         d.tracks[t * 2].sectors = (1..=SECTORS as u8)
-            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, data: vec![0xFF; 256] })
+            .map(|r| Sector { c: t as u8, h: 0, r, n: 1, density: 0x00, deleted: false, status: 0, rate: 0, data: vec![0xFF; 256] })
             .collect();
     }
     d

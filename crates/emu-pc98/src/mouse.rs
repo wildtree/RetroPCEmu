@@ -11,7 +11,9 @@
 //! (a short pulse) 120 times a second, or 60 / 30 / 15 by the rate port's bits 1-0.
 //!
 //! regs:    0 port A (r), 1 port B (r: `port_b`), 2 port C (r / w: bits 7-4 as above,
-//!          bits 3-0 read 0), 3 control (w: bit 7 = 1 a mode word, ignored; 0 sets
+//!          bits 3-0 read 0 as inputs, and what was written as outputs: a driver looks
+//!          for the board so), 3 control (w: bit 7 = 1 a mode word, of which only bit 0
+//!          counts: port C bits 3-0 are inputs (1) or outputs (0); bit 7 = 0 sets
 //!          (bit 0 = 1) or clears port C bit (bits 3-1)), 4 interrupt rate (w)
 //! outputs: int
 //! params:  port_b (0: some machines have switches there; bit 6 = 1 the RAM at 80000h is used)
@@ -31,6 +33,8 @@ pub struct Pc98Mouse {
     latch_y: i8,
     buttons: u32,
     portc: u8,
+    /// port C bits 3-0 are outputs (mode word bit 0 = 0)
+    low_out: bool,
     rate: u8,
     port_b: u8,
 }
@@ -38,7 +42,7 @@ pub struct Pc98Mouse {
 impl Pc98Mouse {
     pub fn new(bc: &mut BuildCtx) -> Result<Self, String> {
         bc.w.mouse = true;
-        Ok(Pc98Mouse { id: bc.id, int_out: bc.output("int"), x: 0, y: 0, latch_x: 0, latch_y: 0, buttons: 0, portc: 0, rate: 0, port_b: bc.int("port_b", 0) as u8 })
+        Ok(Pc98Mouse { id: bc.id, int_out: bc.output("int"), x: 0, y: 0, latch_x: 0, latch_y: 0, buttons: 0, portc: 0, low_out: false, rate: 0, port_b: bc.int("port_b", 0) as u8 })
     }
 
     fn period(&self) -> Time {
@@ -52,7 +56,7 @@ impl Pc98Mouse {
             self.x = 0;
             self.y = 0;
         }
-        self.portc = v & 0xF0;
+        self.portc = v;
     }
 }
 
@@ -63,6 +67,7 @@ impl Device for Pc98Mouse {
         self.latch_x = 0;
         self.latch_y = 0;
         self.portc = 0;
+        self.low_out = false;
         self.rate = 0;
         ctx.set_signal(self.int_out, 0);
         ctx.cancel(self.id, EV_TICK);
@@ -89,7 +94,7 @@ impl Device for Pc98Mouse {
                 v | left | right | 0x40
             }
             1 => self.port_b,
-            2 => self.portc,
+            2 => self.portc & if self.low_out { 0xFF } else { 0xF0 },
             _ => 0x00,
         }
     }
@@ -102,6 +107,8 @@ impl Device for Pc98Mouse {
                     let bit = 1u8 << ((v >> 1) & 7);
                     let c = if v & 1 != 0 { self.portc | bit } else { self.portc & !bit };
                     self.set_portc(c);
+                } else {
+                    self.low_out = v & 1 == 0;
                 }
             }
             4 => {
@@ -155,5 +162,9 @@ impl Device for Pc98Mouse {
         s.f(&mut self.buttons);
         s.f(&mut self.portc);
         s.f(&mut self.rate);
+        // (a state saved before this one has no mode)
+        if !s.loading() || s.left() > 0 {
+            s.f(&mut self.low_out);
+        }
     }
 }

@@ -358,6 +358,12 @@ fn pic_cascade_and_masks() {
     assert_eq!(m.signal_value("pic_int"), Some(0), "IR7 is masked");
     out(&mut m, 0x02, 0x7F);
     assert_eq!(m.signal_value("pic_int"), Some(1), "IR7 unmasked");
+    // the slave's input masked before the CPU took it: the master's request goes too,
+    // and comes back with the input
+    out(&mut m, 0x0A, 0xFF);
+    assert_eq!(m.signal_value("pic_int"), Some(0), "nothing to serve");
+    out(&mut m, 0x0A, 0xEF);
+    assert_eq!(m.signal_value("pic_int"), Some(1), "the slave asks again");
 }
 
 #[test]
@@ -390,6 +396,12 @@ fn bus_mouse_counters_buttons_and_interrupt() {
     assert_eq!(nibble(&mut m, 2) & 0x0F, 0x05);
     assert_eq!(nibble(&mut m, 3) & 0x0F, 0x00);
     assert_eq!(inp(&mut m, 0x7FD9) & 0xA0, 0xA0, "no button");
+    // a driver finds the board by what port C gives back as an output (mode 90h)
+    out(&mut m, 0x7FDF, 0x90);
+    out(&mut m, 0x7FDD, 0x5A);
+    assert_eq!(inp(&mut m, 0x7FDD), 0x5A);
+    out(&mut m, 0x7FDF, 0x93); // bits 3-0 as inputs
+    assert_eq!(inp(&mut m, 0x7FDD), 0x50);
 
     // the interrupt: INT6 = slave IR5, 120 times a second while port C bit 4 is 0
     for (p, v) in [(0x00, 0x11), (0x02, 0x08), (0x02, 0x80), (0x02, 0x1D), (0x08, 0x11), (0x0A, 0x10), (0x0A, 0x07), (0x0A, 0x09)] {
@@ -1152,7 +1164,7 @@ fn fdc_reads_a_2hd_sector_by_dma() {
 #[test]
 fn fdc_reads_the_fm_track_0() {
     let mut d = emu_chips::d88::Disk::blank(0x20);
-    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0, deleted: false, status: 0, data: vec![r; 128] };
+    let sec = |r: u8| emu_chips::d88::Sector { c: 0, h: 0, r, n: 0, density: 0, deleted: false, status: 0, rate: 0, data: vec![r; 128] };
     d.tracks[0].sectors = (1..=26).map(sec).collect();
     let mut m = idle(&[]);
     m.insert_media("fdd0", d.to_d88(), "t.d88").unwrap();
